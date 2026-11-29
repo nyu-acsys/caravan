@@ -64,6 +64,7 @@ let lexeme_loc lexbuf =
 type kind =
   | Contract
   | Loop
+  | Choices
   | Predicate
   | Ghost_module
   | Ghost
@@ -84,6 +85,7 @@ let kind (annotation : t) =
       ~on:[ ' '; '\n'; '\t'; '\r'; '(' ]
   with
   | ("invariant" | "variant") :: _ -> Loop
+  | ("given" | "with") :: _ -> Choices
   | "predicate" :: _ -> Predicate
   | "module" :: _ -> Ghost_module
   | ("fold" | "unfold" | "assert" | "cut" | "lemma") :: _ -> Ghost
@@ -181,3 +183,6 @@ let contract_after ?scope ~item_loc ~next annotations =
       Result.map (contract annotation) ~f:(fun contract -> Some (contract, annotation))
   | _ :: annotation :: _ ->
       Error (Report.error Type annotation.loc "A function has at most one contract")
+
+(** The choices that [annotation] makes for a call of a function with callbacks. *)
+let callback_choices (annotation : t) = parse annotation Spec_parser.callback_choices

@@ -621,7 +621,7 @@ let rec outline_annotations ~proof_text definitions (outline : S.outline) =
                       Printf.sprintf "%d" action_loc.loc_start.pos_cnum )
                     :: !loops;
                   Ok (Some body)
-              | Linearize | Initializes | Scope | Wrapped_scope -> Ok None
+              | Linearize | Initializes | Scope | Wrapped_scope | Choices -> Ok None
             in
             let place =
               Option.value_map body ~default:(step_end code) ~f:(fun body ->
@@ -629,7 +629,7 @@ let rec outline_annotations ~proof_text definitions (outline : S.outline) =
             in
             let prefix =
               match action with
-              | Linearize | Initializes | Loop -> ""
+              | Linearize | Initializes | Loop | Choices -> ""
               | Scope -> "Ghost.scope "
               | Wrapped_scope -> ""
             in
@@ -648,7 +648,7 @@ let rec outline_annotations ~proof_text definitions (outline : S.outline) =
             let annotation =
               let target =
                 match action with
-                | Scope | Wrapped_scope | Loop -> Some code.pexp_loc
+                | Scope | Wrapped_scope | Loop | Choices -> Some code.pexp_loc
                 | Linearize | Initializes -> None
               in
               synthesized ~prefix
@@ -688,7 +688,8 @@ let rec outline_annotations ~proof_text definitions (outline : S.outline) =
             in
             let previous =
               match action with
-              | Loop -> previous
+              (* The steps of a loop body or a callback lie within the anchored code. *)
+              | Loop | Choices -> previous
               | Linearize | Initializes | Scope | Wrapped_scope -> place.pos_cnum
             in
             Ok (previous, visible, annotation :: annotations)
@@ -758,7 +759,9 @@ let rec outline_annotations ~proof_text definitions (outline : S.outline) =
   let manual =
     if
       List.exists outline.outline_steps ~f:(function
-        | S.At { action = Linearize | Loop; _ } | Let _ | Nested _ | Initially _ -> false
+        | S.At { action = Linearize | Loop | Choices; _ } | Let _ | Nested _ | Initially _
+          ->
+            false
         | At _ | On_return _ -> true)
     then
       [
@@ -801,7 +804,8 @@ let annotations ~proof_text ~(structure : Parsetree.structure) ~annotations
     let proof (a : Annotation.t) =
       match Annotation.kind a with
       | Ghost | Scope | Returns | Proof | Manual | Linearization | Initializes -> true
-      | Contract | Loop | Predicate | Ghost_module | Initially | Trusted -> false
+      | Contract | Loop | Choices | Predicate | Ghost_module | Initially | Trusted ->
+          false
     in
     match (outlines, List.filter annotations ~f:proof) with
     | _ :: _, (first : Annotation.t) :: _ ->

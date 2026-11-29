@@ -1,0 +1,51 @@
+A user-defined iteration verifies once against its callback contract, and a client
+passing a lambda that captures a reference verifies against the caller's choice.
+
+  $ caravan --shh iter.ml
+  Verification successful.
+
+A callback clause names the outer function's whole list through a defaulted
+accumulator; the client's lambda bounds its count with a proof step.
+
+  $ caravan --shh count.ml
+  Verification successful.
+
+A lambda that breaks the caller's choice is rejected.
+
+  $ caravan --shh broken_lambda.ml
+  [Error] File "broken_lambda.ml", line 18, columns 36-36:
+  18 |   apply_all (fun _ -> flag := false) xs;
+                                           ^
+  Verification Error: A postcondition may not hold at this return point.
+  File "broken_lambda.mlp", line 3, columns 18-40:
+  3 |     given inv u = own flag.contents true
+                        ^^^^^^^^^^^^^^^^^^^^^^
+  Related Location: This own predicate may not hold.
+  [1]
+
+A function-valued parameter without a callback clause is reported.
+
+  $ caravan --shh missing_clause.ml
+  [Error] File "missing_clause.ml", line 2, columns 11-12:
+  2 | let twice (f : int -> int) (x : int) = f (f x)
+                 ^
+  Type Error: The function-valued parameter f needs a callback clause.
+  [1]
+
+An implicit parameter that the contract does not use is reported.
+
+  $ caravan --shh implicit.ml
+  [Warning] File "implicit.ml", line 3, columns 18-23:
+  3 | (*@ r = first xs [extra [@implicit] : int]
+                        ^^^^^
+  Warning: The implicit parameter extra is not used by the contract.
+  Verification successful.
+
+A default needs [@implicit].
+
+  $ caravan --shh explicit_default.ml
+  [Error] File "explicit_default.ml", line 3, columns 18-41:
+  3 | (*@ r = second xs [start : int list = []]
+                        ^^^^^^^^^^^^^^^^^^^^^^^
+  Syntax Error: A default for an explicit ghost parameter is not supported yet; mark it [@implicit].
+  [1]

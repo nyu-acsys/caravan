@@ -1,0 +1,20 @@
+proof iter f xs =
+  at (f x) (fun step ->
+    Stdlib_model.List.length_append seen xs;
+    let result = step () in
+    result);
+  at (iter f rest) (fun step ->
+    Stdlib_model.List.append_assoc seen [x] rest;
+    let result = step () in
+    Stdlib_model.List.append_assoc seen [x] rest;
+    result);
+  on return Stdlib_model.List.append_empty seen
+
+proof count values =
+  at (iter (fun _ -> total := !total + 1) values)
+    given inv seen whole =
+      own total.contents (List.length seen) && List.length whole <= max_int;
+  at (total := !total + 1) (fun step ->
+    let result = step () in
+    Stdlib_model.List.length_append seen [x];
+    result)

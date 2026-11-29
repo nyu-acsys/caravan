@@ -111,8 +111,8 @@ let annotation_references (annotation : Annotation.t) =
             | Fold_with (term, witnesses) -> terms (term :: List.map witnesses ~f:snd)))
   | Initializes ->
       Result.map (Annotation.initializes annotation) ~f:(fun term -> terms [ term ])
-  | Initially | Contract | Loop | Predicate | Ghost_module | Manual | Linearization
-  | Trusted ->
+  | Initially | Contract | Loop | Choices | Predicate | Ghost_module | Manual
+  | Linearization | Trusted ->
       Ok []
 
 (** Nested functions are registered and scanned as their own declaration workers. *)

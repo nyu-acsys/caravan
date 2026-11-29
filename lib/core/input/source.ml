@@ -1821,6 +1821,9 @@ let typed_logical_expression ?(is_list = fun _ -> false) ?(type_variables = []) 
   try
     (* The signature's values are generic, so its environment is shared across levels. *)
     let env = with_logical_check_signature env in
+    (* A pass's local types have names of their own: annotations are mapped to them by
+       name, and an environment can still hold those of an earlier pass over the term. *)
+    let pass = Int.to_string (Types.get_id (Ctype.newvar ())) in
     Ctype.with_local_level (fun () ->
         let rec free_variables (seen, found) typ =
           let id = Types.get_id typ in
@@ -1849,7 +1852,7 @@ let typed_logical_expression ?(is_list = fun _ -> false) ?(type_variables = []) 
               let id =
                 Ident.create_scoped ~scope
                   (Compiler_types.internal_name ~at:term.term_loc
-                     ("logical_type_" ^ Int.to_string (Types.get_id variable)))
+                     ("logical_type_" ^ pass ^ "_" ^ Int.to_string (Types.get_id variable)))
               in
               let declaration = Ctype.new_local_type ~loc:term.term_loc Definition in
               let path = Path.Pident id in
@@ -1890,7 +1893,7 @@ let typed_logical_expression ?(is_list = fun _ -> false) ?(type_variables = []) 
               let id =
                 Ident.create_scoped ~scope
                   (Compiler_types.internal_name ~at:term.term_loc
-                     ("logical_annotation_" ^ name))
+                     ("logical_annotation_" ^ pass ^ "_" ^ name))
               in
               let declaration = Ctype.new_local_type ~loc:term.term_loc Definition in
               let declaration =
@@ -1916,7 +1919,13 @@ let typed_logical_expression ?(is_list = fun _ -> false) ?(type_variables = []) 
           | Tvar _ | Tunivar _ -> typ
           | desc -> Ctype.newty (Compiler_types.map_desc restore desc)
         in
-        let variables = List.map variables ~f:(fun (name, typ) -> (name, freeze typ)) in
+        (* A variable's type, as an annotated parameter's, without a trivial quantifier. *)
+        let value_type typ =
+          match Types.get_desc typ with Tpoly (body, []) -> body | _ -> typ
+        in
+        let variables =
+          List.map variables ~f:(fun (name, typ) -> (name, freeze (value_type typ)))
+        in
         let expected = Option.map expected ~f:freeze in
         let functions = List.map variables ~f:fst @ functions in
         let* expression = logical_expression ~functions ~is_list term in

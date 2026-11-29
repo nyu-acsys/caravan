@@ -117,6 +117,28 @@
     | (_, at) :: _ ->
         raise (Syntax_error (at, "Ghost parameters cannot have ordinary contract binder attributes"))
 
+  (* An explicit ghost parameter has a type; an implicit one may also have a default. *)
+  let header_ghost id attributes ty default at =
+    match (attributes, ty, default) with
+    | [], Some ty, None -> (Some (Lghost (id, ty)), None)
+    | [], _, Some _ ->
+        raise
+          (Syntax_error
+             (at, "A default for an explicit ghost parameter is not supported yet; mark it [@implicit]"))
+    | [], None, None -> raise (Syntax_error (at, "A ghost parameter needs a type, as [x : t]"))
+    | [ ("implicit", _) ], _, _ ->
+        (None, Some { implicit_name = id; implicit_type = ty; implicit_default = default })
+    | (_, attribute_at) :: _, _, _ ->
+        raise (Syntax_error (attribute_at, "Only [@implicit] is supported on ghost parameters"))
+
+  (* A ghost result may be implicit, [[n [@implicit] : t]]: callers do not bind it. *)
+  let ghost_result_binder x attributes =
+    match attributes with
+    | [] -> x
+    | [ ("implicit", _) ] -> add_attr x "implicit"
+    | (_, at) :: _ ->
+        raise (Syntax_error (at, "Only [@implicit] is supported on ghost results"))
+
   let callable_name x attributes =
     List.fold_left (fun x (attribute, at) ->
       if attribute <> "atomic" then
@@ -255,17 +277,26 @@
     | `Pure -> { c with pure = true }
     | `Continues f -> { c with continues = Some f }
 
-  let mk_contract header clauses =
+  let rec mk_contract header items =
     let atomic, header =
       match header with Some (atomic, h) -> (atomic, Some h) | None -> (false, None)
     in
-    let c = List.fold_left add_clause { empty_contract with header; atomic } clauses in
+    let add c = function
+      | `Clause clause -> add_clause c clause
+      | `Given given -> { c with given = given :: c.given }
+      | `Callback (callback_loc, h, inner) ->
+          let callback_contract = mk_contract (Some h) inner in
+          { c with callbacks = { callback_contract; callback_loc } :: c.callbacks }
+    in
+    let c = List.fold_left add { empty_contract with header; atomic } items in
     { c with requires = List.rev c.requires; ensures = List.rev c.ensures;
              atomic_requires = List.rev c.atomic_requires;
              atomic_ensures = List.rev c.atomic_ensures;
              raises = List.rev c.raises;
              atomic_raises = List.rev c.atomic_raises;
-             variant = List.rev c.variant }
+             variant = List.rev c.variant;
+             given = List.rev c.given;
+             callbacks = List.rev c.callbacks }
 %}
 
 (* Tokens *)
@@ -287,7 +318,7 @@
 %token REQUIRES ENSURES VARIANT OPENS PURE INVARIANT PREDICATE FOLD UNFOLD ASSERT CUT ATOMIC
 %token ATOMIC_REQUIRES ATOMIC_ENSURES ATOMIC_RAISES RAISES COMMIT RETURNING TYPE VIEW LEFTBRC RIGHTBRC
 %token ACTION INITIALLY PERFORMS CONSUMES LINEARIZES LEADSTO CONTINUES WAIT ON HELPS AS PROOF AT
-%token LIST_SEGMENT
+%token LIST_SEGMENT GIVEN CALLBACK
 %token LEMMA RETURNS OF BEGIN END MODULE STRUCT FUN SET_OF_PREDICATE FRACTION WRITER RELEASE
 
 (* Keywords *)
@@ -334,6 +365,7 @@
 %start <Spec_ast.access_scope> scope
 %start <Spec_ast.return_adapter> return_adapter
 %start <Spec_ast.loop_spec> loop_spec
+%start <Spec_ast.callback_choices> callback_choices
 %start <Spec_ast.predicate> predicate
 %start <Spec_ast.predicate> invariant_declaration
 %start <Spec_ast.ghost_module> ghost_module_declaration
@@ -349,7 +381,33 @@ ghost_module_declaration:
 ;
 
 contract:
-| h = header? cs = clause* EOF { mk_contract h cs }
+| h = header? items = contract_items EOF { pass_environments (declare_implicit (mk_contract h items)) }
+;
+
+(* A callback's clauses end at [end], or else at the next callback or the contract's end. *)
+contract_items:
+| { [] }
+| c = contract_clause rest = contract_items { c :: rest }
+| items = callback_items { items }
+;
+
+callback_items:
+| CALLBACK h = header BEGIN inner = contract_items END rest = contract_items
+    { `Callback (mk_loc $loc(h), h, inner) :: rest }
+| CALLBACK h = header body = open_callback_body
+    { let inner, rest = body in `Callback (mk_loc $loc(h), h, inner) :: rest }
+;
+
+open_callback_body:
+| { ([], []) }
+| c = contract_clause body = open_callback_body
+    { let inner, rest = body in (c :: inner, rest) }
+| rest = callback_items { ([], rest) }
+;
+
+contract_clause:
+| c = clause { `Clause c }
+| GIVEN n = lident ps = pred_param* { `Given { given_name = n; given_params = ps; given_loc = mk_loc $loc } }
 ;
 
 term_eof:
@@ -615,6 +673,7 @@ anchor_nonident_token:
 | PERFORMS | CONSUMES | LINEARIZES | LEADSTO | CONTINUES | WAIT | ON
 | HELPS | AS | PROOF | AT | LEMMA | RETURNS | OF
 | BEGIN | END | MODULE | STRUCT | FUN | SET_OF_PREDICATE | FRACTION | WRITER | RELEASE
+| GIVEN | CALLBACK
 | ELSE | EXISTS | FALSE | FORALL | IF | IN | LET
 | REC | NONREC | MATCH | NOT | OLD | THEN | TRUE | WITH
 | CONJ | AMPAMP | ARROW | BAR | BARBAR | COLON | COLONCOLON
@@ -629,6 +688,7 @@ step_action:
 | INVARIANT term loption(ghost_witnesses) { (Loop, mk_loc $loc) }
 | INVARIANT LEFTPAR FUN nonempty_list(pat_arg) ARROW term RIGHTPAR
     { (Loop, mk_loc $loc) }
+| choices_body { (Choices, mk_loc $loc) }
 | COMMIT { (Linearize, mk_loc $loc) }
 | COMMIT term_arg { (Linearize, mk_loc $loc) }
 | RETURNING mpat ARROW outcome { (Linearize, mk_loc $loc) }
@@ -1062,6 +1122,23 @@ proof_case:
 | p = mpat ARROW e = proof_expr { (p, e) }
 ;
 
+callback_choices:
+| c = choices_body EOF { c }
+;
+
+choices_body:
+| cs = callback_choice+ { { choices_state = None; choices = cs } }
+| WITH s = lident state = pat_arg cs = callback_choice+
+    { if s.pid_str <> "state" then
+        raise (Syntax_error (s.pid_loc, "Expected with state followed by a pattern"));
+      { choices_state = Some state; choices = cs } }
+;
+
+callback_choice:
+| GIVEN n = lident ps = pat_arg* EQUAL t = term
+    { { choice_name = n; choice_params = ps; choice_body = t; choice_loc = mk_loc $loc } }
+;
+
 ghost_witnesses:
 | WITH LEFTBRC ws = semicolon_list1(field_value) RIGHTBRC { ws }
 ;
@@ -1091,15 +1168,15 @@ clause:
 ;
 
 header_app:
-| initial = header_initial args=fun_arg*
+| initial = header_initial args=header_arg*
     { let nm, attributes = initial in callable_name nm attributes, args }
 | initial = header_initial nm=op_symbol arg2=plain_fun_arg
     { let id, attributes = initial in
       let nm = mk_id ~loc:(mk_loc $loc(nm)) nm in
-      nm, [Lvar (raw_binder id attributes); arg2] }
+      nm, [(Some (Lvar (raw_binder id attributes)), None); (Some arg2, None)] }
 | arg1=header_nonvariable_arg nm=op_symbol arg2=plain_fun_arg
     { let nm = mk_id ~loc:(mk_loc $loc(nm)) nm in
-        nm, [arg1; arg2] }
+        nm, [(Some arg1, None); (Some arg2, None)] }
 ;
 
 header_initial:
@@ -1116,13 +1193,13 @@ header_nonvariable_arg:
 header:
 | ret=ret_name EQUAL atomic=boption(ATOMIC) app = header_app
   { let nm, args = app in
-    atomic, { hd_name = nm; hd_ret = ret; hd_args = args } }
+    atomic, { hd_name = nm; hd_ret = ret; hd_args = List.filter_map fst args; hd_implicit = List.filter_map snd args } }
 | app = header_app
   { let nm, args = app in
-    false, { hd_name = nm; hd_ret = [ Lwild ]; hd_args = args } }
+    false, { hd_name = nm; hd_ret = [ Lwild ]; hd_args = List.filter_map fst args; hd_implicit = List.filter_map snd args } }
 | ATOMIC app = header_app
   { let nm, args = app in
-    true, { hd_name = nm; hd_ret = [ Lwild ]; hd_args = args } }
+    true, { hd_name = nm; hd_ret = [ Lwild ]; hd_args = List.filter_map fst args; hd_implicit = List.filter_map snd args } }
 ;
 
 binder_attribute:
@@ -1143,6 +1220,18 @@ fun_arg:
   { Lvar (raw_binder id attributes) }
 ;
 
+(* A header's argument: an explicit ghost one is [[x : t]], an implicit one
+   [[x [@implicit] : t = e]] with an optional type and default. *)
+header_arg:
+| LEFTPAR RIGHTPAR { (Some (Lunit (mk_loc $loc)), None) }
+| id = lident attributes = binder_attribute* { (Some (Lvar (raw_binder id attributes)), None) }
+| LEFTPAR id = lident attributes = binder_attribute+ RIGHTPAR
+  { (Some (Lvar (raw_binder id attributes)), None) }
+| LEFTSQ id = lident attributes = binder_attribute* ty = preceded(COLON, typ)?
+    default = preceded(EQUAL, term)? RIGHTSQ
+  { header_ghost id attributes ty default (mk_loc $loc) }
+;
+
 plain_fun_arg:
 | LEFTPAR RIGHTPAR
   { Lunit (mk_loc $loc) }
@@ -1156,7 +1245,7 @@ ret_value:
 | id = lident attributes = binder_attribute*
   { Lvar (raw_binder id attributes) }
 | LEFTSQ id=lident attributes = binder_attribute* COLON ty=typ RIGHTSQ
-  { Lghost (ghost_binder id attributes, ty) }
+  { Lghost (ghost_result_binder id attributes, ty) }
 ;
 
 

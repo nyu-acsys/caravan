@@ -400,6 +400,7 @@ let program_with_diagnostics ?(history = History.default) ?scopes (source : Sour
     pure_funcs;
     procs;
     task_members;
+    callback_interfaces;
   } =
     translated
   in
@@ -1323,8 +1324,9 @@ let program_with_diagnostics ?(history = History.default) ?scopes (source : Sour
   let* support_plans =
     all namespaces ~f:(fun namespace ->
         let nodes =
-          Generic_support.nodes ~namespace ~at:Location.none ~domains:support_domains
-            ~domain_dependencies ~instances:support_instances
+          Generic_support.nodes ~closures:state.tables.closures ~namespace
+            ~at:Location.none ~domains:support_domains ~domain_dependencies
+            ~instances:support_instances
         in
         let* ordered = Generic_support.order_nodes ~at:Location.none nodes in
         let owner = String.concat ~sep:"." namespace in
@@ -1409,7 +1411,7 @@ let program_with_diagnostics ?(history = History.default) ?scopes (source : Sour
             namespace
           && ((not (List.is_empty namespace))
              || List.is_empty (Map.find_exn worker_dependencies (callable_name worker))))
-      |> List.map ~f:(emit_callable_worker destination)
+      |> List.concat_map ~f:(emit_callable_worker destination)
     in
     let definition_scope =
       (not library)
@@ -1582,7 +1584,7 @@ let program_with_diagnostics ?(history = History.default) ?scopes (source : Sour
             ~default:[]
           |> List.concat_map ~f:(function
             | `Value member -> [ member ]
-            | `Worker worker -> [ emit_callable_worker destination worker ])
+            | `Worker worker -> emit_callable_worker destination worker)
           |> fun members -> members @ defaults
       | `Value_domains -> support @ defaults
       | `View_fields -> ghost_fields
@@ -1625,27 +1627,46 @@ let program_with_diagnostics ?(history = History.default) ?scopes (source : Sour
     | Proof_worker worker ->
         let destination = Module_context.Proof_worker (worker, parent) in
         let l = loc worker.loc in
-        R.Member.module_ ~loc:l
-          ~params:
-            (List.mapi worker.variables ~f:(fun index _ ->
-                 ( ident ~loc:l ("A" ^ Int.to_string index),
-                   qualified_name ~loc:l Prelude.value_interface )))
-          (ident ~loc:l (Qualified_name.of_string worker.name).name)
-          (emit_context_members destination ~at:l ~representations:[] ~native_resources:[]
-             ~applications:[] ~late_members:[])
+        [
+          R.Member.module_ ~loc:l
+            ~params:
+              (List.mapi worker.variables ~f:(fun index _ ->
+                   ( ident ~loc:l ("A" ^ Int.to_string index),
+                     qualified_name ~loc:l Prelude.value_interface )))
+            (ident ~loc:l (Qualified_name.of_string worker.name).name)
+            (emit_context_members destination ~at:l ~representations:[]
+               ~native_resources:[] ~applications:[] ~late_members:[]);
+        ]
     | Runtime_worker worker ->
         let destination = Module_context.Function_worker (worker, parent) in
         let l = loc worker.loc in
         let value_interface = qualified_name ~loc:l Prelude.value_interface in
         let parameter index = "A" ^ Int.to_string index in
         (* A witness worker takes the witness, whose dictionaries its variables are. *)
+        let callbacks =
+          List.Assoc.find callback_interfaces worker.name ~equal:String.equal
+        in
         let params, witness_members =
-          match worker.witness with
-          | None ->
+          match (callbacks, worker.witness) with
+          (* A worker with callbacks takes a closure module, whose dictionaries its
+             variables are. *)
+          | Some _, _ ->
+              ( [
+                  ( ident ~loc:l Polymorphic_functions.closure_parameter,
+                    qualified_name ~loc:l (Program_items.callback_interface_name worker)
+                  );
+                ],
+                List.mapi worker.scheme.variables ~f:(fun index _ ->
+                    R.Member.alias ~loc:l ~typ:value_interface
+                      (ident ~loc:l (parameter index))
+                      (qualified_name ~loc:l
+                         (Polymorphic_functions.closure_parameter ^ "." ^ parameter index)))
+              )
+          | None, None ->
               ( List.mapi worker.scheme.variables ~f:(fun index _ ->
                     (ident ~loc:l (parameter index), value_interface)),
                 [] )
-          | Some witness ->
+          | None, Some witness ->
               ( (ident ~loc:l "W", qualified_name ~loc:l witness.interface)
                 :: List.filter_mapi witness.members ~f:(fun index member ->
                     Option.some_if (Option.is_none member)
@@ -1656,17 +1677,32 @@ let program_with_diagnostics ?(history = History.default) ?scopes (source : Sour
                           (ident ~loc:l (parameter index))
                           (qualified_name ~loc:l ("W." ^ parameter position)))) )
         in
-        R.Member.module_ ~loc:l ~params
-          (ident ~loc:l (Qualified_name.of_string worker.name).name)
-          (witness_members
-          @ emit_context_members destination ~at:l ~representations:[]
-              ~native_resources:[] ~applications:[] ~late_members:[])
+        Option.to_list
+          (Option.map callbacks ~f:(fun members ->
+               let interface = Program_items.callback_interface_name worker in
+               let path = String.split interface ~on:'.' in
+               let support =
+                 List.find support_plans ~f:(fun (owner, _, _, _) ->
+                     List.equal String.equal path owner)
+                 |> Option.value_map ~default:[] ~f:(fun (_, nodes, _, _) ->
+                     List.map nodes ~f:(fun node -> node.Generic_support.member))
+               in
+               R.Member.module_ ~loc:l ~interface:true
+                 (ident ~loc:l (Qualified_name.of_string interface).name)
+                 (support @ members)))
+        @ [
+            R.Member.module_ ~loc:l ~params
+              (ident ~loc:l (Qualified_name.of_string worker.name).name)
+              (witness_members
+              @ emit_context_members destination ~at:l ~representations:[]
+                  ~native_resources:[] ~applications:[] ~late_members:[]);
+          ]
   in
   let deferred_function_workers =
     List.filter_map root_callable_workers ~f:(fun worker ->
         let dependencies = Map.find_exn worker_dependencies (callable_name worker) in
         if List.is_empty dependencies then None
-        else Some (dependencies, [ emit_callable_worker Module_context.Flat worker ]))
+        else Some (dependencies, emit_callable_worker Module_context.Flat worker))
   in
   let library_modules =
     List.map library_parts ~f:(fun (library, members) ->

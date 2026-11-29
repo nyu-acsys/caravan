@@ -37,6 +37,7 @@
         "forall", FORALL;
         "if", IF;
         "action", ACTION;
+        "callback", CALLBACK;
         "consumes", CONSUMES;
         "continues", CONTINUES;
         "end", END;
@@ -57,6 +58,7 @@
         "in", IN;
         "initially", INITIALLY;
         "invariant", INVARIANT;
+        "given", GIVEN;
         "let", LET;
         "list_segment", LIST_SEGMENT;
         "lemma", LEMMA;

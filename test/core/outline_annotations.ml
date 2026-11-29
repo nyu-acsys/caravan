@@ -80,8 +80,8 @@ let () =
       | Scope -> ignore (get (C.Annotation.scope annotation))
       | Proof -> ignore (get (C.Annotation.proof annotation))
       | Linearization -> ignore (get (C.Annotation.linearization annotation))
-      | Contract | Loop | Predicate | Ghost_module | Ghost | Returns | Manual | Initially
-      | Initializes | Trusted ->
+      | Contract | Loop | Choices | Predicate | Ghost_module | Ghost | Returns | Manual
+      | Initially | Initializes | Trusted ->
           failwith "Expected an outline proof step")
 
 let () =

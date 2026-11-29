@@ -97,7 +97,19 @@ let rec is_mask_wildcard term =
   | Tcast (term, _) -> is_mask_wildcard term
   | _ -> false
 
-type header = { hd_name : id; hd_ret : labelled_arg list; hd_args : labelled_arg list }
+type header = {
+  hd_name : id;
+  hd_ret : labelled_arg list;
+  hd_args : labelled_arg list;
+  hd_implicit : implicit_param list;
+      (** The declared implicit ghost parameters: [[seen [@implicit] : t = e]]. *)
+}
+
+and implicit_param = {
+  implicit_name : id;
+  implicit_type : pty option;  (** Constrains the type of the name's uses. *)
+  implicit_default : term option;  (** The value that a call creating a closure passes. *)
+}
 (** The header of a contract: [r = f x y], with ghost arguments in brackets. *)
 
 type contract = {
@@ -120,7 +132,134 @@ type contract = {
   continues : id option;
       (** The function whose atomic update a local function continues, [continues push]:
           it takes that function's parameters first, and has its contract too. *)
+  given : given list;  (** The predicates each caller chooses: [given inv (seen : t)]. *)
+  callbacks : callback list;
+      (** The contracts of function-valued parameters: [callback r = f x ...]. *)
 }
+
+and given = { given_name : id; given_params : (id * pty) list; given_loc : Location.t }
+
+and callback = { callback_contract : contract; callback_loc : Location.t }
+(** A function-valued parameter's contract, whose header applies the parameter. *)
+
+(** [t] with [f] applied to its immediate subterms. *)
+let map_term_children f t =
+  let desc =
+    match t.term_desc with
+    | (Ttrue | Tfalse | Tconst _ | Tvar _) as d -> d
+    | Tfield (t, q) -> Tfield (f t, q)
+    | Tapply (a, b) -> Tapply (f a, f b)
+    | Tinfix (a, op, b) -> Tinfix (f a, op, f b)
+    | Tif (a, b, c) -> Tif (f a, f b, f c)
+    | Tquant (q, binders, triggers, body) ->
+        Tquant (q, binders, List.map (List.map f) triggers, f body)
+    | Tcomprehension (binder, body) -> Tcomprehension (binder, f body)
+    | Tattr (a, t) -> Tattr (a, f t)
+    | Tlet (p, a, b) -> Tlet (p, f a, f b)
+    | Tmatch (t, cases) -> Tmatch (f t, List.map (fun (p, t) -> (p, f t)) cases)
+    | Tcast (t, ty) -> Tcast (f t, ty)
+    | Ttuple ts -> Ttuple (List.map f ts)
+    | Trecord (base, fields) ->
+        Trecord (Option.map f base, List.map (fun (id, t) -> (id, f t)) fields)
+    | Told t -> Told (f t)
+  in
+  { t with term_desc = desc }
+
+(** Applies [f] to every subterm of [t], innermost first. *)
+let rec map_term f t = f (map_term_children (map_term f) t)
+
+(** Applies [f] to every term of [c]'s clauses, and of its callbacks' clauses. *)
+let rec map_contract f c =
+  let m = map_term f in
+  let terms = List.map m in
+  {
+    c with
+    requires = terms c.requires;
+    ensures = terms c.ensures;
+    atomic_requires = terms c.atomic_requires;
+    atomic_ensures = terms c.atomic_ensures;
+    raises = List.map (fun (p, t) -> (p, Option.map m t)) c.raises;
+    atomic_raises = List.map (fun (p, t) -> (p, m t)) c.atomic_raises;
+    variant = terms c.variant;
+    opens = Option.map (fun (at, ts) -> (at, terms ts)) c.opens;
+    callbacks =
+      List.map
+        (fun cb -> { cb with callback_contract = map_contract f cb.callback_contract })
+        c.callbacks;
+  }
+
+(** Whether the name [x] occurs in [t]. *)
+let mentions x t =
+  let found = ref false in
+  ignore
+    (map_term
+       (fun t ->
+         (match t.term_desc with
+         | Tvar (Qid id) when id.pid_str = x -> found := true
+         | _ -> ());
+         t)
+       t);
+  !found
+
+(** [c] with the type annotation of each implicit parameter its header declares
+    constraining the name's occurrences. *)
+let declare_implicit c =
+  let implicit = match c.header with Some h -> h.hd_implicit | None -> [] in
+  List.fold_left
+    (fun c p ->
+      match p.implicit_type with
+      | None -> c
+      | Some ty ->
+          let x = p.implicit_name.pid_str in
+          let cast t =
+            match t.term_desc with
+            | Tvar (Qid id) when id.pid_str = x -> { t with term_desc = Tcast (t, ty) }
+            | _ -> t
+          in
+          let terms = List.map (map_term cast) in
+          {
+            c with
+            requires = terms c.requires;
+            atomic_requires = terms c.atomic_requires;
+            ensures = terms c.ensures;
+            atomic_ensures = terms c.atomic_ensures;
+          })
+    c implicit
+
+(** The callback parameters of [c], in the order of their clauses. *)
+let callback_parameters c =
+  List.filter_map
+    (fun cb -> Option.map (fun h -> h.hd_name) cb.callback_contract.header)
+    c.callbacks
+
+(** Passes the callback parameters of [c] to each application of its [given] predicates,
+    whose environments they are: [inv seen] becomes [inv f seen]. *)
+let pass_environments c =
+  let given = List.map (fun g -> g.given_name.pid_str) c.given in
+  let parameters = callback_parameters c in
+  if given = [] || parameters = [] then c
+  else
+    let rec head t =
+      match t.term_desc with
+      | Tapply (f, _) -> head f
+      | Tvar (Qid id) when List.mem id.pid_str given -> Some t
+      | _ -> None
+    in
+    let environments loc =
+      List.map (fun id -> { term_desc = Tvar (Qid id); term_loc = loc }) parameters
+    in
+    let apply_all f args =
+      List.fold_left
+        (fun f a -> { term_desc = Tapply (f, a); term_loc = f.term_loc })
+        f args
+    in
+    (* Only the innermost application, the head itself, takes the environments. *)
+    let rewrite t =
+      match head t with
+      | Some h when t == h -> apply_all h (environments h.term_loc)
+      | _ -> t
+    in
+    map_contract rewrite c
 
 let empty_contract =
   {
@@ -136,7 +275,23 @@ let empty_contract =
     opens = None;
     pure = false;
     continues = None;
+    given = [];
+    callbacks = [];
   }
+
+type callback_choice = {
+  choice_name : id;
+  choice_params : pat list;
+  choice_body : term;
+  choice_loc : Location.t;
+}
+(** A caller's choice of a [given] predicate: [given inv seen = t]. *)
+
+type callback_choices = {
+  choices_state : pat option;  (** The inherited ghost state: [with state p]. *)
+  choices : callback_choice list;
+}
+(** The choices at a call of a function with callback contracts. *)
 
 type loop_spec = {
   invariants : term list;
@@ -328,6 +483,7 @@ and step_action =
   | Wrapped_scope  (** An explicit Ghost wrapper around an access or call. *)
   | Initializes  (** The ghost fields of an allocation, [initializes [...]]. *)
   | Loop  (** An invariant at the first expression of a loop body. *)
+  | Choices  (** The caller's choices for a higher-order call: [given inv seen = t]. *)
 
 and outline = {
   outline_name : id;

@@ -763,8 +763,8 @@ let build (source : Source.t) (structure : Typedtree.structure) :
                      "This contract is outside a signature value declaration")
           | Predicate | Ghost_module -> Ok ()
           | Loop when Annotation.invariant_declaration annotation -> Ok ()
-          | Loop | Ghost | Scope | Returns | Proof | Manual | Linearization | Initially
-          | Initializes | Trusted ->
+          | Loop | Choices | Ghost | Scope | Returns | Proof | Manual | Linearization
+          | Initially | Initializes | Trusted ->
               if shared then Ok ()
               else
                 unavailable annotation.loc
@@ -2060,8 +2060,8 @@ let build (source : Source.t) (structure : Typedtree.structure) :
           | Ghost_module ->
               unavailable annotation.loc
                 "An abstract proof module outside a module signature"
-          | Predicate | Loop | Ghost | Scope | Returns | Proof | Manual | Linearization
-          | Initially | Initializes | Trusted ->
+          | Predicate | Loop | Choices | Ghost | Scope | Returns | Proof | Manual
+          | Linearization | Initially | Initializes | Trusted ->
               Ok ())
     in
     let rec items view = function

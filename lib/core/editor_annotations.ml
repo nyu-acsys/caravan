@@ -102,8 +102,8 @@ let proof_steps (scopes : Program_scopes.t) =
             (Proof_step
                { loc = annotation.loc; source_loc = origin.loc; text = annotation.text })
       | ( _,
-          ( Contract | Loop | Predicate | Ghost_module | Ghost | Scope | Returns | Proof
-          | Manual | Linearization | Initially | Initializes | Trusted ) ) ->
+          ( Contract | Loop | Choices | Predicate | Ghost_module | Ghost | Scope | Returns
+          | Proof | Manual | Linearization | Initially | Initializes | Trusted ) ) ->
           None)
 
 let collect scopes =

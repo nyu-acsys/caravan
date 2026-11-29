@@ -149,6 +149,34 @@ type function_instance = {
   instance_arguments : string list;
 }
 
+type closure_lambda = {
+  lambda_callback : Polymorphic_functions.callback;
+  lambda_procedure : string;  (** The lifted lambda's procedure. *)
+  lambda_captured : (Ident.t * Types.type_expr) list;
+}
+(** A lambda that a closure passes for a callback parameter. *)
+
+type closure_request = {
+  closure_namespace : string list;
+  closure_name : string;
+  closure_worker : Polymorphic_functions.t;
+  closure_arguments : Types.type_expr list;  (** The worker's types at the call. *)
+  closure_dictionaries : string list;
+  closure_lambdas : closure_lambda list;
+  closure_choices : Caravan_spec.Spec_ast.callback_choices;
+  closure_caller : string;
+      (** The procedure of the call, whose context the choices use. *)
+  closure_loc : Location.t;
+}
+(** A closure module for a call that passes lambdas for callback parameters. *)
+
+type closure_module = {
+  closure_module_namespace : string list;
+  closure_module_name : string;
+  closure_member : R.Member.t;
+  closure_dependencies : string list;
+}
+
 type default_request = {
   default_namespace : string list;
   default_name : string;
@@ -325,6 +353,8 @@ module State_monad = struct
     dictionaries : domain_request list;
     dictionary_names : Request_names.t;  (** The dictionary names of [dictionaries]. *)
     function_instances : function_instance list;
+    closure_requests : closure_request list;
+    closures : closure_module list;
     call_targets : (string list * string) list;
     procedure_implicits : (string * string list) list;
         (** The actual implicit parameters of procedures already translated. *)
@@ -532,6 +562,8 @@ module State_monad = struct
           dictionaries = [];
           dictionary_names = Request_names.empty;
           function_instances = [];
+          closure_requests = [];
+          closures = [];
           call_targets = [];
           procedure_implicits = [];
           raw_families = [];
@@ -692,6 +724,8 @@ type procedure_signature = {
   procedure_variables : (string * Types.type_expr) list;
   procedure_inputs : (string * Types.type_expr) list;
   procedure_outputs : (string * Types.type_expr) list;
+  procedure_implicit_outputs : string list;
+      (** The implicit ghost results, which callers do not bind. *)
   procedure_result : Types.type_expr;
   procedure_returns_value : bool;
   procedure_raw : Raw_contract.t;

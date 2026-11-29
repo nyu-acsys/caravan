@@ -147,6 +147,67 @@ let function_worker polymorphic_functions (f : func) =
   List.find polymorphic_functions ~f:(fun worker ->
       Ident.same worker.Polymorphic_functions.id f.id)
 
+(** The function-valued parameters of [f], each with the callback clause of its contract
+    that its name heads. *)
+let callbacks_of types (f : func) =
+  let clauses = Option.value_map f.contract ~default:[] ~f:(fun c -> c.S.callbacks) in
+  let parameters =
+    List.filter_mapi f.params ~f:(fun position parameter ->
+        match parameter.Typedtree.fp_kind with
+        | Tparam_pat { pat_desc = Tpat_var (id, name, _); pat_type; pat_loc; _ } ->
+            begin match Types.get_desc (Datatypes.expand types pat_type) with
+            | Tarrow _ -> Some (position, id, name.txt, pat_type, pat_loc)
+            | _ -> None
+            end
+        | Tparam_pat _ | Tparam_optional_default _ -> None)
+  in
+  let clause_name (clause : S.callback) =
+    Option.map clause.callback_contract.header ~f:(fun h -> h.S.hd_name)
+  in
+  let* () =
+    Result.all_unit
+      (List.map clauses ~f:(fun clause ->
+           match clause_name clause with
+           | Some name
+             when List.exists parameters ~f:(fun (_, _, source, _, _) ->
+                      String.equal source name.pid_str) ->
+               Ok ()
+           | Some name ->
+               error name.pid_loc
+                 (Printf.sprintf "%s is not a function-valued parameter of %s"
+                    name.pid_str (Ident.name f.id))
+           | None -> error clause.callback_loc "A callback clause needs a header"))
+  in
+  Result.all
+    (List.map parameters ~f:(fun (position, id, source, typ, at) ->
+         match
+           List.filter clauses ~f:(fun clause ->
+               Option.exists (clause_name clause) ~f:(fun name ->
+                   String.equal name.pid_str source))
+         with
+         | [ clause ] ->
+             let* outer, contract =
+               Callback_lifting.outer_names ~contract:f.contract ~params:f.params
+                 clause.callback_contract
+             in
+             Ok
+               Polymorphic_functions.
+                 {
+                   callback_parameter = id;
+                   callback_name = source;
+                   callback_type = typ;
+                   callback_contract = contract;
+                   callback_position = position;
+                   callback_outer = outer;
+                 }
+         | [] ->
+             error at
+               (Printf.sprintf "The function-valued parameter %s needs a callback clause"
+                  source)
+         | _ :: clause :: _ ->
+             error clause.callback_loc
+               (Printf.sprintf "%s has more than one callback clause" source)))
+
 let parameter_types (f : func) =
   List.filter_map f.params ~f:(fun parameter ->
       match parameter.Typedtree.fp_kind with
@@ -250,6 +311,21 @@ let enclosing_worker polymorphic_functions (f : func) =
           List.find polymorphic_functions ~f:(fun worker ->
               Ident.same worker.Polymorphic_functions.id id))
 
+(** The environment types of [worker]'s callback parameters, those of its closure module.
+*)
+let callback_types (worker : Polymorphic_functions.t) =
+  List.map worker.callbacks ~f:(fun callback ->
+      Datatypes.callback_type ~typ:callback.callback_type
+        ~backend:
+          Qualified_name.
+            {
+              path =
+                String.split worker.name ~on:'.'
+                @ [ Polymorphic_functions.closure_parameter ];
+              name = Polymorphic_functions.environment_type callback;
+            }
+        ~at:worker.loc)
+
 let function_types polymorphic_functions f types =
   (* A universal procedure has its universal result as its index types. *)
   let types =
@@ -270,7 +346,7 @@ let function_types polymorphic_functions f types =
               ~at:worker.loc
           in
           Datatypes.bind_local_variable f.body.exp_env data)
-      @ types
+      @ callback_types worker @ types
 
 let predicate_destination ~generic_predicates ~declaration_context key =
   let parent = (declaration_context key).Module_context.destination in
@@ -814,6 +890,10 @@ let run ?(family_plan = Generic_family_plan.empty) (scopes : Program_scopes.t) :
                     scheme;
                     restriction = None;
                     witness = None;
+                    callbacks = [];
+                    given_predicates = [];
+                    implicit_defaults = [];
+                    parameter_names = [];
                     name =
                       String.concat ~sep:"."
                         ((Qualified_name.of_string operation_name).path
@@ -914,7 +994,11 @@ let run ?(family_plan = Generic_family_plan.empty) (scopes : Program_scopes.t) :
           let share_parent =
             List.is_empty scheme.variables && Option.is_some f.source_scheme
           in
-          if (not representative) || (List.is_empty scheme.variables && not share_parent)
+          let* callbacks = callbacks_of types f in
+          if
+            (not representative)
+            || List.is_empty scheme.variables
+               && List.is_empty callbacks && not share_parent
           then Ok None
           else
             let* scheme =
@@ -1005,6 +1089,23 @@ let run ?(family_plan = Generic_family_plan.empty) (scopes : Program_scopes.t) :
                      scheme;
                      restriction;
                      witness;
+                     callbacks;
+                     given_predicates =
+                       Option.value_map f.contract ~default:[] ~f:(fun c -> c.S.given);
+                     implicit_defaults =
+                       Option.value_map
+                         (Option.bind f.contract ~f:(fun c -> c.S.header))
+                         ~default:[]
+                         ~f:(fun h ->
+                           List.filter_map h.S.hd_implicit ~f:(fun p ->
+                               Option.map p.S.implicit_default ~f:(fun d ->
+                                   (p.implicit_name.pid_str, d))));
+                     parameter_names =
+                       List.map f.params ~f:(fun p ->
+                           match p.Typedtree.fp_kind with
+                           | Tparam_pat { pat_desc = Tpat_var (x, _, _); _ } ->
+                               Some (Ident.name x)
+                           | _ -> None);
                      name = Generic_family_plan.runtime family_plan f.id name;
                      loc = f.loc;
                    })
@@ -1089,6 +1190,7 @@ let run ?(family_plan = Generic_family_plan.empty) (scopes : Program_scopes.t) :
               procedure_variables;
               procedure_inputs;
               procedure_outputs;
+              procedure_implicit_outputs = Procedures.implicit_results f;
               procedure_result = f.body.exp_type;
               procedure_returns_value = raw.result || not (is_unit f.body.exp_type);
               procedure_raw = raw;
@@ -1142,6 +1244,7 @@ let run ?(family_plan = Generic_family_plan.empty) (scopes : Program_scopes.t) :
                        procedure_variables = [];
                        procedure_inputs = [];
                        procedure_outputs = [];
+                       procedure_implicit_outputs = [];
                        procedure_result = result;
                        procedure_returns_value = raw.result || not (is_unit result);
                        procedure_raw = raw;
@@ -1188,6 +1291,7 @@ let run ?(family_plan = Generic_family_plan.empty) (scopes : Program_scopes.t) :
                 procedure_variables = [];
                 procedure_inputs = [];
                 procedure_outputs = [];
+                procedure_implicit_outputs = [];
                 procedure_result = result;
                 procedure_returns_value = raw.result || not (is_unit result);
                 procedure_raw = raw;
@@ -2247,6 +2351,10 @@ let run ?(family_plan = Generic_family_plan.empty) (scopes : Program_scopes.t) :
                        scheme;
                        restriction = None;
                        witness = None;
+                       callbacks = [];
+                       given_predicates = [];
+                       implicit_defaults = [];
+                       parameter_names = [];
                        name =
                          lib.library_name ^ "."
                          ^ Fresh_names.fresh ("Poly$" ^ value.val_name.txt);

@@ -1,0 +1,3 @@
+proof reset xs =
+  at (apply_all (fun _ -> flag := false) xs)
+    given inv u = own flag.contents true

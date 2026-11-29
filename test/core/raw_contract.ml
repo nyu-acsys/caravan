@@ -7,7 +7,9 @@ module S = Caravan_spec.Spec_ast
 let id ?(raw = false) name =
   S.mk_id ~loc:Location.none ~attrs:(if raw then [ "raw" ] else []) name
 
-let header args result = Some S.{ hd_name = id "f"; hd_args = args; hd_ret = result }
+let header args result =
+  Some S.{ hd_name = id "f"; hd_args = args; hd_ret = result; hd_implicit = [] }
+
 let contract header = Some { S.empty_contract with header }
 let check expected actual = R.check ~at:Location.none ~expected ~actual ()
 

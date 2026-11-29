@@ -75,6 +75,8 @@ type t = {
   id : Ident.t option;  (** [None] for Raven's [List] and [Option]. *)
   paths : Path.t list;  (** Other paths naming the same implementation type. *)
   variable : Types.type_expr option;  (** A scheme-local source type variable binding. *)
+  callback : Types.type_expr option;
+      (** The function type of a callback parameter, whose environment type this is. *)
   module_name : string;
   module_path : string list option;
   cell_namespace : string list option;
@@ -112,6 +114,7 @@ let list =
     id = None;
     paths = [];
     variable = None;
+    callback = None;
     module_name = "List";
     ctors =
       [
@@ -153,6 +156,7 @@ let option =
     id = None;
     paths = [];
     variable = None;
+    callback = None;
     module_name = "Option";
     ctors =
       [
@@ -352,6 +356,7 @@ let of_declaration (decl : Typedtree.type_declaration) : (t, Report.error) Resul
           id = Some decl.typ_id;
           paths = [];
           variable = None;
+          callback = None;
           module_name = String.capitalize decl.typ_name.txt;
           ctors;
           heap = None;
@@ -426,6 +431,7 @@ let of_declaration (decl : Typedtree.type_declaration) : (t, Report.error) Resul
           id = Some decl.typ_id;
           paths = [];
           variable = None;
+          callback = None;
           module_name = String.capitalize name;
           ctors;
           heap;
@@ -458,6 +464,7 @@ let of_declaration (decl : Typedtree.type_declaration) : (t, Report.error) Resul
           id = Some decl.typ_id;
           paths = [];
           variable = None;
+          callback = None;
           module_name = String.capitalize decl.typ_name.txt;
           ctors = [];
           heap = None;
@@ -542,6 +549,7 @@ let library_type ~library ~library_id ~at name =
     id = None;
     paths = [];
     variable = None;
+    callback = None;
     module_name = library ^ "_" ^ name;
     ctors = [];
     heap = None;
@@ -595,6 +603,20 @@ let variable_type ~variable ~owner ~parameter ~at =
     backend_type = Some Qualified_name.{ path; name = "Carrier" };
     value_constraint = Some Qualified_name.{ path; name = "holds" };
     domain_scope = Some owner;
+    at;
+  }
+
+(** The environment type [backend] of a callback parameter of function type [typ]. *)
+let callback_type ~typ ~backend ~at =
+  {
+    list with
+    variable = None;
+    callback = Some typ;
+    module_name = backend.Qualified_name.name;
+    module_path = None;
+    ctors = [];
+    backend_type = Some backend;
+    value_constraint = None;
     at;
   }
 
@@ -652,6 +674,7 @@ let collection id kind =
     id = Some id;
     paths = [];
     variable = None;
+    callback = None;
     module_name;
     ctors = [];
     heap = None;
@@ -1141,6 +1164,15 @@ let find_variable (types : t list) variable =
       List.find types ~f:(fun data ->
           Option.exists data.variable ~f:(fun bound ->
               Int.equal (Types.get_id (expand types bound)) (Types.get_id variable)))
+  | _ -> None
+
+let find_callback (types : t list) typ =
+  let typ = expand types typ in
+  match Types.get_desc typ with
+  | Tarrow _ ->
+      List.find types ~f:(fun data ->
+          Option.exists data.callback ~f:(fun bound ->
+              Int.equal (Types.get_id (expand types bound)) (Types.get_id typ)))
   | _ -> None
 
 (** The [ocaml] of the constructor [cstr] of [d]: its name, or for an exception, the key
@@ -1995,6 +2027,12 @@ let rec typ (types : t list) ?self ~(at : Location.t) (t : Types.type_expr) :
       Ok (R.Type.tuple ~loc:l components)
   (* The type of a record label, which is not polymorphic here. *)
   | Tpoly (t, []) -> typ types ?self ~at t
+  | Tarrow _ when Option.is_some (find_callback types t) ->
+      let data = Option.value_exn (find_callback types t) in
+      Ok
+        (R.Type.named ~loc:l
+           (Qualified_name.raven ~loc:l (Option.value_exn data.backend_type))
+           [])
   | _ -> Report.unsupported at (Stdlib.Format.asprintf "The type %a" Printtyp.type_expr t)
 
 (** Instantiates payloads and retains the native owner of dependent constructors. *)

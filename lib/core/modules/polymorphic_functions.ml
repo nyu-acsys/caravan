@@ -15,15 +15,42 @@ type witness = {
 }
 (** The witness of a function whose result types a GADT witness parameter selects. *)
 
+type callback = {
+  callback_parameter : Ident.t;
+  callback_name : string;  (** The parameter's source name. *)
+  callback_type : Types.type_expr;  (** The parameter's function type. *)
+  callback_contract : Caravan_spec.Spec_ast.contract;
+  callback_position : int;  (** The parameter's position among the function's. *)
+  callback_outer : string list;
+      (** The function's parameters and implicit parameters that the clause names, which
+          the callback takes after its arguments, as ghost parameters. *)
+}
+(** A function-valued parameter with its callback contract. *)
+
 type t = {
   id : Ident.t;
   paths : Path.t list;
   scheme : scheme;
   restriction : restriction option;
   witness : witness option;
+  callbacks : callback list;
+      (** The function-valued parameters, which make the worker a functor over a closure
+          module. *)
+  given_predicates : Caravan_spec.Spec_ast.given list;
+      (** The predicates that the callers creating closures choose. *)
+  implicit_defaults : (string * Caravan_spec.Spec_ast.term) list;
+      (** The values that callers creating closures pass for implicit parameters. *)
+  parameter_names : string option list;
+      (** The function's parameters, by which its defaults name them. *)
   name : string;
   loc : Location.t;
 }
+
+(** The closure module parameter of a worker with callbacks. *)
+let closure_parameter = "C"
+
+(** The environment type of [callback] in a closure module. *)
+let environment_type callback = "Env_" ^ callback.callback_name
 
 let same_variable left right = Int.equal (Types.get_id left) (Types.get_id right)
 let source_arguments _ arguments = arguments
@@ -98,11 +125,20 @@ let discover ?(excluded = []) ?(additional = []) ?(expand = Fn.id)
       | Tpackage _ | Tfunctor _ ->
           unsupported ()
   in
+  (* A function-valued parameter, whose contract a callback clause gives. *)
+  let rec parameter state typ =
+    match Types.get_desc (expand typ) with
+    | Tarrow (_, argument, result, _) ->
+        let* state = value state argument in
+        parameter state result
+    | Tpoly (body, []) -> parameter state body
+    | _ -> value state typ
+  in
   let rec function_type state typ =
     let typ = expand typ in
     match Types.get_desc typ with
     | Tarrow (_, argument, result, _) ->
-        let* state = value state argument in
+        let* state = parameter state argument in
         function_type state result
     | Tpoly (body, []) -> function_type state body
     (* An explicitly polymorphic function, as one with locally abstract types. *)
@@ -110,7 +146,7 @@ let discover ?(excluded = []) ?(additional = []) ?(expand = Fn.id)
     | _ -> value state typ
   in
   let* state = function_type (Set.empty (module Int), []) typ in
-  let* _, variables = List.fold_result additional ~init:state ~f:value in
+  let* _, variables = List.fold_result additional ~init:state ~f:parameter in
   Ok { typ; variables = List.rev variables }
 
 (** [typ] after [expand], without [Tpoly] wrappers: trivial ones, and those of explicitly

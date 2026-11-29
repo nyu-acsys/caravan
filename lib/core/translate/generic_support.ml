@@ -23,7 +23,7 @@ let domain_dependencies requests =
           Map.update dependencies name ~f:(fun existing ->
               prerequisites @ Option.value existing ~default:[])))
 
-let nodes ~namespace ~at ~domains ~domain_dependencies
+let nodes ~closures ~namespace ~at ~domains ~domain_dependencies
     ~(instances : function_instance list) =
   let local name =
     List.equal String.equal (Qualified_name.of_string name).path namespace
@@ -50,7 +50,17 @@ let nodes ~namespace ~at ~domains ~domain_dependencies
             dependencies = instance.instance_worker :: instance.instance_arguments;
           })
   in
-  domains @ instances
+  let closures =
+    List.filter_map closures ~f:(fun (closure : closure_module) ->
+        Option.some_if
+          (List.equal String.equal closure.closure_module_namespace namespace)
+          {
+            name = String.concat ~sep:"." (namespace @ [ closure.closure_module_name ]);
+            member = closure.closure_member;
+            dependencies = closure.closure_dependencies;
+          })
+  in
+  domains @ closures @ instances
 
 let order_nodes ~at nodes =
   let prefixes =
@@ -76,5 +86,6 @@ let order_nodes ~at nodes =
 
 let order ~namespace ~at ~domains ~domain_dependencies ~instances =
   Result.map
-    (order_nodes ~at (nodes ~namespace ~at ~domains ~domain_dependencies ~instances))
+    (order_nodes ~at
+       (nodes ~closures:[] ~namespace ~at ~domains ~domain_dependencies ~instances))
     ~f:(List.map ~f:(fun node -> node.member))

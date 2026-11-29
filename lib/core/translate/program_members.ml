@@ -27,6 +27,8 @@ type t = {
   pure_funcs : (Procedures.func * R.Callable.t) list;
   procs : (Procedures.func * R.Callable.t) list;
   task_members : (string * R.Member.t list * string list) list;
+  callback_interfaces : (string * R.Member.t list) list;
+      (** The members of the interface of each worker's closure modules, by worker. *)
 }
 
 (* The ancestor that the interface declaration [p] promises, with its target's member
@@ -3003,6 +3005,44 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
         in
         Some (f, member))
   in
+  let* callback_interfaces, state =
+    State.run_from state
+    @@
+    let open State.Syntax in
+    State.all procedure_contexts ~f:(fun (f, given, _) ->
+        match given.current_polymorphic with
+        | Some worker
+          when (not (List.is_empty worker.callbacks))
+               && Ident.same worker.Polymorphic_functions.id f.id ->
+            let* given = State.of_result (with_given_predicates given f) in
+            let+ interface = callback_interface ~given f worker in
+            Some (worker.name, interface)
+        | _ -> State.return None)
+  in
+  let callback_interfaces = List.filter_opt callback_interfaces in
+  let* closures, state =
+    let requests = state.State.tables.closure_requests in
+    State.run_from state
+    @@
+    let open State.Syntax in
+    State.all requests ~f:(fun (request : closure_request) ->
+        let* given =
+          State.of_result
+            (Report.expect ~at:request.closure_loc "The context of a closure's call"
+               (List.find_map procedure_contexts ~f:(fun (f, given, _) ->
+                    Option.some_if
+                      (String.equal (body_proc_name f) request.closure_caller)
+                      given)))
+        in
+        let+ member, dependencies = closure_module ~given request in
+        {
+          closure_module_namespace = request.closure_namespace;
+          closure_module_name = request.closure_name;
+          closure_member = member;
+          closure_dependencies = dependencies;
+        })
+  in
+  let state = { state with State.tables = { state.State.tables with closures } } in
   let* task_members, state =
     State.run_from state
     @@ let open State.Syntax in
@@ -3046,5 +3086,6 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
         pure_funcs;
         procs;
         task_members;
+        callback_interfaces;
       },
       state )

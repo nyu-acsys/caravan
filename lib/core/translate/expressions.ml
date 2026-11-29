@@ -608,7 +608,20 @@ and expr_body ~tail ~keep_scope ~raw (ctx : context) (e : Typedtree.expression) 
       if stdlib_list_fold_left normalized then fold_left ctx e args
       else
         let* args = State.of_result (supplied_args ~at args) in
-        apply ctx e path declaration callee.exp_type args
+        begin match (callback_call ctx path, closure_worker ctx path) with
+        | Some (target, outer), _ ->
+            (* The callback takes the function's values that its clause names. *)
+            let* env = scope_env ctx in
+            let* trailing =
+              State.all outer ~f:(fun x ->
+                  Spec_terms.formula env
+                    { S.term_desc = Tvar (Qid (S.mk_id ~loc:at x)); term_loc = at })
+            in
+            call ~trailing ctx e target (callee :: args)
+        | None, Some worker ->
+            closure_application ctx e path declaration callee.exp_type worker args
+        | None, None -> apply ctx e path declaration callee.exp_type args
+        end
   | Texp_apply _ -> State.of_result (unsupported at "This application")
   | Texp_ifthenelse (c, e1, e2) ->
       let* polarity = cas_polarity c in
@@ -1276,17 +1289,26 @@ and apply_ordinary ctx (e : Typedtree.expression) (path : Path.t) declaration oc
       in
       ( stmts @ views @ R.Stmt.local ~loc:l ~typ:(R.Type.ref ~loc:l) ~init (ident ~loc:l x),
         R.Expr.var ~loc:l (name ~loc:l x) )
+  (* A reference's read and write are accesses of its contents, which a proof may wrap. *)
   | Some "!", [ r ] ->
       let* field = contents r in
       let* stmts, r = expr ctx r in
-      let+ reading, v = read r field e.exp_type in
+      let+ reading, v =
+        native_access ctx e (fun _ ->
+            let+ reading, v = read r field e.exp_type in
+            (reading, v, [], []))
+      in
       (stmts @ reading, v)
   | Some ":=", [ r; v ] ->
       let* field = contents r in
       let elt = v.exp_type in
       let* v_stmts, v = expr ctx v in
       let* r_stmts, r = expr ctx r in
-      let+ writing = State.ordinary_write ctx.given ~at ~field ~elt r v in
+      let+ writing, _ =
+        native_access ctx e (fun _ ->
+            let+ writing = State.ordinary_write ctx.given ~at ~field ~elt r v in
+            (writing, unit_value ~loc:l, [], []))
+      in
       (v_stmts @ r_stmts @ writing, unit_value ~loc:l)
   | Some (("incr" | "decr") as op), [ r ] ->
       let* field = contents r in
@@ -1999,10 +2021,176 @@ and apply_operator ctx (e : Typedtree.expression) (path : Path.t) declaration oc
             | _ -> State.of_result (unsupported at ("A call of " ^ Path.name path))))
     | _ -> State.of_result (unsupported at "This application")
 
+(** The worker with callbacks that a call of [path] creates closures for, from outside it.
+*)
+and closure_worker ctx path =
+  match Path_bindings.find ctx.given.polymorphic_functions path with
+  | Some worker
+    when (not (List.is_empty worker.callbacks))
+         && not
+              (Option.exists ctx.given.current_polymorphic ~f:(fun current ->
+                   String.equal current.name worker.name)) ->
+      Some worker
+  | _ -> None
+
+(** The call [e] of [path], which passes lambdas for the callback parameters of [worker]:
+    a call of the worker's instance at a closure module for them, which it requests, with
+    the lambdas' captured variables as their environments and the defaults of implicit
+    parameters. *)
+and closure_application ctx (e : Typedtree.expression) path
+    (declaration : Types.value_description) occurrence (worker : Polymorphic_functions.t)
+    (args : Typedtree.expression list) =
+  let at = e.exp_loc in
+  let l = loc at in
+  let* lambdas =
+    State.all worker.callbacks ~f:(fun (callback : Polymorphic_functions.callback) ->
+        let* argument =
+          State.of_result
+            (Report.expect ~at "The callback argument"
+               (List.nth args callback.callback_position))
+        in
+        let* procedure =
+          match argument.exp_desc with
+          | Texp_function _ ->
+              State.of_result
+                (Report.expect ~at:argument.exp_loc "The lifted callback"
+                   (Path_bindings.find ctx.given.functions
+                      (Callback_lifting.lambda_path argument.exp_loc)))
+          | _ ->
+              State.of_result
+                (unsupported argument.exp_loc "A callback argument other than a lambda")
+        in
+        let _, captured, _ =
+          Option.value
+            (List.Assoc.find ctx.given.lifted procedure ~equal:String.equal)
+            ~default:(0, [], None)
+        in
+        let* captured =
+          State.all captured ~f:(fun id ->
+              match Env.find_value (Path.Pident id) argument.exp_env with
+              | value -> State.return (id, value.val_type)
+              | exception Stdlib.Not_found ->
+                  State.of_result
+                    (error argument.exp_loc
+                       (Printf.sprintf "The type of %s is unknown here" (Ident.name id))))
+        in
+        let* (s : State.state) = State.get in
+        let* environment =
+          State.of_result
+            (captured_arguments ~at:argument.exp_loc ~values:[] s.names
+               (List.map captured ~f:fst))
+        in
+        let environment =
+          match environment with
+          | [] -> R.Expr.tuple ~loc:l []
+          | [ value ] -> value
+          | values -> R.Expr.tuple ~loc:l values
+        in
+        State.return
+          ( callback.callback_position,
+            environment,
+            {
+              lambda_callback = callback;
+              lambda_procedure = procedure;
+              lambda_captured = captured;
+            } ))
+  in
+  let* arguments =
+    State.of_result
+      (Polymorphic_functions.instantiate_worker
+         ~expand:(Datatypes.expand ctx.given.types)
+         ~project:(Datatypes.representation_arguments ctx.given.types)
+         ~at worker ~declaration:declaration.val_type ~occurrence)
+  in
+  let* dictionaries = State.dictionaries_given ctx.given ~at arguments in
+  let* choices = State.of_result (Callback_lifting.choices ctx.given.annotations ~at) in
+  let choices = Option.value choices ~default:{ S.choices_state = None; choices = [] } in
+  let namespace = ctx.given.primitive_namespace in
+  let name = Fresh_names.fresh "Closure" in
+  let closure = String.concat ~sep:"." (namespace @ [ name ]) in
+  let request =
+    {
+      closure_namespace = namespace;
+      closure_name = name;
+      closure_worker = worker;
+      closure_arguments = arguments;
+      closure_dictionaries = dictionaries;
+      closure_lambdas = List.map lambdas ~f:(fun (_, _, lambda) -> lambda);
+      closure_choices = choices;
+      closure_caller = Option.value ctx.given.current_procedure ~default:"";
+      closure_loc = at;
+    }
+  in
+  let* () =
+    State.modify (fun (state : State.state) ->
+        {
+          state with
+          tables =
+            {
+              state.tables with
+              closure_requests = state.tables.closure_requests @ [ request ];
+            };
+        })
+  in
+  let* instance =
+    State.instance_given ctx.given ~target:worker.name ~dictionaries:[ closure ]
+  in
+  let* target =
+    State.of_result
+      (Report.expect ~at "The procedure of this call"
+         (resolved_call ctx.given.functions ctx.given.libraries path))
+  in
+  let actual_target = instance ^ "." ^ (Qualified_name.of_string target).name in
+  let environments =
+    List.map lambdas ~f:(fun (position, environment, _) -> (position, environment))
+  in
+  (* The other arguments, evaluated from the right as OCaml does, for the defaults to use. *)
+  let* evaluated =
+    State.all
+      (List.rev (List.mapi args ~f:(fun i argument -> (i, argument))))
+      ~f:(fun (i, (argument : Typedtree.expression)) ->
+        match List.Assoc.find environments i ~equal:Int.equal with
+        | Some value -> State.return (i, [], value, argument.exp_type)
+        | None ->
+            let+ statements, value = expr ctx argument in
+            (i, statements, value, argument.exp_type))
+  in
+  let evaluated = List.rev evaluated in
+  (* A closure's given predicates are inline: the defaults are passed, not inferred. *)
+  let* env = scope_env ctx in
+  let env =
+    List.fold evaluated ~init:env ~f:(fun env (i, _, value, typ) ->
+        match Option.join (List.nth worker.parameter_names i) with
+        | Some x ->
+            { (bind env x (Value value)) with var_types = (x, typ) :: env.var_types }
+        | None -> env)
+  in
+  let* trailing =
+    State.all worker.implicit_defaults ~f:(fun (_, value) -> Spec_terms.formula env value)
+  in
+  let+ statements, value =
+    call ~actual_target
+      ~supplied:(List.map evaluated ~f:(fun (i, _, value, _) -> (i, value)))
+      ~trailing ctx e target args
+  in
+  (List.concat_map (List.rev evaluated) ~f:(fun (_, s, _, _) -> s) @ statements, value)
+
+(** The procedure of the closure module that a call of the callback parameter [path] runs,
+    which takes the closure's environment first. *)
+and callback_call ctx path =
+  match (path, ctx.given.current_polymorphic) with
+  | Path.Pident id, Some worker ->
+      List.find_map worker.callbacks ~f:(fun callback ->
+          Option.some_if
+            (Ident.same callback.callback_parameter id)
+            ( Printf.sprintf "%s.C.call_%s" worker.name callback.callback_name,
+              callback.callback_outer ))
+  | _ -> None
+
 (** The call of the top-level function [f] with [args], in [e]: a statement, whose result
     is kept in a variable unless it is unit. *)
-and call ?actual_target ?type_instance ?universal ctx (e : Typedtree.expression) f
-    (ocaml_args : Typedtree.expression list) =
+and call ?actual_target ?type_instance ?universal ?(supplied = []) ?(trailing = []) ctx
+    (e : Typedtree.expression) f (ocaml_args : Typedtree.expression list) =
   let* signature =
     match List.Assoc.find ctx.given.procedure_signatures f ~equal:String.equal with
     | None -> State.return None
@@ -2036,20 +2224,26 @@ and call ?actual_target ?type_instance ?universal ctx (e : Typedtree.expression)
     State.all
       (List.rev (List.mapi ocaml_args ~f:(fun i argument -> (i, argument))))
       ~f:(fun (i, argument) ->
-        let marked = Raw_contract.argument raw i in
-        let* statements, value = expr ~allow_raw:marked ctx argument in
-        let+ value =
-          if marked then
-            State.raw_inject ctx.given ~at:argument.exp_loc ~elt:argument.exp_type value
-          else State.return value
-        in
-        (statements, value))
+        match List.Assoc.find supplied i ~equal:Int.equal with
+        | Some value -> State.return ([], value)
+        | None ->
+            let marked = Raw_contract.argument raw i in
+            let* statements, value = expr ~allow_raw:marked ctx argument in
+            let+ value =
+              if marked then
+                State.raw_inject ctx.given ~at:argument.exp_loc ~elt:argument.exp_type
+                  value
+              else State.return value
+            in
+            (statements, value))
   in
   let arguments = List.concat_map evaluated ~f:fst in
   let args = List.rev_map evaluated ~f:snd in
   let inputs = Option.value_map signature ~default:[] ~f:(fun s -> s.procedure_inputs) in
   let outputs =
-    Option.value_map signature ~default:[] ~f:(fun s -> s.procedure_outputs)
+    Option.value_map signature ~default:[] ~f:(fun s ->
+        List.filter s.procedure_outputs ~f:(fun (x, _) ->
+            not (List.mem s.procedure_implicit_outputs x ~equal:String.equal)))
   in
   let returns_value =
     Option.value_map signature
@@ -2069,7 +2263,7 @@ and call ?actual_target ?type_instance ?universal ctx (e : Typedtree.expression)
     | _ -> State.return false
   in
   let run explicit =
-    call_prepared ?actual_target ?universal ctx e f ocaml_args args ~explicit
+    call_prepared ?actual_target ?universal ~trailing ctx e f ocaml_args args ~explicit
       ~capture_outcome ~returns_value ~raw_result:raw.result ~signature_outputs:outputs
   in
   match annotation with
@@ -2114,8 +2308,9 @@ and call ?actual_target ?type_instance ?universal ctx (e : Typedtree.expression)
       in
       (arguments @ statements, value)
 
-and call_prepared ?actual_target ?universal ctx (e : Typedtree.expression) f ocaml_args
-    args ~explicit ~capture_outcome ~returns_value ~raw_result ~signature_outputs =
+and call_prepared ?actual_target ?universal ?(trailing = []) ctx
+    (e : Typedtree.expression) f ocaml_args args ~explicit ~capture_outcome ~returns_value
+    ~raw_result ~signature_outputs =
   let l = loc e.exp_loc in
   let stmts = [] in
   (* A lifted local function takes the parameters of the function it continues first. *)
@@ -2151,7 +2346,7 @@ and call_prepared ?actual_target ?universal ctx (e : Typedtree.expression) f oca
       ~ocaml_args:(List.map ocaml_args ~f:Option.some)
       ~prefix_count:(List.length prefix) ~explicit
   in
-  let args = prefix @ args @ ghosts in
+  let args = prefix @ args @ ghosts @ trailing in
   (* A recursive call before the function linearizes is a retry, which linearizes it in
      its place, with the atomic update's values of the implicit parameters, as does a call
      of a function that continues the update, or of another atomic function. *)
