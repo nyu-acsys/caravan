@@ -31,7 +31,7 @@ proof channel, [published : Ghost.t set] = publish [total : int] job
   requires Total.visible Ghost.self job total
   ensures Total.visible Ghost.self job total && Total.covered published job total &&
     own ~release:published channel 1 =
-  at (Atomic.make 1) Ghost.State.release_scope (fun make () ->
+  at (Atomic.make 1) Ghost.Carry.release_scope (fun make () ->
     let published = Total.release job in
     let channel = make published in
     (channel, published));

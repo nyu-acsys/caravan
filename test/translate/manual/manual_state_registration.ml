@@ -1,7 +1,7 @@
 let read_registered (cell : int Atomic.t) =
   let first =
     Atomic.get cell
-    (*@ Ghost.State.scope (fun step () ->
+    (*@ Ghost.Carry.scope (fun step () ->
       let result = step () in
       let state =
         if result >= 0 then
@@ -13,7 +13,7 @@ let read_registered (cell : int Atomic.t) =
   in
   let second =
     Atomic.get cell
-    (*@ Ghost.State.scope (fun step (state : registration_state) ->
+    (*@ Ghost.Carry.scope (fun step (state : registration_state) ->
       let checked =
         match state with
         | Registered registration ->

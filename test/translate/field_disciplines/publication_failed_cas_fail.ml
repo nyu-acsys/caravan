@@ -2,7 +2,7 @@ type cell = { mutable value : int [@caravan.frozen] }
 
 let failed_cas (channel : int Atomic.t) (payload : cell) =
   Atomic.compare_and_set channel 1 2
-(*@ Ghost.State.release_scope (fun publish () ->
+(*@ Ghost.Carry.release_scope (fun publish () ->
     let published = Value.release payload in
     let result = publish published in
     (result, published)) *)

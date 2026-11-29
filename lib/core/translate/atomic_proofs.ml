@@ -126,8 +126,8 @@ let rec loop_invariants ?(counter = "") ?(inputs = []) ?guard ?annotation ctx ~a
           | _ ->
               State.of_result
                 (error body.term_loc
-                   "A loop invariant takes its ghost state, or a fold's accumulator and \
-                    remaining list, optionally followed by its ghost state")
+                   "A loop invariant takes its carried value, or a fold's accumulator \
+                    and remaining list, optionally followed by its carried value")
         in
         let* env, bindings =
           State.fold (List.zip_exn patterns values) ~init:(env, [])

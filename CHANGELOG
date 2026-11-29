@@ -14,6 +14,7 @@ All notable changes to this project will be documented in this file.
 ### Changed
 
 - `given` and `callback` are reserved words in specifications.
+- `Ghost.State` scopes are renamed `Ghost.Carry`, since what they thread is a ghost value, not ghost state.
 
 ## [0.2.0]
 

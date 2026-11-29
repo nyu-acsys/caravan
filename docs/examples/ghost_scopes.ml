@@ -1,7 +1,7 @@
 let replace_with_seven (cell : int Atomic.t) =
   let _ =
     Atomic.get cell
-    (*@ Ghost.State.scope (fun step () ->
+    (*@ Ghost.Carry.scope (fun step () ->
       unfold contents cell initial;
       let result = step () in
       fold contents cell initial;
@@ -17,7 +17,7 @@ let replace_with_seven (cell : int Atomic.t) =
       result) *)
   in
   Atomic.get cell
-(*@ Ghost.State.scope (fun step (saved : int) ->
+(*@ Ghost.Carry.scope (fun step (saved : int) ->
   assert (saved === initial);
   unfold contents cell 7;
   let result = step () in

@@ -288,7 +288,7 @@ type callback_choice = {
 (** A caller's choice of a [given] predicate: [given inv seen = t]. *)
 
 type callback_choices = {
-  choices_state : pat option;  (** The inherited ghost state: [with state p]. *)
+  choices_carried : pat option;  (** The carried value at the call: [with carried p]. *)
   choices : callback_choice list;
 }
 (** The choices at a call of a function with callback contracts. *)

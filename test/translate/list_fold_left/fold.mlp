@@ -16,7 +16,7 @@ proof allocate =
   at (Atomic.make value) (fun step -> let result = step () in result)
 
 proof saved =
-  at (Atomic.get cell) Ghost.State.scope (fun step () ->
+  at (Atomic.get cell) Ghost.Carry.scope (fun step () ->
     let result = step () in (result, result));
   at (List.fold_left
     (fun current _value ->
@@ -25,7 +25,7 @@ proof saved =
     cell values)
     invariant (fun accumulator remaining saved ->
       accumulator === cell && saved = value && own accumulator saved);
-  at (Atomic.get current) Ghost.State.scope (fun step known ->
+  at (Atomic.get current) Ghost.Carry.scope (fun step known ->
     let result = step () in
     assert (result = known);
     (result, known))

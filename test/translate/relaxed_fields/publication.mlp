@@ -36,7 +36,7 @@ proof channel, [published : Ghost.t set] = make_channel cell
   requires (Capacity.visible Ghost.self cell)
   ensures (Capacity.visible Ghost.self cell && Capacity.covered published cell &&
     own ~release:published channel 1) =
-  at (Atomic.make 1) Ghost.State.release_scope (fun create () ->
+  at (Atomic.make 1) Ghost.Carry.release_scope (fun create () ->
     let lower = Capacity.release cell in
     let channel = create lower in
     (channel, lower));

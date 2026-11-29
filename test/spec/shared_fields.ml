@@ -102,7 +102,7 @@ let () =
   assert (published.scope_mode = Published_scope);
   let stateful =
     scope
-      "Ghost.State.frozen_scope (fun read () -> let result = read () in (result, result))"
+      "Ghost.Carry.frozen_scope (fun read () -> let result = read () in (result, result))"
   in
   assert (stateful.scope_mode = Frozen_scope);
   assert (Option.is_some stateful.scope_state)

@@ -79,13 +79,13 @@ proof result = failed_retry value
 proof help_current_tail [key : Ghost.t] queue
   requires (is_queue queue key)
   ensures (is_queue queue key) =
-  at (let node = Atomic.get queue.tail) Ghost.State.acquire_scope (fun read () ->
+  at (let node = Atomic.get queue.tail) Ghost.Carry.acquire_scope (fun read () ->
     let current = unfold is_queue queue key in
     let result = read current.tail.incoming in
     issue_fact key current.nodes current.head.position (Published current.tail);
     fold is_queue queue key;
     (result, current.tail));
-  at (fix_tail queue.tail node) Ghost.State.scope (fun invoke info ->
+  at (fix_tail queue.tail node) Ghost.Carry.scope (fun invoke info ->
     let result = invoke (queue, key, info) in
     (result, ()))
 

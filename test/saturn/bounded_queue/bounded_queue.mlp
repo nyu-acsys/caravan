@@ -1005,7 +1005,7 @@ proof result = of_list_exn capacity list
     fold constructed_queue Ghost.self result capacity list {key = empty.key};
     result);
   at (let tail = make_node ~value:hd ~capacity:(capacity - len) ~counter:len Null)
-    Ghost.State.scope (fun allocate () ->
+    Ghost.Carry.scope (fun allocate () ->
       let result = allocate () in
       fold chain ([] : 'a node_info list) (len + 1) 0 capacity [] Finset.empty;
       let limit = capacity in
@@ -1055,7 +1055,7 @@ proof result = of_list_exn capacity list
       limit = capacity && cache = limit - counter &&
       building_queue Ghost.self builder limit len list tail counter next remaining);
   at (make_node ~value ~capacity ~counter next)
-    Ghost.State.scope (fun allocate (builder, limit) ->
+    Ghost.Carry.scope (fun allocate (builder, limit) ->
       let prepared = unfold building_queue Ghost.self builder limit len list tail counter next in
       let built = prepared.built in
       assert (0 < counter && counter <= limit && capacity = limit - counter);
@@ -1105,7 +1105,7 @@ proof result = of_list_exn capacity list
       end;
       (result, (builder, limit)));
   at (make_node ~value:(Obj.magic ()) ~capacity ~counter:0 next)
-    Ghost.State.scope (fun allocate (builder, limit) ->
+    Ghost.Carry.scope (fun allocate (builder, limit) ->
       let prepared = unfold building_queue Ghost.self builder limit len list tail 0 next in
       let built = prepared.built in
       let result = allocate () in
@@ -1146,14 +1146,14 @@ proof result = of_list_exn capacity list
          tail = built.tail; remaining = []};
       (result, (builder, limit)));
   at (Atomic.make_contended (make_node ~value:(Obj.magic ()) ~capacity ~counter:0 next))
-    Ghost.State.release_scope (fun allocate (builder, limit) ->
+    Ghost.Carry.release_scope (fun allocate (builder, limit) ->
       let (built : 'a build_state) = Ghost.read (Ghost.at building builder) in
       let released = match built.nodes with
       | [] -> Set.empty
       | first :: _ -> first.incoming in
       let result = allocate released in
       (result, (builder, limit)));
-  at (Atomic.make tail) Ghost.State.release_scope (fun allocate (builder, limit) ->
+  at (Atomic.make tail) Ghost.Carry.release_scope (fun allocate (builder, limit) ->
     let (built : 'a build_state) = Ghost.read (Ghost.at building builder) in
     let result = allocate built.tail.incoming in
     let first = match built.nodes with [] -> built.tail | first :: _ -> first in

@@ -89,10 +89,10 @@ let kind (annotation : t) =
   | "predicate" :: _ -> Predicate
   | "module" :: _ -> Ghost_module
   | ("fold" | "unfold" | "assert" | "cut" | "lemma") :: _ -> Ghost
-  | ( "Ghost.scope" | "Ghost.State.scope" | "Ghost.frozen_scope"
-    | "Ghost.State.frozen_scope" | "Ghost.published_scope" | "Ghost.State.published_scope"
-    | "Ghost.release_scope" | "Ghost.acquire_scope" | "Ghost.State.release_scope"
-    | "Ghost.State.acquire_scope" )
+  | ( "Ghost.scope" | "Ghost.Carry.scope" | "Ghost.frozen_scope"
+    | "Ghost.Carry.frozen_scope" | "Ghost.published_scope" | "Ghost.Carry.published_scope"
+    | "Ghost.release_scope" | "Ghost.acquire_scope" | "Ghost.Carry.release_scope"
+    | "Ghost.Carry.acquire_scope" )
     :: _ ->
       Scope
   | "Ghost.returns" :: _ -> Returns

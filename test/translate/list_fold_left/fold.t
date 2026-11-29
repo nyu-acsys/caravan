@@ -1,5 +1,5 @@
 Inline folds verify tuple accumulators, effectful callbacks, callback proof scopes,
-and inherited ghost state.
+and the carried value.
 
   $ caravan --shh fold.ml
   Verification successful.

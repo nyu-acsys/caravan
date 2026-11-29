@@ -472,9 +472,9 @@ let run (source : Source.t) : (t, error) Result.t =
              && not (List.mem !state_targets key ~equal:Poly.equal)
            then
              error a.loc
-               "A stateful scope needs a direct let binding, sequence continuation, \
-                tuple or record operand, lexical tail, or directly nested stateful \
-                atomic access"
+               "A carry scope needs a direct let binding, sequence continuation, tuple \
+                or record operand, lexical tail, or directly nested carrying atomic \
+                access"
            else Ok ()))
   in
   let tails = ref [] in

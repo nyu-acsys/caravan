@@ -429,7 +429,9 @@ let lift_lambda ~source ~(outer : func) ~outer_bound annotations
   in
   let* params, body = Optional_parameters.lower params body in
   let* choices = Callback_lifting.choices annotations ~at:e.exp_loc in
-  let choices = Option.value choices ~default:{ S.choices_state = None; choices = [] } in
+  let choices =
+    Option.value choices ~default:{ S.choices_carried = None; choices = [] }
+  in
   (* The caller's variables that only the choices name are captured too. *)
   let named =
     List.concat_map choices.choices ~f:(fun choice ->

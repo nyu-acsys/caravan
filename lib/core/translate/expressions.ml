@@ -2136,7 +2136,9 @@ and closure_application ctx (e : Typedtree.expression) path
   in
   let* dictionaries = State.dictionaries_given ctx.given ~at arguments in
   let* choices = State.of_result (Callback_lifting.choices ctx.given.annotations ~at) in
-  let choices = Option.value choices ~default:{ S.choices_state = None; choices = [] } in
+  let choices =
+    Option.value choices ~default:{ S.choices_carried = None; choices = [] }
+  in
   let namespace = ctx.given.primitive_namespace in
   let name = Fresh_names.fresh "Closure" in
   let closure = String.concat ~sep:"." (namespace @ [ name ]) in

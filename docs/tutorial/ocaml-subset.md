@@ -414,7 +414,7 @@ that bound does not hold.
 For `List.fold_left`, attach an invariant to the call in the companion proof:
 `at (List.fold_left callback initial values) invariant (fun accumulator remaining -> proposition)`.
 The anchor must contain the actual inline callback. Tuple accumulator patterns are
-supported; a third invariant parameter can name the inherited `Ghost.State` state.
+supported; a third invariant parameter can name the carried value.
 Callback effects, proof scopes, and exceptions use the usual translation rules.
 
 Snapshots remain usable after the originating data structure changes. User-defined

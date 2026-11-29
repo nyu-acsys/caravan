@@ -15,7 +15,7 @@ module Generic (Storage : Storage) = struct
   (*@ result = create item ensures Item.visible Ghost.self result item *)
 
   let publish (payload : 'a Storage.t) = Atomic.make 0
-  (*@ Ghost.State.release_scope (fun publish () ->
+  (*@ Ghost.Carry.release_scope (fun publish () ->
       let published = Item.release payload in
       let channel = publish published in
       (channel, published)) *)
@@ -30,7 +30,7 @@ module Generic (Storage : Storage) = struct
   let receive (channel : int Atomic.t) (payload : 'a Storage.t) =
     let _ =
       Atomic.get channel
-      (*@ Ghost.State.acquire_scope (fun acquire () ->
+      (*@ Ghost.Carry.acquire_scope (fun acquire () ->
         let flag = acquire published in
         Item.observe payload published;
         (flag, ())) *)
@@ -47,12 +47,12 @@ module Generic (Storage : Storage) = struct
     let payload = create item in
     let channel =
       publish payload
-      (*@ Ghost.State.scope (fun call () ->
+      (*@ Ghost.Carry.scope (fun call () ->
         let (channel, published) = call () in
         (channel, published)) *)
     in
     receive channel payload
-  (*@ Ghost.State.scope (fun call (published : Ghost.t set) ->
+  (*@ Ghost.Carry.scope (fun call (published : Ghost.t set) ->
       let result = call published in
       (result, published)) *)
   (*@ manual *)

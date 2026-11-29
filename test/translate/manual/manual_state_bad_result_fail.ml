@@ -1,5 +1,5 @@
 let read (cell : int Atomic.t) = Atomic.get cell
-(*@ Ghost.State.scope (fun step () ->
+(*@ Ghost.Carry.scope (fun step () ->
     let result = step () in
     (result + 1, result)) *)
 (*@ manual *)

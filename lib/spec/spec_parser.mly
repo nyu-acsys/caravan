@@ -430,11 +430,11 @@ scope_expression:
       | Qdot (Qid ghost, scope), None
         when ghost.pid_str = "Ghost" &&
           List.mem scope.pid_str ["scope"; "frozen_scope"; "published_scope"; "release_scope"; "acquire_scope"] -> ()
-      | Qdot (Qdot (Qid ghost, state), scope), Some _
-        when ghost.pid_str = "Ghost" && state.pid_str = "State"
+      | Qdot (Qdot (Qid ghost, carry), scope), Some _
+        when ghost.pid_str = "Ghost" && carry.pid_str = "Carry"
           && List.mem scope.pid_str ["scope"; "frozen_scope"; "published_scope"; "release_scope"; "acquire_scope"] -> ()
       | _ -> raise (Syntax_error (mk_loc $loc(parent),
-          "Expected a Ghost scope wrapper with one binder, or a Ghost.State scope wrapper with two binders"))
+          "Expected a Ghost scope wrapper with one binder, or a Ghost.Carry scope wrapper with two binders"))
       end;
       let mode = match f with
         | Qdot (_, kind) -> begin match kind.pid_str with
@@ -1127,11 +1127,11 @@ callback_choices:
 ;
 
 choices_body:
-| cs = callback_choice+ { { choices_state = None; choices = cs } }
-| WITH s = lident state = pat_arg cs = callback_choice+
-    { if s.pid_str <> "state" then
-        raise (Syntax_error (s.pid_loc, "Expected with state followed by a pattern"));
-      { choices_state = Some state; choices = cs } }
+| cs = callback_choice+ { { choices_carried = None; choices = cs } }
+| WITH s = lident carried = pat_arg cs = callback_choice+
+    { if s.pid_str <> "carried" then
+        raise (Syntax_error (s.pid_loc, "Expected with carried followed by a pattern"));
+      { choices_carried = Some carried; choices = cs } }
 ;
 
 callback_choice:

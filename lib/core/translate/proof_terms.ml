@@ -2489,7 +2489,7 @@ let access_proof ctx annotation ~result_type ?(mode = S.General_scope) ?(input_t
              (if Option.is_some export then
                 "A scope that exports a value returns (unchanged operation result, value)"
               else if stateful then
-                "A stateful scope must return (unchanged operation result, output state)"
+                "A carry scope must return (unchanged operation result, carried value)"
               else
                 "An access proof must return the unchanged result of the attached \
                  operation"))
