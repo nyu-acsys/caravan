@@ -151,10 +151,15 @@ type function_instance = {
 
 type closure_lambda = {
   lambda_callback : Polymorphic_functions.callback;
-  lambda_procedure : string;  (** The lifted lambda's procedure. *)
+  lambda_procedure : string;  (** The lifted lambda's, or the function's, procedure. *)
   lambda_captured : (Ident.t * Types.type_expr) list;
+      (** The closure's environment: the lambda's captured variables, or the arguments
+          that a partial application supplies. *)
+  lambda_forwarded : bool;
+      (** A named function or partial application, called with the callback's arguments
+          alone, its own implicit ones inferred. *)
 }
-(** A lambda that a closure passes for a callback parameter. *)
+(** A function that a closure passes for a callback parameter. *)
 
 type closure_request = {
   closure_namespace : string list;

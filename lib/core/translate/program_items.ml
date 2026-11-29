@@ -2847,8 +2847,25 @@ let closure_module ~(given : inputs) (request : closure_request) =
           | _ -> prepared
         in
         let+ body =
-          forwarding_body ~at ~self:name ~target:lambda.lambda_procedure ~result
-            ~atomic:false forwarded
+          if not lambda.lambda_forwarded then
+            forwarding_body ~at ~self:name ~target:lambda.lambda_procedure ~result
+              ~atomic:false forwarded
+          else
+            (* A named function, or a partial application with its supplied argument
+               first, infers its own implicit arguments. *)
+            let call =
+              R.Expr.call ~loc:l
+                (qualified_name ~loc:l lambda.lambda_procedure)
+                forwarded.prepared_args
+            in
+            State.return
+              [
+                (if not prepared.prepared_returns_value then R.Stmt.call ~loc:l call
+                 else
+                   R.Stmt.assign ~loc:l
+                     [ R.Expr.var ~loc:l (Translate_context.name ~loc:l "r") ]
+                     (R.Stmt.expr_rhs call));
+              ]
         in
         R.Member.callable
           (R.Callable.proc ~loc:l ~formals:prepared.prepared_formals

@@ -2049,21 +2049,52 @@ and closure_application ctx (e : Typedtree.expression) path
             (Report.expect ~at "The callback argument"
                (List.nth args callback.callback_position))
         in
-        let* procedure =
+        let function_of (target : Typedtree.expression) =
+          match target.exp_desc with
+          | Texp_ident (target_path, _, _) ->
+              Option.map
+                (resolved_call ctx.given.functions ctx.given.libraries target_path)
+                ~f:(fun procedure -> (target_path, procedure))
+          | _ -> None
+        in
+        (* A lambda is lifted; a named function or partial application is called. *)
+        let* procedure, captured, forwarded =
           match argument.exp_desc with
           | Texp_function _ ->
-              State.of_result
-                (Report.expect ~at:argument.exp_loc "The lifted callback"
-                   (Path_bindings.find ctx.given.functions
-                      (Callback_lifting.lambda_path argument.exp_loc)))
+              let+ procedure =
+                State.of_result
+                  (Report.expect ~at:argument.exp_loc "The lifted callback"
+                     (Path_bindings.find ctx.given.functions
+                        (Callback_lifting.lambda_path argument.exp_loc)))
+              in
+              let _, captured, _ =
+                Option.value
+                  (List.Assoc.find ctx.given.lifted procedure ~equal:String.equal)
+                  ~default:(0, [], None)
+              in
+              (procedure, captured, false)
+          | Texp_ident _ when Option.is_some (function_of argument) ->
+              let _, procedure = Option.value_exn (function_of argument) in
+              State.return (procedure, [], true)
+          | Texp_apply (target, supplied) when Option.is_some (function_of target) ->
+              let _, procedure = Option.value_exn (function_of target) in
+              let* supplied =
+                State.all supplied ~f:(fun (_, argument) ->
+                    match argument with
+                    | Typedtree.Arg { exp_desc = Texp_ident (Path.Pident id, _, _); _ } ->
+                        State.return id
+                    | _ ->
+                        State.of_result
+                          (unsupported at
+                             "A partial application for a callback whose arguments are \
+                              not variables"))
+              in
+              State.return (procedure, supplied, true)
           | _ ->
               State.of_result
-                (unsupported argument.exp_loc "A callback argument other than a lambda")
-        in
-        let _, captured, _ =
-          Option.value
-            (List.Assoc.find ctx.given.lifted procedure ~equal:String.equal)
-            ~default:(0, [], None)
+                (unsupported argument.exp_loc
+                   "A callback argument other than a lambda, a function or its partial \
+                    application")
         in
         let* captured =
           State.all captured ~f:(fun id ->
@@ -2093,6 +2124,7 @@ and closure_application ctx (e : Typedtree.expression) path
               lambda_callback = callback;
               lambda_procedure = procedure;
               lambda_captured = captured;
+              lambda_forwarded = forwarded;
             } ))
   in
   let* arguments =

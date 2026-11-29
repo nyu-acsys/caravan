@@ -8,3 +8,11 @@ proof iter f xs =
 proof nonempty xs =
   at (iter (fun _ -> touched := true) xs)
     given inv seen = own touched.contents (seen <> [])
+
+proof walk xs =
+  at (iter skip xs)
+    given inv seen = true
+
+proof touch xs =
+  at (iter (set_flag flag) xs)
+    given inv seen = own flag.contents (seen <> [])

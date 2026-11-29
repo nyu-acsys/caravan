@@ -1,5 +1,6 @@
-A user-defined iteration verifies once against its callback contract, and a client
-passing a lambda that captures a reference verifies against the caller's choice.
+A user-defined iteration verifies once against its callback contract, and clients
+passing a lambda that captures a reference, a named function and a partial application
+verify against the callers' choices.
 
   $ caravan --shh iter.ml
   Verification successful.
@@ -10,9 +11,22 @@ accumulator; the client's lambda bounds its count with a proof step.
   $ caravan --shh count.ml
   Verification successful.
 
-A lambda that breaks the caller's choice is rejected.
+A lambda, or a partially applied function, that breaks the caller's choice is
+rejected.
 
   $ caravan --shh broken_lambda.ml
+  [Error] File "broken_lambda.ml", line 31, columns 27-27:
+  31 |   apply_all (clear flag) xs;
+                                  ^
+  Verification Error: A postcondition may not hold at this return point.
+  File "broken_lambda.ml", line 12, columns 18-19:
+  12 |     callback () = f x
+                         ^
+  Related Location: Contract inherited from procedure Poly$apply_all$Callbacks.call_f.
+  File "broken_lambda.ml", line 14, columns 14-20:
+  14 |       ensures inv () *)
+                     ^^^^^^
+  Related Location: This own predicate may not hold.
   [Error] File "broken_lambda.ml", line 18, columns 36-36:
   18 |   apply_all (fun _ -> flag := false) xs;
                                            ^

@@ -20,3 +20,20 @@ let nonempty (xs : int list) =
   !touched
 (*@ r = nonempty xs
     ensures r = (xs <> []) *)
+
+(* A named function, and a partial application whose supplied argument the choice names. *)
+let skip (_ : int) = ()
+let walk (xs : int list) = iter skip xs
+(*@ walk xs *)
+
+let set_flag (flag : bool ref) (_ : int) = flag := true
+(*@ set_flag flag x
+    requires own flag.contents v
+    ensures own flag.contents true *)
+
+let touch (xs : int list) =
+  let flag = ref false in
+  iter (set_flag flag) xs;
+  !flag
+(*@ r = touch xs
+    ensures r = (xs <> []) *)

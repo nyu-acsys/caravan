@@ -6,7 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
-- Functions can take function-valued parameters with `callback` contracts and caller-chosen `given` predicates; callers pass lambdas with choices in proof outlines.
+- Functions can take function-valued parameters with `callback` contracts and caller-chosen `given` predicates; callers pass lambdas, functions or partial applications, with choices in proof outlines.
 - Contracts can declare implicit ghost parameters and results with `[x [@implicit] : t]`, and parameters with defaults that callers creating closures pass.
 - Proof steps can wrap reference reads and writes and calls of callback parameters.
 - The standard list proofs include `length_append`.
