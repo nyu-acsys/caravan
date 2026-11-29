@@ -21,3 +21,12 @@ let count (values : int list) =
 (*@ r = count values
     requires List.length values <= max_int
     ensures r = List.length values *)
+
+(* A choice that names a variable of the caller's that the lambda does not use. *)
+let count_values (values : int list) =
+  let total = ref 0 in
+  iter (fun _ -> total := !total + 1) values;
+  !total
+(*@ r = count_values values
+    requires List.length values <= max_int
+    ensures r = List.length values *)

@@ -16,3 +16,11 @@ proof walk xs =
 proof touch xs =
   at (iter (set_flag flag) xs)
     given inv seen = own flag.contents (seen <> [])
+
+proof both xs =
+  at (iter (fun _ -> first := true; second := true) xs)
+    given inv seen = own first.contents (seen <> []) && own second.contents (seen <> [])
+
+proof both_named xs =
+  at (iter (set_both first second) xs)
+    given inv seen = own first.contents (seen <> []) && own second.contents (seen <> [])

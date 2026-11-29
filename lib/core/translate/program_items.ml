@@ -337,10 +337,12 @@ let params_bound (params : Typedtree.function_param list) : Ident.t list =
 
 (** The variables of [outer]'s context that [body] uses, other than [own] and [excluded],
     and their parameters, which a function lifted from it takes. *)
-let captured_parameters ~(outer : func) ~outer_bound ~own ~excluded ~at
+let captured_parameters ?(also = []) ~(outer : func) ~outer_bound ~own ~excluded ~at
     (body : Typedtree.expression) =
   let captured =
-    List.filter (referenced body) ~f:(fun x ->
+    List.filter
+      (referenced body @ also)
+      ~f:(fun x ->
         List.mem outer_bound x ~equal:Ident.same
         && (not (List.mem own x ~equal:Ident.same))
         && not (List.mem excluded x ~equal:Ident.same))
@@ -428,8 +430,19 @@ let lift_lambda ~source ~(outer : func) ~outer_bound annotations
   let* params, body = Optional_parameters.lower params body in
   let* choices = Callback_lifting.choices annotations ~at:e.exp_loc in
   let choices = Option.value choices ~default:{ S.choices_state = None; choices = [] } in
+  (* The caller's variables that only the choices name are captured too. *)
+  let named =
+    List.concat_map choices.choices ~f:(fun choice ->
+        let parameters = List.concat_map choice.S.choice_params ~f:S.pat_names in
+        term_names choice.choice_body
+        |> List.filter ~f:(fun x -> not (List.mem parameters x ~equal:String.equal)))
+  in
+  let also =
+    List.filter outer_bound ~f:(fun x ->
+        List.mem named (Ident.name x) ~equal:String.equal)
+  in
   let* captured, captured_params =
-    captured_parameters ~outer ~outer_bound ~at:lambda.exp_loc
+    captured_parameters ~also ~outer ~outer_bound ~at:lambda.exp_loc
       ~own:(params_bound params @ bound_in body)
       ~excluded:[] body
   in
@@ -2656,16 +2669,22 @@ let closure_module ~(given : inputs) (request : closure_request) =
   let local member = String.concat ~sep:"." (path @ [ member ]) in
   let parameter index = "A" ^ Int.to_string index in
   let ctx = { given; au = None } in
+  (* The captured values in a closure's environment [value]. *)
+  let components lambda value =
+    match lambda.lambda_captured with
+    | [] -> []
+    | [ _ ] -> [ value ]
+    | captured -> List.mapi captured ~f:(fun i _ -> R.Expr.tuple_get ~loc:l value i)
+  in
   let* environments =
     State.all request.closure_lambdas ~f:(fun lambda ->
-        match lambda.lambda_captured with
-        | [] -> State.return (lambda, R.Type.tuple ~loc:l [])
-        | [ (_, typ) ] ->
-            let+ typ = State.typ ctx ~at typ in
-            (lambda, typ)
-        | _ :: _ :: _ ->
-            State.of_result
-              (unsupported at "A callback lambda capturing several variables"))
+        (* One captured variable is the environment; several are a tuple. *)
+        let* types =
+          State.all lambda.lambda_captured ~f:(fun (_, typ) -> State.typ ctx ~at typ)
+        in
+        match types with
+        | [ typ ] -> State.return (lambda, typ)
+        | types -> State.return (lambda, R.Type.tuple ~loc:l types))
   in
   let dictionaries =
     List.mapi request.closure_dictionaries ~f:(fun index dictionary ->
@@ -2750,13 +2769,15 @@ let closure_module ~(given : inputs) (request : closure_request) =
         in
         let env =
           List.fold environment_formals ~init:env ~f:(fun env (lambda, raven) ->
-              match lambda.lambda_captured with
-              | [ (id, typ) ] ->
+              List.foldi
+                (components lambda (R.Expr.var ~loc:l (name ~loc:l raven)))
+                ~init:env
+                ~f:(fun i env value ->
+                  let id, typ = List.nth_exn lambda.lambda_captured i in
                   {
-                    (bind env (Ident.name id) (Raven raven)) with
+                    (bind env (Ident.name id) (Value value)) with
                     var_types = (Ident.name id, typ) :: env.var_types;
-                  }
-              | _ -> env)
+                  }))
         in
         let env =
           List.fold formals ~init:env ~f:(fun env (p, raven, t) ->
@@ -2840,11 +2861,13 @@ let closure_module ~(given : inputs) (request : closure_request) =
             ~result
             (Some { contract with header })
         in
-        (* The lifted lambda takes the captured variable, the closure's environment. *)
+        (* The lifted lambda, or the partially applied function, takes the environment's
+           components first. *)
         let forwarded =
-          match lambda.lambda_captured with
-          | [] -> { prepared with prepared_args = List.drop prepared.prepared_args 1 }
-          | _ -> prepared
+          match prepared.prepared_args with
+          | closure :: explicit ->
+              { prepared with prepared_args = components lambda closure @ explicit }
+          | [] -> prepared
         in
         let+ body =
           if not lambda.lambda_forwarded then
@@ -2867,9 +2890,21 @@ let closure_module ~(given : inputs) (request : closure_request) =
                      (R.Stmt.expr_rhs call));
               ]
         in
+        (* The environment holds values the caller had, which their types admit. *)
+        let admitted =
+          match prepared.prepared_args with
+          | closure :: _ ->
+              List.filter_map
+                (List.zip_exn (components lambda closure) lambda.lambda_captured)
+                ~f:(fun (value, (_, typ)) ->
+                  Option.map (Datatypes.admissible ~loc:l given.types typ value)
+                    ~f:(fun fact -> R.Stmt.assume ~loc:l (R.Spec.make fact)))
+          | [] -> []
+        in
         R.Member.callable
           (R.Callable.proc ~loc:l ~formals:prepared.prepared_formals
-             ~returns:prepared.prepared_returns (ident ~loc:l name) (Some body)))
+             ~returns:prepared.prepared_returns (ident ~loc:l name)
+             (Some (admitted @ body))))
   in
   State.return
     ( R.Member.module_ ~loc:l

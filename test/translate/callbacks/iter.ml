@@ -37,3 +37,32 @@ let touch (xs : int list) =
   !flag
 (*@ r = touch xs
     ensures r = (xs <> []) *)
+
+(* Closures whose environments hold several values: a lambda capturing two references,
+   and a partial application supplying them. *)
+let both (xs : int list) =
+  let first = ref false in
+  let second = ref false in
+  iter
+    (fun _ ->
+      first := true;
+      second := true)
+    xs;
+  !first && !second
+(*@ r = both xs
+    ensures r = (xs <> []) *)
+
+let set_both (a : bool ref) (b : bool ref) (_ : int) =
+  a := true;
+  b := true
+(*@ set_both a b x
+    requires own a.contents u && own b.contents v
+    ensures own a.contents true && own b.contents true *)
+
+let both_named (xs : int list) =
+  let first = ref false in
+  let second = ref false in
+  iter (set_both first second) xs;
+  !first && !second
+(*@ r = both_named xs
+    ensures r = (xs <> []) *)
