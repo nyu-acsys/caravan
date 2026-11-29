@@ -75,7 +75,8 @@ let substitute_choices ~parameters (choices : S.callback_choice list) (t : S.ter
 (** The specification type that denotes [typ]. *)
 let rec pty_of_type ~at (typ : Types.type_expr) : S.pty =
   match Types.get_desc typ with
-  | Tvar (Some name) | Tunivar (Some name) -> PTtyvar (S.mk_id ~loc:at name)
+  | Tvar _ | Tunivar _ ->
+      PTtyvar (S.mk_id ~loc:at (Polymorphic_functions.variable_name typ))
   | Tconstr (path, arguments, _) ->
       let names = String.split (Path.name path) ~on:'.' in
       let qualid =

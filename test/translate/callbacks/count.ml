@@ -30,3 +30,12 @@ let count_values (values : int list) =
 (*@ r = count_values values
     requires List.length values <= max_int
     ensures r = List.length values *)
+
+(* A polymorphic caller. *)
+let count_any values =
+  let total = ref 0 in
+  iter (fun _ -> total := !total + 1) values;
+  !total
+(*@ r = count_any values
+    requires List.length values <= max_int
+    ensures r = List.length values *)

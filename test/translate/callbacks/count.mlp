@@ -28,3 +28,12 @@ proof count_values values =
     let result = step () in
     Stdlib_model.List.length_append seen [x];
     result)
+
+proof count_any values =
+  at (iter (fun _ -> total := !total + 1) values)
+    given inv seen whole =
+      own total.contents (List.length seen) && List.length whole <= max_int;
+  at (total := !total + 1) (fun step ->
+    let result = step () in
+    Stdlib_model.List.length_append seen [x];
+    result)

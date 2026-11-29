@@ -712,10 +712,8 @@ and pattern_definitions env (f : func) =
 and implicit_type_variables env (f : func) =
   let worker =
     Option.value_map env.ctx.given.current_polymorphic ~default:[] ~f:(fun worker ->
-        List.filter_map worker.scheme.variables ~f:(fun typ ->
-            match Types.get_desc typ with
-            | Tvar (Some name) | Tunivar (Some name) -> Some (name, typ)
-            | _ -> None))
+        List.map worker.scheme.variables ~f:(fun typ ->
+            (Polymorphic_functions.variable_name typ, typ)))
   in
   worker @ declared_type_variables ~types:env.data ~parameters:[] f
 

@@ -52,6 +52,13 @@ let closure_parameter = "C"
 (** The environment type of [callback] in a closure module. *)
 let environment_type callback = "Env_" ^ callback.callback_name
 
+(** The name by which specification types denote the type variable [typ]: its own, or one
+    made from its identity. *)
+let variable_name typ =
+  match Types.get_desc typ with
+  | Tvar (Some name) | Tunivar (Some name) -> name
+  | _ -> "caravan_variable_" ^ Int.to_string (Types.get_id typ)
+
 let same_variable left right = Int.equal (Types.get_id left) (Types.get_id right)
 let source_arguments _ arguments = arguments
 

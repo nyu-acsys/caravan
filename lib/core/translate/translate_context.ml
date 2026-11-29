@@ -1448,7 +1448,7 @@ let source_type ?expected (given : inputs) ~at annotation =
     @ List.filter_map given.types ~f:(fun data ->
         Option.bind data.Datatypes.variable ~f:(fun variable ->
             match Types.get_desc variable with
-            | Tvar (Some name) -> Some (name, variable)
+            | Tvar _ -> Some (Polymorphic_functions.variable_name variable, variable)
             | _ -> None))
     |> List.stable_dedup ~compare:(fun (left, _) (right, _) -> String.compare left right)
   in

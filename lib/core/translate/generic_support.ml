@@ -50,6 +50,25 @@ let nodes ~closures ~namespace ~at ~domains ~domain_dependencies
             dependencies = instance.instance_worker :: instance.instance_arguments;
           })
   in
+  (* A closure may use the instances of its namespace that need no closure, as its
+     predicates' fields do. *)
+  let closure_names =
+    List.filter_map closures ~f:(fun (closure : closure_module) ->
+        Option.some_if
+          (List.equal String.equal closure.closure_module_namespace namespace)
+          (String.concat ~sep:"." (namespace @ [ closure.closure_module_name ])))
+  in
+  let rec needs_closure visited name =
+    List.mem closure_names name ~equal:String.equal
+    || (not (List.mem visited name ~equal:String.equal))
+       && List.exists instances ~f:(fun instance ->
+           String.equal instance.name name
+           && List.exists instance.dependencies ~f:(needs_closure (name :: visited)))
+  in
+  let closure_free =
+    List.filter_map instances ~f:(fun instance ->
+        Option.some_if (not (needs_closure [] instance.name)) instance.name)
+  in
   let closures =
     List.filter_map closures ~f:(fun (closure : closure_module) ->
         Option.some_if
@@ -57,7 +76,7 @@ let nodes ~closures ~namespace ~at ~domains ~domain_dependencies
           {
             name = String.concat ~sep:"." (namespace @ [ closure.closure_module_name ]);
             member = closure.closure_member;
-            dependencies = closure.closure_dependencies;
+            dependencies = closure.closure_dependencies @ closure_free;
           })
   in
   domains @ closures @ instances
