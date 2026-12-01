@@ -23,6 +23,21 @@ its carried value, and the caller's variables, which it captures.
   $ caravan --shh lambda_steps.ml
   Verification successful.
 
+Inline annotations prove a higher-order function and its clients: proof steps in a
+lambda's body, and choices written after the call.
+
+  $ caravan --shh inline.ml
+  Verification successful.
+
+A call that creates closures needs a choice of each given predicate.
+
+  $ caravan --shh missing_choices.ml
+  [Error] File "missing_choices.ml", line 17, columns 2-44:
+  17 |   iter (fun _ -> total := !total + 1) values;
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  Type Error: This call needs a choice of inv, as given inv ... = t.
+  [1]
+
 A lambda, or a partially applied function, that breaks the caller's choice is
 rejected.
 

@@ -432,6 +432,21 @@ let lift_lambda ~source ~(outer : func) ~outer_bound annotations
   let choices =
     Option.value choices ~default:{ S.choices_carried = None; choices = [] }
   in
+  let* () =
+    match
+      List.find
+        (Option.value_map callee.contract ~default:[] ~f:(fun c -> c.S.given))
+        ~f:(fun g ->
+          not
+            (List.exists choices.choices ~f:(fun c ->
+                 String.equal c.S.choice_name.pid_str g.S.given_name.pid_str)))
+    with
+    | None -> Ok ()
+    | Some g ->
+        let key = g.given_name.pid_str in
+        error e.exp_loc
+          (Printf.sprintf "This call needs a choice of %s, as given %s ... = t" key key)
+  in
   (* The caller's variables that only the choices or the proof steps in the lambda name
      are captured too, unless the carried value's pattern binds them. *)
   let carried = Option.value_map choices.choices_carried ~default:[] ~f:S.pat_names in
@@ -661,8 +676,8 @@ let local_functions ?(callees = []) ~source (outer : func)
              universal = None;
            })
 
-(** Resolves annotations to one source expression, including nested calls. *)
-let attached_annotations ?(all_expressions = false) ?(innermost = false)
+(** Resolves annotations to one source expression each, including nested calls. *)
+let attached_expressions ?(all_expressions = false) ?(innermost = false)
     (source : Source.t) typed annotations ~kind ~is_target ~description =
   let attached =
     List.filter_map annotations ~f:(fun a ->
@@ -730,20 +745,63 @@ let attached_annotations ?(all_expressions = false) ?(innermost = false)
               | order -> if innermost then -order else order)
         with
         | None | Some (_, false) -> error annotation.loc description
-        | Some (expression, true) ->
-            Ok
-              ( ( expression.exp_loc.loc_start.pos_cnum,
-                  expression.exp_loc.loc_end.pos_cnum ),
-                annotation ))
+        | Some (expression, true) -> Ok (expression, annotation))
+  in
+  let span ((e : Typedtree.expression), _) =
+    (e.exp_loc.loc_start.pos_cnum, e.exp_loc.loc_end.pos_cnum)
   in
   let* () =
-    match List.find_a_dup (List.map attached ~f:fst) ~compare:Poly.compare with
+    match
+      List.find_a_dup attached ~compare:(fun a b -> Poly.compare (span a) (span b))
+    with
     | None -> Ok ()
-    | Some start ->
-        let annotation = List.Assoc.find_exn attached start ~equal:Poly.equal in
+    | Some (_, annotation) ->
         error annotation.loc "This expression has more than one annotation of this kind"
   in
   Ok attached
+
+(** Resolves annotations to one source expression each, by its range. *)
+let attached_annotations ?all_expressions ?innermost source typed annotations ~kind
+    ~is_target ~description =
+  Result.map
+    ~f:
+      (List.map ~f:(fun ((e : Typedtree.expression), annotation) ->
+           ((e.exp_loc.loc_start.pos_cnum, e.exp_loc.loc_end.pos_cnum), annotation)))
+    (attached_expressions ?all_expressions ?innermost source typed annotations ~kind
+       ~is_target ~description)
+
+(** [annotations] with the choices written after a call,
+    [f (fun x -> ...) xs (*@ given inv seen = ... *)], targeting that call, as those of a
+    proof outline do. *)
+let choice_annotations source typed annotations =
+  let inline (a : Annotation.t) =
+    Poly.equal (Annotation.kind a) Annotation.Choices && Option.is_none a.outline
+  in
+  let is_target (e : Typedtree.expression) =
+    match e.exp_desc with Texp_apply _ -> true | _ -> false
+  in
+  let* attached =
+    attached_expressions source typed
+      (List.filter annotations ~f:inline)
+      ~kind:Annotation.Choices ~is_target
+      ~description:"Choices must follow a call of a function with callback parameters"
+  in
+  let target (a : Annotation.t) =
+    match List.find attached ~f:(fun (_, b) -> phys_equal a b) with
+    | None -> a
+    | Some ((call : Typedtree.expression), _) ->
+        let outline =
+          {
+            Annotation.target = Some call.exp_loc;
+            export = None;
+            imports = [];
+            lets = [];
+            body_imports = [];
+          }
+        in
+        { a with outline = Some outline }
+  in
+  Ok (List.map annotations ~f:target)
 
 let linearization_annotations source typed annotations =
   let is_target (expression : Typedtree.expression) =

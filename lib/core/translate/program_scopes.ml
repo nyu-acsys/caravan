@@ -97,8 +97,8 @@ let resource_has_required_lemma resource =
       Poly.equal kind R.Ast.Callable.Lemma)
 
 let run (source : Source.t) : (t, error) Result.t =
-  let annotations = Source.annotations source in
   let typed = without_application_operators source.typed in
+  let* annotations = choice_annotations source typed (Source.annotations source) in
   let* linearizations = linearization_annotations source typed annotations in
   let* initializations = initialization_annotations source typed annotations in
   Fresh_names.reset ();
