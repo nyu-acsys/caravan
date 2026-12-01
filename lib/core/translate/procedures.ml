@@ -757,33 +757,34 @@ and implicit_vars env (f : func) =
   in
   (* A lifted lambda takes all the implicit arguments that its closure passes. *)
   let lifted = List.exists f.paths ~f:(Path.same (Callback_lifting.lambda_path f.loc)) in
-  (* Its carried names without annotations have the types of the carried value at its
-     call, which is translated before it. *)
-  let* carried =
+  (* Its leading names, the caller's ghost names and the carried names it uses, have the
+     types they have at its call, which is translated before it, unless annotated. *)
+  let* leading =
     if not lifted then State.return []
     else
-      let* (s : State.state) = State.get in
+      let+ (s : State.state) = State.get in
       let procedure =
         Path_bindings.find env.ctx.given.functions (Callback_lifting.lambda_path f.loc)
       in
-      let recorded =
-        List.find_map s.tables.closure_requests ~f:(fun request ->
-            Option.some_if
-              (List.exists request.closure_lambdas ~f:(fun lambda ->
-                   Option.exists procedure ~f:(String.equal lambda.lambda_procedure)))
-              request.closure_carried)
-        |> Option.value ~default:[]
-      in
-      State.all
-        (List.filter_map declared ~f:(fun p ->
-             let x = p.S.implicit_name.pid_str in
-             match (p.implicit_type, List.Assoc.find recorded x ~equal:String.equal) with
-             | None, Some t -> Some (x, t, p.implicit_name.pid_loc)
-             | _ -> None))
-        ~f:(fun (x, t, at) ->
-          let* typ = State.typ env.ctx ~at t in
-          let+ raven = State.fresh x in
-          (x, raven, t, typ, loc at))
+      List.find_map s.tables.closure_requests ~f:(fun request ->
+          List.find_map request.closure_lambdas ~f:(fun lambda ->
+              Option.some_if
+                (Option.exists procedure ~f:(String.equal lambda.lambda_procedure))
+                (List.filter_map lambda.lambda_carried ~f:(fun x ->
+                     Option.map
+                       (List.Assoc.find request.closure_carried x ~equal:String.equal)
+                       ~f:(fun t -> (x, t))))))
+      |> Option.value ~default:[]
+  in
+  let* carried =
+    State.all
+      (List.filter leading ~f:(fun (x, _) ->
+           not (List.exists annotated ~f:(fun (y, _, _, _, _) -> String.equal x y))))
+      ~f:(fun (x, t) ->
+        let at = f.loc in
+        let* typ = State.typ env.ctx ~at t in
+        let+ raven = State.fresh x in
+        (x, raven, t, typ, loc at))
   in
   let annotated = annotated @ carried in
   let annotated =
@@ -829,13 +830,16 @@ and implicit_vars env (f : func) =
                    [@implicit] : t]"
                   x x)))
   in
-  (* The carried value first, then the declared ones in their order, then the others by
-     name: callers pass a prefix of them. *)
+  (* The carried value, or a lifted lambda's leading names, first, then the declared ones
+     in their order, then the others by name: callers pass a prefix of them. *)
   let position (x, _, _, _, _) =
     if String.equal x S.carried_name then Some (-1)
     else
-      List.findi declared ~f:(fun _ p -> String.equal p.S.implicit_name.pid_str x)
-      |> Option.map ~f:fst
+      match List.findi leading ~f:(fun _ (y, _) -> String.equal x y) with
+      | Some (i, _) -> Some (i - List.length leading)
+      | None ->
+          List.findi declared ~f:(fun _ p -> String.equal p.S.implicit_name.pid_str x)
+          |> Option.map ~f:fst
   in
   free @ later @ annotated
   |> List.sort ~compare:(fun ((x, _, _, _, _) as a) ((y, _, _, _, _) as b) ->

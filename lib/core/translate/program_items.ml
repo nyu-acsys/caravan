@@ -432,9 +432,10 @@ let lift_lambda ~source ~(outer : func) ~outer_bound annotations
   let choices =
     Option.value choices ~default:{ S.choices_carried = None; choices = [] }
   in
-  (* The caller's variables that only the choices name are captured too, unless the
-     carried value's pattern binds them. *)
+  (* The caller's variables that only the choices or the proof steps in the lambda name
+     are captured too, unless the carried value's pattern binds them. *)
   let carried = Option.value_map choices.choices_carried ~default:[] ~f:S.pat_names in
+  let* steps = Callback_lifting.lambda_proof_names annotations ~at:lambda.exp_loc in
   let named =
     List.concat_map choices.choices ~f:(fun choice ->
         let parameters =
@@ -442,6 +443,7 @@ let lift_lambda ~source ~(outer : func) ~outer_bound annotations
         in
         term_names choice.choice_body
         |> List.filter ~f:(fun x -> not (List.mem parameters x ~equal:String.equal)))
+    @ steps
   in
   let also =
     List.filter outer_bound ~f:(fun x ->

@@ -2066,6 +2066,42 @@ and closure_application ctx (e : Typedtree.expression) path
                 State.of_result
                   (unsupported x.pid_loc "A carried name bound to a structure's state"))
   in
+  (* The caller's ghost names that the choices or the proof steps in the lambdas name,
+     which travel in the carried value before the carried names. *)
+  let* ghosts =
+    let* steps =
+      State.all worker.callbacks ~f:(fun callback ->
+          match List.nth args callback.callback_position with
+          | Some ({ exp_desc = Texp_function _; _ } as lambda) ->
+              State.of_result
+                (Callback_lifting.lambda_proof_names ctx.given.annotations
+                   ~at:lambda.exp_loc)
+          | _ -> State.return [])
+    in
+    let* env = scope_env ctx in
+    let candidates =
+      Callback_lifting.choice_names choices @ List.concat steps
+      |> List.stable_dedup ~compare:String.compare
+      |> List.filter ~f:(fun x ->
+          (not
+             (List.mem
+                (Callback_lifting.clause_bound choices
+                   (List.map worker.callbacks ~f:(fun c -> c.callback_contract)))
+                x ~equal:String.equal))
+          && Option.is_none (Source.value_path e.exp_env (S.Qid (S.mk_id ~loc:at x))))
+    in
+    State.return
+      (List.filter_map candidates ~f:(fun x ->
+           match
+             ( List.Assoc.find env.vars x ~equal:String.equal,
+               List.Assoc.find env.var_types x ~equal:String.equal )
+           with
+           | Some (Value value), Some typ -> Some (x, value, typ)
+           | Some (Raven raven), Some typ ->
+               Some (x, R.Expr.var ~loc:l (Translate_context.name ~loc:l raven), typ)
+           | _ -> None))
+  in
+  let carried = ghosts @ carried in
   let* lambdas =
     State.all worker.callbacks ~f:(fun (callback : Polymorphic_functions.callback) ->
         let* argument =
@@ -2150,9 +2186,10 @@ and closure_application ctx (e : Typedtree.expression) path
               lambda_captured = captured;
               lambda_forwarded = forwarded;
               lambda_carried =
-                List.map
-                  (Callback_lifting.carried_parameters choices callback.callback_contract)
-                  ~f:(fun ((x : S.id), _) -> x.pid_str);
+                List.map ghosts ~f:(fun (x, _, _) -> x)
+                @ List.map
+                    (Callback_lifting.carried_parameters choices
+                       callback.callback_contract) ~f:(fun ((x : S.id), _) -> x.pid_str);
             } ))
   in
   let* arguments =

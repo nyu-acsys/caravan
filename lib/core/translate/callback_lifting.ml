@@ -5,6 +5,7 @@ open Base
 module S = Caravan_spec.Spec_ast
 
 let ( let* ) = Result.( >>= )
+let ( let+ ) result f = Result.map result ~f
 
 (** The path of the function lifted from the lambda at [at], by which its call site finds
     it. *)
@@ -221,6 +222,60 @@ let implicit_declarations ~parameters ~(given : S.given list) ~bindings
       ignore (S.map_term visit t));
   List.rev_map !found ~f:snd
 
+(** The names that the proof annotations inside the lambda at [at] use: outline steps
+    whose targets lie in it, and inline annotations written in it. *)
+let lambda_proof_names (annotations : Annotation.t list) ~(at : Location.t) =
+  let inside (loc : Location.t) =
+    String.equal loc.loc_start.pos_fname at.loc_start.pos_fname
+    && loc.loc_start.pos_cnum >= at.loc_start.pos_cnum
+    && loc.loc_end.pos_cnum <= at.loc_end.pos_cnum
+  in
+  let placed (a : Annotation.t) =
+    match a.outline with
+    | Some { target = Some target; _ } -> inside target
+    | Some { target = None; _ } -> false
+    | None -> inside a.loc
+  in
+  let names = Translate_context.term_names in
+  let without bound =
+    List.filter ~f:(fun x -> not (List.mem bound x ~equal:String.equal))
+  in
+  let annotation_names (a : Annotation.t) =
+    let lets =
+      Option.value_map a.outline ~default:[] ~f:(fun o ->
+          List.concat_map o.lets ~f:(fun (_, rhs) -> Proof_terms.proof_names rhs))
+    in
+    let+ own =
+      match Annotation.kind a with
+      | Scope ->
+          let+ scope = Annotation.scope a in
+          without
+            (scope.scope_operation.pid_str
+            :: Option.value_map scope.scope_state ~default:[] ~f:S.pat_names)
+            (Proof_terms.proof_names scope.scope_body)
+      | Ghost ->
+          let+ statements = Annotation.ghost_stmts a in
+          List.concat_map statements ~f:(function
+            | S.Fold t | Unfold t | Assert t | Cut t | Ghost_call t -> names t
+            | Fold_with (t, witnesses) | Unfold_with (t, witnesses) ->
+                names t @ List.concat_map witnesses ~f:(fun (_, w) -> names w))
+      | Loop ->
+          let+ spec = Annotation.loop_spec a in
+          List.concat_map (spec.invariants @ spec.loop_variant) ~f:names
+          @ List.concat_map spec.state_invariants ~f:(fun (patterns, t) ->
+              without (List.concat_map patterns ~f:S.pat_names) (names t))
+          @ List.concat_map spec.loop_raises ~f:(fun (p, t) ->
+              without (S.pat_names p) (Option.value_map t ~default:[] ~f:names))
+          @ List.concat_map spec.invariant_witnesses ~f:(fun (_, t) -> names t)
+      | _ -> Ok []
+    in
+    lets @ own
+  in
+  let+ names =
+    Result.all (List.map (List.filter annotations ~f:placed) ~f:annotation_names)
+  in
+  List.concat names |> List.dedup_and_sort ~compare:String.compare
+
 (** The terms of [clause]'s contract. *)
 let clause_terms (clause : S.contract) =
   clause.requires @ clause.ensures @ clause.atomic_requires @ clause.atomic_ensures
@@ -258,6 +313,27 @@ let carried_bindings ~chosen (choices : S.callback_choices) =
       in
       List.filter (typed pattern) ~f:(fun ((x : S.id), _) ->
           List.mem used x.pid_str ~equal:String.equal)
+
+(** The names free in the bodies of the choices, other than the carried names. *)
+let choice_names (choices : S.callback_choices) =
+  let carried = Option.value_map choices.choices_carried ~default:[] ~f:S.pat_names in
+  List.concat_map choices.choices ~f:(fun choice ->
+      let parameters = carried @ List.concat_map choice.S.choice_params ~f:S.pat_names in
+      List.filter (Translate_context.term_names choice.choice_body) ~f:(fun x ->
+          not (List.mem parameters x ~equal:String.equal)))
+
+(** The names that a lambda lifted for one of the callback [clauses] has without capturing
+    them: the carried names, the clauses' parameters and the names their contracts use. *)
+let clause_bound (choices : S.callback_choices) (clauses : S.contract list) =
+  Option.value_map choices.choices_carried ~default:[] ~f:S.pat_names
+  @ List.concat_map clauses ~f:(fun clause ->
+      Option.value_map clause.header ~default:[] ~f:(fun h ->
+          h.S.hd_name.pid_str
+          :: List.filter_map h.hd_args ~f:(function
+            | S.Lvar id | Lghost (id, _) -> Some id.pid_str
+            | _ -> None)
+          @ List.map h.hd_implicit ~f:(fun p -> p.S.implicit_name.pid_str))
+      @ List.concat_map (clause_terms clause) ~f:Translate_context.term_names)
 
 (** The carried names that some choice uses: the components of the closure's carried
     value. *)

@@ -17,6 +17,12 @@ a ghost argument; carried names without annotations have the carried value's typ
   $ caravan --shh carried.ml
   Verification successful.
 
+Proof steps inside a lambda name the caller's ghost names, which the closure takes in
+its carried value, and the caller's variables, which it captures.
+
+  $ caravan --shh lambda_steps.ml
+  Verification successful.
+
 A lambda, or a partially applied function, that breaks the caller's choice is
 rejected.
 
