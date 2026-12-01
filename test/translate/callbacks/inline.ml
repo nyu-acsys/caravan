@@ -10,7 +10,7 @@ let rec iter (f : 'a -> unit) (xs : 'a list) =
         let result = step () in
         result) *);
       iter f rest
-      (*@ Ghost.scope (fun step ->
+(*@ Ghost.scope (fun step ->
         Stdlib_model.List.append_assoc seen [x] rest;
         let result = step () in
         Stdlib_model.List.append_assoc seen [x] rest;

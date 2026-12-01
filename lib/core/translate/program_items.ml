@@ -2219,7 +2219,15 @@ let prepare_callable ?(validate = false) ?raising ctx ~(at : Location.t) ~args ~
           (if marked then Predef.type_option typ else typ)
           (R.Expr.var ~loc:l (Translate_context.name ~loc:l raven)))
   in
-  let in_range = List.map input_domains ~f:R.Spec.make in
+  let values = Callback_lifting.value_implicits contract in
+  let implicit_domains =
+    List.filter_map implicit ~f:(fun (x, raven, t, _, _) ->
+        if not (List.mem values x ~equal:String.equal) then None
+        else
+          Datatypes.admissible ~loc:l ctx.given.types t
+            (R.Expr.var ~loc:l (Translate_context.name ~loc:l raven)))
+  in
+  let in_range = List.map (input_domains @ implicit_domains) ~f:R.Spec.make in
   let result_domain =
     let value = R.Expr.var ~loc:l (Translate_context.name ~loc:l "r") in
     if raw.result then Datatypes.admissible ~loc:l ctx.given.types stored_result value

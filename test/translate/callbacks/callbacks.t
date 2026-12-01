@@ -11,6 +11,12 @@ accumulator; the client's lambda bounds its count with a proof step.
   $ caravan --shh count.ml
   Verification successful.
 
+A callback clause names an explicit parameter of the function, a value of its type,
+which bounds the client's count.
+
+  $ caravan --shh outer.ml
+  Verification successful.
+
 Choices name the carried value, a single one or a pair, which the closures take as
 a ghost argument; carried names without annotations have the carried value's types.
 

@@ -108,6 +108,21 @@ let rec substitute_type bindings (pty : S.pty) : S.pty =
   | PTarrow (a, b) -> PTarrow (substitute_type bindings a, substitute_type bindings b)
   | PTtyany | PTvariant _ -> pty
 
+(** The attribute of an implicit parameter that stands for a runtime parameter of the
+    function whose callback clause names it, and is a value of its type. *)
+let value_attribute = "value"
+
+(** The implicit parameters of [contract] that stand for runtime values. *)
+let value_implicits (contract : S.contract option) =
+  Option.value_map
+    (Option.bind contract ~f:(fun c -> c.header))
+    ~default:[]
+    ~f:(fun h ->
+      List.filter_map h.S.hd_implicit ~f:(fun p ->
+          Option.some_if
+            (List.mem p.S.implicit_name.pid_attrs value_attribute ~equal:String.equal)
+            p.implicit_name.pid_str))
+
 (** The names of a function's parameters [params] and the implicit parameters that its
     [contract] declares that the callback [clause] uses, and the clause with them as its
     first implicit parameters, which the function passes: they denote its values at the
@@ -154,7 +169,7 @@ let outer_names ~(contract : S.contract option) ~(params : Typedtree.function_pa
            | `Parameter (typ, at) ->
                Ok
                  {
-                   S.implicit_name = S.mk_id ~loc:at x;
+                   S.implicit_name = S.mk_id ~attrs:[ value_attribute ] ~loc:at x;
                    implicit_type = Some (pty_of_type ~at typ);
                    implicit_default = None;
                  }

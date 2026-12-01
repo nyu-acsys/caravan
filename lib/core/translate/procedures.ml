@@ -2109,7 +2109,17 @@ let proc ~given ~past_structures ~proc_name ~pure ?declaration_name ?pure_name (
   let native_result_type =
     if modes.result then Predef.type_option f.body.exp_type else f.body.exp_type
   in
-  let in_range = List.filter_map formals ~f:(fun (_, range, _) -> range) in
+  let values = Callback_lifting.value_implicits f.contract in
+  let in_range =
+    List.filter_map formals ~f:(fun (_, range, _) -> range)
+    @ List.filter_map implicit_decls ~f:(fun (x, raven, t, _) ->
+        if not (List.mem values x ~equal:String.equal) then None
+        else
+          Option.map
+            (Datatypes.admissible ~loc:l ctx.given.types t
+               (R.Expr.var ~loc:l (name ~loc:l raven)))
+            ~f:R.Spec.make)
+  in
   let* () =
     State.note_domain ctx.given.types
       (Datatypes.result_type ctx.given.types native_result_type)

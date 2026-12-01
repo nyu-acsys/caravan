@@ -1,0 +1,19 @@
+proof iter_bounded f xs bound =
+  at (f x) (fun step ->
+    Stdlib_model.List.length_append seen xs;
+    let result = step () in
+    result);
+  at (iter_bounded f rest bound) (fun step ->
+    Stdlib_model.List.append_assoc seen [x] rest;
+    let result = step () in
+    Stdlib_model.List.append_assoc seen [x] rest;
+    result);
+  on return Stdlib_model.List.append_empty seen
+
+proof count values =
+  at (iter_bounded (fun _ -> total := !total + 1) values max_int)
+    given inv seen = own total.contents (List.length seen);
+  at (total := !total + 1) (fun step ->
+    let result = step () in
+    Stdlib_model.List.length_append seen [x];
+    result)
