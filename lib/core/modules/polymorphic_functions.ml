@@ -21,9 +21,9 @@ type callback = {
   callback_type : Types.type_expr;  (** The parameter's function type. *)
   callback_contract : Caravan_spec.Spec_ast.contract;
   callback_position : int;  (** The parameter's position among the function's. *)
-  callback_raises : string list option;
-      (** The keys of the exceptions that the clause says the callback may raise, if it
-          may. *)
+  callback_raises : [ `Exceptions of string list | `Any ] option;
+      (** What the clause says the callback may raise, if it may: the keys of declared
+          exceptions, or any exception, when a clause binds it, [raises e -> ...]. *)
   callback_outer : string list;
       (** The function's parameters and implicit parameters that the clause names, which
           the callback takes after its arguments, as ghost parameters. *)

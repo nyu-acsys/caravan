@@ -10,6 +10,12 @@ with what its raises clauses say holds.
   $ caravan --shh raise.ml
   Verification successful.
 
+A raises clause that binds the exception, raises e -> P e, covers any exception, with an
+arbitrary assertion about it.
+
+  $ caravan --shh any.ml
+  Verification successful.
+
 Helpers without a contract raise what their bodies and calls raise; predefined
 exceptions raise as declared ones.
 

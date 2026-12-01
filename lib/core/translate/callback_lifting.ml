@@ -26,6 +26,34 @@ let choices (annotations : Annotation.t list) ~(at : Location.t) =
   | [ a ] -> Result.map (Annotation.callback_choices a) ~f:Option.some
   | _ :: a :: _ -> Error (Report.error Type a.loc "A call has at most one set of choices")
 
+(** The choices of the call at [at] for the given predicates [given], where those about an
+    exception, with a parameter of type [exn], that the call leaves out are [true]: the
+    callbacks may raise anything, and the call's raising tells nothing. *)
+let choices_with_defaults (annotations : Annotation.t list) ~at ~(given : S.given list) =
+  let* chosen = choices annotations ~at in
+  let chosen = Option.value chosen ~default:{ S.choices_carried = None; choices = [] } in
+  let about_exception (g : S.given) =
+    List.exists g.given_params ~f:(fun (_, pty) ->
+        match pty with PTtyapp (Qid { pid_str = "exn"; _ }, []) -> true | _ -> false)
+  in
+  let default (g : S.given) =
+    {
+      S.choice_name = g.given_name;
+      choice_params =
+        List.map g.given_params ~f:(fun _ -> { S.pat_desc = Pwild; pat_loc = at });
+      choice_body = S.mk_term Ttrue at;
+      choice_loc = at;
+    }
+  in
+  let omitted =
+    List.filter given ~f:(fun g ->
+        about_exception g
+        && not
+             (List.exists chosen.choices ~f:(fun c ->
+                  String.equal c.S.choice_name.pid_str g.given_name.pid_str)))
+  in
+  Ok { chosen with choices = chosen.choices @ List.map omitted ~f:default }
+
 (** [t] with each application of a chosen predicate, [inv f t1 ... tn] with the callback
     parameters [parameters] first, replaced by the choice's body for [t1 ... tn]. *)
 let substitute_choices ~parameters (choices : S.callback_choice list) (t : S.term) =

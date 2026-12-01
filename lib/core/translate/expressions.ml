@@ -2042,9 +2042,10 @@ and closure_application ctx (e : Typedtree.expression) path
     (args : Typedtree.expression list) =
   let at = e.exp_loc in
   let l = loc at in
-  let* choices = State.of_result (Callback_lifting.choices ctx.given.annotations ~at) in
-  let choices =
-    Option.value choices ~default:{ S.choices_carried = None; choices = [] }
+  let* choices =
+    State.of_result
+      (Callback_lifting.choices_with_defaults ctx.given.annotations ~at
+         ~given:worker.given_predicates)
   in
   (* The carried names that the choices use, with their values and types. *)
   let* carried =

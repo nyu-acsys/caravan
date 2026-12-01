@@ -3286,7 +3286,10 @@ let pending_point ~loc =
 (** The statements leaving the scope at [at] with the outcome [outcome], of the Raven type
     [typ], an exception of [set], if [certain], or else if [outcome] is one: in a
     handler's protected part, recording it for the handler and marking the point; in the
-    function, returning its values as they are, if its contract allows [set]. *)
+    function, returning its values as they are, if its contract allows [set]. An exception
+    that a contract does not name has the postcondition [false]: any exception, which only
+    verification can rule out, is returned if the function may raise, and else checked not
+    to occur. *)
 let propagate ~(at : Location.t) ~certain ~typ outcome set =
   let open State.Syntax in
   let l = loc at in
@@ -3313,12 +3316,20 @@ let propagate ~(at : Location.t) ~certain ~typ outcome set =
                 (raise_set_names set)))
       in
       match carried.exit with
+      | None when Poly.equal set Raises_any ->
+          let+ check =
+            State.check ~at
+              "This may raise an exception, which the contract of the function does not \
+               declare"
+              (if certain then R.Expr.bool ~loc:l false
+               else R.Expr.binary ~loc:l Eq outcome (no_exception ~loc:l typ))
+          in
+          [ check ]
       | None -> undeclared ()
       | Some exit ->
           let allowed =
             match (exit.allowed, set) with
-            | Raises_any, _ -> true
-            | Raises _, Raises_any -> false
+            | Raises_any, _ | Raises _, Raises_any -> true
             | Raises allowed, Raises raised ->
                 List.for_all raised ~f:(List.mem allowed ~equal:String.equal)
           in

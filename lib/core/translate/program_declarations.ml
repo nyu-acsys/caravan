@@ -203,7 +203,8 @@ let callbacks_of types (f : func) =
                        (Callback_lifting.raising_set
                           ~resolve:(Exceptions.resolver types f.environment)
                           contract)
-                       ~f:(function State.Raises keys -> keys | Raises_any -> []);
+                       ~f:(function
+                         | State.Raises keys -> `Exceptions keys | Raises_any -> `Any);
                    callback_outer = outer;
                  }
          | [] ->

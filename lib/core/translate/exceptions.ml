@@ -414,11 +414,18 @@ let pattern_key ~resolve (p : Caravan_spec.Spec_ast.pat) =
 
 (** The exceptions of [contract]'s [raises] and [atomic raises] clauses. *)
 let declared_raises ~resolve (contract : Caravan_spec.Spec_ast.contract) =
-  Translate_context.State_monad.Raises
-    (List.filter_map
-       (List.map contract.raises ~f:fst @ List.map contract.atomic_raises ~f:fst)
-       ~f:(pattern_key ~resolve)
-    |> List.dedup_and_sort ~compare:String.compare)
+  let patterns =
+    List.map contract.raises ~f:fst @ List.map contract.atomic_raises ~f:fst
+  in
+  (* A clause binding the exception, [raises e -> ...], or [raises _], covers any. *)
+  let rec any (p : Caravan_spec.Spec_ast.pat) =
+    match p.pat_desc with Pid _ | Pwild -> true | Pcast (p, _) -> any p | _ -> false
+  in
+  if List.exists patterns ~f:any then Translate_context.State_monad.Raises_any
+  else
+    Translate_context.State_monad.Raises
+      (List.filter_map patterns ~f:(pattern_key ~resolve)
+      |> List.dedup_and_sort ~compare:String.compare)
 
 (** The exceptions that [uses] may raise, with [callee] the exceptions of a call; only in
     the cases for the witness constructor [constructor] if given. *)

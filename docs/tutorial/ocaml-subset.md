@@ -100,7 +100,11 @@ without proving termination.
 
 Assertions, loop invariants, and contracts carry proof obligations. For an exception
 contract, use `raises Exception -> proposition` (or `atomic raises` for an atomic
-outcome). A logical `pure` function can be used in specifications when it meets
+outcome). A clause that binds the exception, `raises e -> proposition`, or `raises _`
+covers every exception; an exception that no clause covers has the postcondition
+`false`. When a call may raise exceptions not known in advance, as a function that
+passes on its callback's, verification proves that those the contract does not declare
+cannot escape. A logical `pure` function can be used in specifications when it meets
 Caravan's purity and termination requirements; arbitrary OCaml calls cannot be
 embedded in a proposition.
 

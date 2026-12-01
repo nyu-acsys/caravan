@@ -62,6 +62,42 @@ passes on; callers handle them or declare them, and a lambda raises no others.
   Type Error: This may raise Not_found, which the contract of the function does not declare: add a raises clause.
   [1]
 
+A given predicate about the exception, which the clauses pass on with raises e -> P,
+is chosen by each client (a fact, or resources) or left out, which makes it true. A
+client whose contract declares no exception proves from its choices and handlers that
+none escapes.
+
+  $ caravan --shh abort.ml
+  Verification successful.
+  $ caravan --shh abort_escape.ml
+  [Error] File "abort_escape.ml", line 23, columns 2-86:
+  23 |   (try iter (fun v -> if v < 0 then raise Stop else last := v) values with Stop -> ());
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  Verification Error: This may raise an exception, which the contract of the function does not declare.
+  [1]
+
+A raises clause with an existential over a predicate's argument translates, and Raven
+reports that it computes no witness for it.
+
+  $ caravan --shh abort_progress.ml
+  [Error] File "abort_progress.ml", line 3, columns 38-41:
+  3 | let apply (f : 'a -> unit) (x : 'a) = f x
+                                            ^^^
+  Verification Error: A postcondition may not hold at this return point.
+  File "abort_progress.ml", line 9, columns 23-24:
+  9 |     raises e -> exists s : 'a list. abort s e
+                             ^
+  Related Location: No witness could be computed for s, so it was treated as an arbitrary value.
+  File "abort_progress.ml", line 9, columns 16-45:
+  9 |     raises e -> exists s : 'a list. abort s e
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  Related Location: This assertion may not hold.
+  File "abort_progress.ml", line 9, columns 36-45:
+  9 |     raises e -> exists s : 'a list. abort s e
+                                          ^^^^^^^^^
+  Related Location: This predicate may not hold.
+  [1]
+
 A lambda, or a partially applied function, that breaks the caller's choice is
 rejected.
 

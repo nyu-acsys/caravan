@@ -428,9 +428,9 @@ let lift_lambda ~source ~(outer : func) ~outer_bound annotations
     | None -> error lambda.exp_loc "A callback other than a function"
   in
   let* params, body = Optional_parameters.lower params body in
-  let* choices = Callback_lifting.choices annotations ~at:e.exp_loc in
-  let choices =
-    Option.value choices ~default:{ S.choices_carried = None; choices = [] }
+  let* choices =
+    Callback_lifting.choices_with_defaults annotations ~at:e.exp_loc
+      ~given:(Option.value_map callee.contract ~default:[] ~f:(fun c -> c.S.given))
   in
   let* () =
     match
@@ -2651,7 +2651,9 @@ let carried_and_environment_types ~path (worker : Polymorphic_functions.t) =
 
 (** What the procedure of [callback] may raise, if it may. *)
 let callback_raising (callback : Polymorphic_functions.callback) =
-  Option.map callback.callback_raises ~f:(fun keys -> State.Raises keys)
+  Option.map callback.callback_raises ~f:(function
+    | `Exceptions keys -> State.Raises keys
+    | `Any -> State.Raises_any)
 
 (** The name of the interface of the closure modules that [worker] takes. *)
 let callback_interface_name (worker : Polymorphic_functions.t) =
