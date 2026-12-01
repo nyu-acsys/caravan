@@ -21,6 +21,9 @@ type callback = {
   callback_type : Types.type_expr;  (** The parameter's function type. *)
   callback_contract : Caravan_spec.Spec_ast.contract;
   callback_position : int;  (** The parameter's position among the function's. *)
+  callback_raises : string list option;
+      (** The keys of the exceptions that the clause says the callback may raise, if it
+          may. *)
   callback_outer : string list;
       (** The function's parameters and implicit parameters that the clause names, which
           the callback takes after its arguments, as ghost parameters. *)
@@ -56,6 +59,10 @@ let closure_parameter = "C"
 
 (** The environment type of [callback] in a closure module. *)
 let environment_type callback = "Env_" ^ callback.callback_name
+
+(** The procedure of the closure module that a call of [callback] in [worker] runs. *)
+let callback_procedure worker callback =
+  Printf.sprintf "%s.%s.call_%s" worker.name closure_parameter callback.callback_name
 
 (** The type of the ghost value that a closure module's given predicates take. *)
 let carried_type = "Carried"

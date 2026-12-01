@@ -198,6 +198,12 @@ let callbacks_of types (f : func) =
                    callback_type = typ;
                    callback_contract = contract;
                    callback_position = position;
+                   callback_raises =
+                     Option.map
+                       (Callback_lifting.raising_set
+                          ~resolve:(Exceptions.resolver types f.environment)
+                          contract)
+                       ~f:(function State.Raises keys -> keys | Raises_any -> []);
                    callback_outer = outer;
                  }
          | [] ->

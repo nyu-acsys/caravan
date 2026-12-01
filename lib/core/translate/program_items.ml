@@ -1974,6 +1974,9 @@ type prepared_callable = {
   prepared_roles : (bool * bool) list;
   prepared_returns : R.Var.t list;
   prepared_returns_value : bool;
+  prepared_outcome : (string * R.Type.t) option;
+      (** The variable of the raised outcome and its type, for a callable that may raise.
+      *)
   prepared_requires : R.Spec.t list;
   prepared_ensures : R.Spec.t list;
   prepared_logical_ensures : R.Spec.t list;
@@ -2277,6 +2280,7 @@ let prepare_callable ?(validate = false) ?raising ctx ~(at : Location.t) ~args ~
     prepared_roles = roles;
     prepared_returns = returns;
     prepared_returns_value = (not (is_unit result)) || raw.result;
+    prepared_outcome = Option.map outcome ~f:(fun (_, raised, typ) -> (raised, typ));
     prepared_requires =
       in_range @ requires @ atomic_requires @ List.map execution.resources ~f:R.Spec.make;
     prepared_ensures =
@@ -2297,7 +2301,8 @@ let prepared_member ?opens ~at ~name body prepared =
     body
 
 (** A checked call with direct argument and result forwarding. *)
-let forwarding_body ?actual ?(leading = []) ~at ~self ~target ~result ~atomic prepared =
+let forwarding_body ?actual ?(leading = []) ?targets ~at ~self ~target ~result ~atomic
+    prepared =
   let open State.Syntax in
   let l = loc at in
   let var x = R.Expr.var ~loc:l (name ~loc:l x) in
@@ -2348,9 +2353,14 @@ let forwarding_body ?actual ?(leading = []) ~at ~self ~target ~result ~atomic pr
       (qualified_name ~loc:l target)
       (prepared.prepared_args @ execution_args @ leading @ implicit_args)
   in
+  let targets =
+    Option.value targets
+      ~default:(if prepared.prepared_returns_value then [ var "r" ] else [])
+  in
   let call_statement =
-    if not prepared.prepared_returns_value then R.Stmt.call ~loc:l call
-    else R.Stmt.assign ~loc:l [ var "r" ] (R.Stmt.expr_rhs call)
+    match targets with
+    | [] -> R.Stmt.call ~loc:l call
+    | targets -> R.Stmt.assign ~loc:l targets (R.Stmt.expr_rhs call)
   in
   if not atomic then State.return (execution_stmts @ [ call_statement ])
   else
@@ -2639,6 +2649,10 @@ let carried_and_environment_types ~path (worker : Polymorphic_functions.t) =
           Qualified_name.{ path; name = Polymorphic_functions.environment_type callback }
         ~at:worker.loc)
 
+(** What the procedure of [callback] may raise, if it may. *)
+let callback_raising (callback : Polymorphic_functions.callback) =
+  Option.map callback.callback_raises ~f:(fun keys -> State.Raises keys)
+
 (** The name of the interface of the closure modules that [worker] takes. *)
 let callback_interface_name (worker : Polymorphic_functions.t) =
   worker.name ^ "$Callbacks"
@@ -2735,7 +2749,7 @@ let callback_interface ~(given : inputs) (f : func) (worker : Polymorphic_functi
               })
         in
         let+ member =
-          library_function ctx ~at ~name
+          library_function ?raising:(callback_raising callback) ctx ~at ~name
             ~args:(callback.callback_type :: args)
             ~result
             (Some { contract with header })
@@ -2968,10 +2982,33 @@ let closure_module ~(given : inputs) (request : closure_request) =
         in
         let local_ctx = { local_ctx with given = { local_ctx.given with preds } } in
         let* prepared =
-          prepare_callable local_ctx ~at
+          prepare_callable ?raising:(callback_raising callback) local_ctx ~at
             ~args:(callback.callback_type :: args)
             ~result
             (Some { contract with header })
+        in
+        (* The procedure's outcome is the lifted lambda's, or the named function's, if
+           that may raise, or else no exception. *)
+        let var x = R.Expr.var ~loc:l (Translate_context.name ~loc:l x) in
+        let returned = if prepared.prepared_returns_value then [ var "r" ] else [] in
+        let target_raises =
+          match
+            List.Assoc.find given.raising lambda.lambda_procedure ~equal:String.equal
+          with
+          | None | Some (State.Raises []) -> false
+          | Some (Raises (_ :: _) | Raises_any) -> true
+        in
+        let targets, outcome =
+          match prepared.prepared_outcome with
+          | None -> (returned, [])
+          | Some (raised, _) when target_raises -> (returned @ [ var raised ], [])
+          | Some (raised, typ) ->
+              ( returned,
+                [
+                  R.Stmt.assign ~loc:l
+                    [ var raised ]
+                    (R.Stmt.expr_rhs (no_exception ~loc:l typ));
+                ] )
         in
         (* The lifted lambda, or the partially applied function, takes the environment's
            components first, and the lifted lambda the carried names it uses before its
@@ -3001,8 +3038,11 @@ let closure_module ~(given : inputs) (request : closure_request) =
         let+ body =
           if not lambda.lambda_forwarded then
             (* The lifted lambda takes the carried names as its first implicit ones. *)
-            forwarding_body ~leading:carried ~at ~self:name
-              ~target:lambda.lambda_procedure ~result ~atomic:false forwarded
+            let+ body =
+              forwarding_body ~leading:carried ~targets ~at ~self:name
+                ~target:lambda.lambda_procedure ~result ~atomic:false forwarded
+            in
+            body @ outcome
           else
             (* A named function, or a partial application with its supplied argument
                first, infers its own implicit arguments. *)
@@ -3012,13 +3052,10 @@ let closure_module ~(given : inputs) (request : closure_request) =
                 forwarded.prepared_args
             in
             State.return
-              [
-                (if not prepared.prepared_returns_value then R.Stmt.call ~loc:l call
-                 else
-                   R.Stmt.assign ~loc:l
-                     [ R.Expr.var ~loc:l (Translate_context.name ~loc:l "r") ]
-                     (R.Stmt.expr_rhs call));
-              ]
+              ((match targets with
+               | [] -> R.Stmt.call ~loc:l call
+               | targets -> R.Stmt.assign ~loc:l targets (R.Stmt.expr_rhs call))
+              :: outcome)
         in
         (* The environment holds values the caller had, which their types admit. *)
         let admitted =

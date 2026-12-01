@@ -2296,7 +2296,7 @@ and callback_call ctx path =
           in
           Option.some_if
             (Ident.same callback.callback_parameter id)
-            ( Printf.sprintf "%s.C.call_%s" worker.name callback.callback_name,
+            ( Polymorphic_functions.callback_procedure worker callback,
               Option.to_list carried @ callback.callback_outer ))
   | _ -> None
 

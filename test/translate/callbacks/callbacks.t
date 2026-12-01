@@ -44,6 +44,24 @@ A call that creates closures needs a choice of each given predicate.
   Type Error: This call needs a choice of inv, as given inv ... = t.
   [1]
 
+A callback may raise the exceptions its clause declares, which the higher-order function
+passes on; callers handle them or declare them, and a lambda raises no others.
+
+  $ caravan --shh raises.ml
+  Verification successful.
+  $ caravan --shh raises_undeclared.ml
+  [Error] File "raises_undeclared.ml", line 21, columns 2-57:
+  21 |   iter (fun v -> if v < 0 then raise Stop else ()) values
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  Type Error: This may raise Stop, which the contract of the function does not declare: add a raises clause.
+  [1]
+  $ caravan --shh raises_other.ml
+  [Error] File "raises_other.ml", line 21, columns 31-46:
+  21 |   iter (fun v -> if v < 0 then raise Not_found else ()) values
+                                      ^^^^^^^^^^^^^^^
+  Type Error: This may raise Not_found, which the contract of the function does not declare: add a raises clause.
+  [1]
+
 A lambda, or a partially applied function, that breaks the caller's choice is
 rejected.
 

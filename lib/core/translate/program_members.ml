@@ -2832,6 +2832,15 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
     | Raises_any -> Raises_any
   in
   let raising = for_applications raising ~rename:rename_set in
+  (* The procedures of the closures raise what their callback clauses declare. *)
+  let raising =
+    raising
+    @ List.concat_map polymorphic_functions ~f:(fun (worker : Polymorphic_functions.t) ->
+        List.filter_map worker.callbacks ~f:(fun callback ->
+            Option.map callback.callback_raises ~f:(fun keys ->
+                ( Polymorphic_functions.callback_procedure worker callback,
+                  State.Raises keys ))))
+  in
   (* A function of a functor body its applications share, whose exceptions are given by
      the worker's module [App]. *)
   let shared_exceptions_of f =

@@ -291,6 +291,13 @@ let lambda_proof_names (annotations : Annotation.t list) ~(at : Location.t) =
   in
   List.concat names |> List.dedup_and_sort ~compare:String.compare
 
+(** What a callback whose clause is [clause] may raise, if it may: the exceptions its
+    [raises] clauses name, with [resolve] the key of a constructor. *)
+let raising_set ~resolve (clause : S.contract) =
+  Option.some_if
+    (not (List.is_empty clause.raises && List.is_empty clause.atomic_raises))
+    (Exceptions.declared_raises ~resolve clause)
+
 (** The terms of [clause]'s contract. *)
 let clause_terms (clause : S.contract) =
   clause.requires @ clause.ensures @ clause.atomic_requires @ clause.atomic_ensures
