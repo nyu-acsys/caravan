@@ -2042,6 +2042,30 @@ and closure_application ctx (e : Typedtree.expression) path
     (args : Typedtree.expression list) =
   let at = e.exp_loc in
   let l = loc at in
+  let* choices = State.of_result (Callback_lifting.choices ctx.given.annotations ~at) in
+  let choices =
+    Option.value choices ~default:{ S.choices_carried = None; choices = [] }
+  in
+  (* The carried names that the choices use, with their values and types. *)
+  let* carried =
+    match choices.choices_carried with
+    | None -> State.return []
+    | Some pattern ->
+        let* value, typ = proof_state ~at:pattern.pat_loc in
+        let* env = scope_env ctx in
+        let* env = State.of_result (bind_proof_pattern env pattern typ value) in
+        State.all (Callback_lifting.carried_names choices) ~f:(fun (x, _) ->
+            let name = x.S.pid_str in
+            let typ = List.Assoc.find_exn env.var_types name ~equal:String.equal in
+            match List.Assoc.find_exn env.vars name ~equal:String.equal with
+            | Value value -> State.return (name, value, typ)
+            | Raven raven ->
+                State.return
+                  (name, R.Expr.var ~loc:l (Translate_context.name ~loc:l raven), typ)
+            | State _ ->
+                State.of_result
+                  (unsupported x.pid_loc "A carried name bound to a structure's state"))
+  in
   let* lambdas =
     State.all worker.callbacks ~f:(fun (callback : Polymorphic_functions.callback) ->
         let* argument =
@@ -2125,6 +2149,10 @@ and closure_application ctx (e : Typedtree.expression) path
               lambda_procedure = procedure;
               lambda_captured = captured;
               lambda_forwarded = forwarded;
+              lambda_carried =
+                List.map
+                  (Callback_lifting.carried_parameters choices callback.callback_contract)
+                  ~f:(fun ((x : S.id), _) -> x.pid_str);
             } ))
   in
   let* arguments =
@@ -2135,10 +2163,6 @@ and closure_application ctx (e : Typedtree.expression) path
          ~at worker ~declaration:declaration.val_type ~occurrence)
   in
   let* dictionaries = State.dictionaries_given ctx.given ~at arguments in
-  let* choices = State.of_result (Callback_lifting.choices ctx.given.annotations ~at) in
-  let choices =
-    Option.value choices ~default:{ S.choices_carried = None; choices = [] }
-  in
   let namespace = ctx.given.primitive_namespace in
   let name = Fresh_names.fresh "Closure" in
   let closure = String.concat ~sep:"." (namespace @ [ name ]) in
@@ -2151,6 +2175,7 @@ and closure_application ctx (e : Typedtree.expression) path
       closure_dictionaries = dictionaries;
       closure_lambdas = List.map lambdas ~f:(fun (_, _, lambda) -> lambda);
       closure_choices = choices;
+      closure_carried = List.map carried ~f:(fun (x, _, typ) -> (x, typ));
       closure_caller = Option.value ctx.given.current_procedure ~default:"";
       closure_loc = at;
     }
@@ -2199,8 +2224,19 @@ and closure_application ctx (e : Typedtree.expression) path
             { (bind env x (Value value)) with var_types = (x, typ) :: env.var_types }
         | None -> env)
   in
-  let* trailing =
+  let* defaults =
     State.all worker.implicit_defaults ~f:(fun (_, value) -> Spec_terms.formula env value)
+  in
+  (* The carried value comes first among the implicit arguments. *)
+  let trailing =
+    if not worker.carries then defaults
+    else
+      let carried_value =
+        match List.map carried ~f:(fun (_, value, _) -> value) with
+        | [ value ] -> value
+        | values -> R.Expr.tuple ~loc:l values
+      in
+      carried_value :: defaults
   in
   let+ statements, value =
     call ~actual_target
@@ -2210,15 +2246,21 @@ and closure_application ctx (e : Typedtree.expression) path
   (List.concat_map (List.rev evaluated) ~f:(fun (_, s, _, _) -> s) @ statements, value)
 
 (** The procedure of the closure module that a call of the callback parameter [path] runs,
-    which takes the closure's environment first. *)
+    which takes the closure's environment first, and the names it takes as ghost
+    arguments: the carried value, if its contract names it, and the function's values. *)
 and callback_call ctx path =
   match (path, ctx.given.current_polymorphic) with
   | Path.Pident id, Some worker ->
       List.find_map worker.callbacks ~f:(fun callback ->
+          let carried =
+            Option.some_if
+              (Callback_lifting.names_carried callback.callback_contract)
+              S.carried_name
+          in
           Option.some_if
             (Ident.same callback.callback_parameter id)
             ( Printf.sprintf "%s.C.call_%s" worker.name callback.callback_name,
-              callback.callback_outer ))
+              Option.to_list carried @ callback.callback_outer ))
   | _ -> None
 
 (** The call of the top-level function [f] with [args], in [e]: a statement, whose result

@@ -11,6 +11,12 @@ accumulator; the client's lambda bounds its count with a proof step.
   $ caravan --shh count.ml
   Verification successful.
 
+Choices name the carried value, a single one or a pair, which the closures take as
+a ghost argument; carried names without annotations have the carried value's types.
+
+  $ caravan --shh carried.ml
+  Verification successful.
+
 A lambda, or a partially applied function, that breaks the caller's choice is
 rejected.
 

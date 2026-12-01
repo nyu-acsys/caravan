@@ -432,10 +432,14 @@ let lift_lambda ~source ~(outer : func) ~outer_bound annotations
   let choices =
     Option.value choices ~default:{ S.choices_carried = None; choices = [] }
   in
-  (* The caller's variables that only the choices name are captured too. *)
+  (* The caller's variables that only the choices name are captured too, unless the
+     carried value's pattern binds them. *)
+  let carried = Option.value_map choices.choices_carried ~default:[] ~f:S.pat_names in
   let named =
     List.concat_map choices.choices ~f:(fun choice ->
-        let parameters = List.concat_map choice.S.choice_params ~f:S.pat_names in
+        let parameters =
+          carried @ List.concat_map choice.S.choice_params ~f:S.pat_names
+        in
         term_names choice.choice_body
         |> List.filter ~f:(fun x -> not (List.mem parameters x ~equal:String.equal)))
   in
@@ -450,9 +454,11 @@ let lift_lambda ~source ~(outer : func) ~outer_bound annotations
   in
   let id = Ident.create_local (Ident.name outer.id ^ "$callback") in
   let name = outer.raven_name ^ "$callback" in
+  (* The arguments that given predicates take first: the environments, the carried value. *)
   let parameters =
     Option.value_map callee.contract ~default:[] ~f:(fun c ->
         List.map (S.callback_parameters c) ~f:(fun p -> p.S.pid_str))
+    @ [ S.carried_name ]
   in
   (* The callee's type variables, as this call instantiates them. *)
   let* bindings =
@@ -2085,7 +2091,11 @@ let prepare_callable ?(validate = false) ?raising ctx ~(at : Location.t) ~args ~
         { (bind env n (Raven raven)) with var_types = (n, t) :: env.var_types })
   in
   let* inferred = free_typed known (requires @ atomic_requires) ~at in
-  let implicit = declared @ inferred in
+  (* The carried value comes first, as in procedures. *)
+  let carried, inferred =
+    List.partition_tf inferred ~f:(fun (x, _, _, _, _) -> String.equal x S.carried_name)
+  in
+  let implicit = carried @ declared @ inferred in
   let roles =
     List.map implicit ~f:(fun (x, _, _, _, _) ->
         ( List.exists requires ~f:(fun term ->
@@ -2219,7 +2229,7 @@ let prepared_member ?opens ~at ~name body prepared =
     body
 
 (** A checked call with direct argument and result forwarding. *)
-let forwarding_body ?actual ~at ~self ~target ~result ~atomic prepared =
+let forwarding_body ?actual ?(leading = []) ~at ~self ~target ~result ~atomic prepared =
   let open State.Syntax in
   let l = loc at in
   let var x = R.Expr.var ~loc:l (name ~loc:l x) in
@@ -2268,7 +2278,7 @@ let forwarding_body ?actual ~at ~self ~target ~result ~atomic prepared =
   let call =
     R.Expr.call ~loc:l
       (qualified_name ~loc:l target)
-      (prepared.prepared_args @ execution_args @ implicit_args)
+      (prepared.prepared_args @ execution_args @ leading @ implicit_args)
   in
   let call_statement =
     if not prepared.prepared_returns_value then R.Stmt.call ~loc:l call
@@ -2549,6 +2559,18 @@ let library_local_members ctx ~at ~name ~args ~result ~persistent contract =
         prepared.prepared_post_formulas;
     ]
 
+(** The carried type and the callbacks' environment types of [worker], as members of the
+    module at [path]. *)
+let carried_and_environment_types ~path (worker : Polymorphic_functions.t) =
+  Datatypes.callback_type ~typ:worker.carried
+    ~backend:Qualified_name.{ path; name = Polymorphic_functions.carried_type }
+    ~at:worker.loc
+  :: List.map worker.callbacks ~f:(fun callback ->
+      Datatypes.callback_type ~typ:callback.callback_type
+        ~backend:
+          Qualified_name.{ path; name = Polymorphic_functions.environment_type callback }
+        ~at:worker.loc)
+
 (** The name of the interface of the closure modules that [worker] takes. *)
 let callback_interface_name (worker : Polymorphic_functions.t) =
   worker.name ^ "$Callbacks"
@@ -2568,12 +2590,7 @@ let callback_interface ~(given : inputs) (f : func) (worker : Polymorphic_functi
     List.mapi worker.scheme.variables ~f:(fun index variable ->
         Datatypes.variable_type ~variable ~owner:path ~parameter:(parameter index)
           ~at:worker.loc)
-    @ List.map worker.callbacks ~f:(fun callback ->
-        Datatypes.callback_type ~typ:callback.callback_type
-          ~backend:
-            Qualified_name.
-              { path; name = Polymorphic_functions.environment_type callback }
-          ~at:worker.loc)
+    @ carried_and_environment_types ~path worker
     @ given.types
   in
   let closure = worker.name ^ ".C" in
@@ -2594,7 +2611,10 @@ let callback_interface ~(given : inputs) (f : func) (worker : Polymorphic_functi
           (qualified_name ~loc:l Prelude.value_interface))
   in
   let environments =
-    List.map worker.callbacks ~f:(fun callback ->
+    R.Member.type_ ~loc:l ~rep:false
+      (ident ~loc:l Polymorphic_functions.carried_type)
+      None
+    :: List.map worker.callbacks ~f:(fun callback ->
         R.Member.type_ ~loc:l ~rep:true
           (ident ~loc:l (Polymorphic_functions.environment_type callback))
           None)
@@ -2671,23 +2691,33 @@ let closure_module ~(given : inputs) (request : closure_request) =
   let local member = String.concat ~sep:"." (path @ [ member ]) in
   let parameter index = "A" ^ Int.to_string index in
   let ctx = { given; au = None } in
+  (* The components of a tuple [value] of [count] values; one value is no tuple. *)
+  let components count value =
+    match count with
+    | 0 -> []
+    | 1 -> [ value ]
+    | count -> List.init count ~f:(fun i -> R.Expr.tuple_get ~loc:l value i)
+  in
   (* The captured values in a closure's environment [value]. *)
-  let components lambda value =
-    match lambda.lambda_captured with
-    | [] -> []
-    | [ _ ] -> [ value ]
-    | captured -> List.mapi captured ~f:(fun i _ -> R.Expr.tuple_get ~loc:l value i)
+  let captured_values lambda value =
+    components (List.length lambda.lambda_captured) value
+  in
+  (* The carried names with their values in the carried value [value]. *)
+  let carried_values value =
+    List.zip_exn
+      (List.map request.closure_carried ~f:fst)
+      (components (List.length request.closure_carried) value)
+  in
+  let tuple_type types =
+    let+ types = State.all types ~f:(fun typ -> State.typ ctx ~at typ) in
+    match types with [ typ ] -> typ | types -> R.Type.tuple ~loc:l types
   in
   let* environments =
     State.all request.closure_lambdas ~f:(fun lambda ->
-        (* One captured variable is the environment; several are a tuple. *)
-        let* types =
-          State.all lambda.lambda_captured ~f:(fun (_, typ) -> State.typ ctx ~at typ)
-        in
-        match types with
-        | [ typ ] -> State.return (lambda, typ)
-        | types -> State.return (lambda, R.Type.tuple ~loc:l types))
+        let+ typ = tuple_type (List.map lambda.lambda_captured ~f:snd) in
+        (lambda, typ))
   in
+  let* carried_type = tuple_type (List.map request.closure_carried ~f:snd) in
   let dictionaries =
     List.mapi request.closure_dictionaries ~f:(fun index dictionary ->
         R.Member.alias ~loc:l
@@ -2696,7 +2726,10 @@ let closure_module ~(given : inputs) (request : closure_request) =
           (qualified_name ~loc:l dictionary))
   in
   let environment_types =
-    List.map environments ~f:(fun (lambda, typ) ->
+    R.Member.type_ ~loc:l ~rep:false
+      (ident ~loc:l Polymorphic_functions.carried_type)
+      (Some carried_type)
+    :: List.map environments ~f:(fun (lambda, typ) ->
         R.Member.type_ ~loc:l ~rep:true
           (ident ~loc:l (Polymorphic_functions.environment_type lambda.lambda_callback))
           (Some typ))
@@ -2706,12 +2739,7 @@ let closure_module ~(given : inputs) (request : closure_request) =
     List.mapi worker.scheme.variables ~f:(fun index variable ->
         Datatypes.variable_type ~variable ~owner:path ~parameter:(parameter index)
           ~at:worker.loc)
-    @ List.map worker.callbacks ~f:(fun callback ->
-        Datatypes.callback_type ~typ:callback.callback_type
-          ~backend:
-            Qualified_name.
-              { path; name = Polymorphic_functions.environment_type callback }
-          ~at:worker.loc)
+    @ carried_and_environment_types ~path worker
     @ given.types
   in
   let local_ctx = { given = { given with types = local_types }; au = None } in
@@ -2769,17 +2797,25 @@ let closure_module ~(given : inputs) (request : closure_request) =
             vars = [];
           }
         in
+        let* carried_formal = State.fresh "carried" in
+        let bind_value env ((x, typ), value) =
+          { (bind env x (Value value)) with var_types = (x, typ) :: env.var_types }
+        in
         let env =
           List.fold environment_formals ~init:env ~f:(fun env (lambda, raven) ->
-              List.foldi
-                (components lambda (R.Expr.var ~loc:l (name ~loc:l raven)))
-                ~init:env
-                ~f:(fun i env value ->
-                  let id, typ = List.nth_exn lambda.lambda_captured i in
-                  {
-                    (bind env (Ident.name id) (Value value)) with
-                    var_types = (Ident.name id, typ) :: env.var_types;
-                  }))
+              List.fold
+                (List.zip_exn
+                   (List.map lambda.lambda_captured ~f:(fun (id, typ) ->
+                        (Ident.name id, typ)))
+                   (captured_values lambda (R.Expr.var ~loc:l (name ~loc:l raven))))
+                ~init:env ~f:bind_value)
+        in
+        let env =
+          List.fold
+            (List.zip_exn request.closure_carried
+               (List.map ~f:snd
+                  (carried_values (R.Expr.var ~loc:l (name ~loc:l carried_formal)))))
+            ~init:env ~f:bind_value
         in
         let env =
           List.fold formals ~init:env ~f:(fun env (p, raven, t) ->
@@ -2807,10 +2843,16 @@ let closure_module ~(given : inputs) (request : closure_request) =
               let+ typ = State.typ local_ctx ~at t in
               R.Var.make ~loc:l (ident ~loc:l raven) typ)
         in
+        let carried_var =
+          R.Var.make ~loc:l (ident ~loc:l carried_formal)
+            (R.Type.named ~loc:l
+               (qualified_name ~loc:l (local Polymorphic_functions.carried_type))
+               [])
+        in
         State.return
           (R.Member.callable
              (R.Callable.func ~loc:l ~kind:Pred ~inline:true
-                ~formals:(environment_vars @ parameter_vars)
+                ~formals:(environment_vars @ [ carried_var ] @ parameter_vars)
                 (ident ~loc:l ("given_" ^ key))
                 (Some body))))
   in
@@ -2852,8 +2894,8 @@ let closure_module ~(given : inputs) (request : closure_request) =
           List.map declared ~f:(fun ((declaration : S.given), parameters) ->
               ( declaration.given_name.pid_str,
                 ( local ("given_" ^ declaration.given_name.pid_str),
-                  List.map worker.callbacks ~f:(fun c -> c.callback_type) @ parameters )
-              ))
+                  List.map worker.callbacks ~f:(fun c -> c.callback_type)
+                  @ [ worker.carried ] @ parameters ) ))
           @ local_ctx.given.preds
         in
         let local_ctx = { local_ctx with given = { local_ctx.given with preds } } in
@@ -2864,17 +2906,35 @@ let closure_module ~(given : inputs) (request : closure_request) =
             (Some { contract with header })
         in
         (* The lifted lambda, or the partially applied function, takes the environment's
-           components first. *)
+           components first, and the lifted lambda the carried names it uses before its
+           implicit arguments, in place of the carried value. *)
+        let is_carried (source, _, _, _, _) = String.equal source S.carried_name in
+        let carried =
+          match List.find prepared.prepared_implicit ~f:is_carried with
+          | None -> []
+          | Some (_, raven, _, _, _) ->
+              let values =
+                carried_values (R.Expr.var ~loc:l (Translate_context.name ~loc:l raven))
+              in
+              List.map lambda.lambda_carried ~f:(fun x ->
+                  List.Assoc.find_exn values x ~equal:String.equal)
+        in
         let forwarded =
           match prepared.prepared_args with
           | closure :: explicit ->
-              { prepared with prepared_args = components lambda closure @ explicit }
+              {
+                prepared with
+                prepared_args = captured_values lambda closure @ explicit;
+                prepared_implicit =
+                  List.filter prepared.prepared_implicit ~f:(Fn.non is_carried);
+              }
           | [] -> prepared
         in
         let+ body =
           if not lambda.lambda_forwarded then
-            forwarding_body ~at ~self:name ~target:lambda.lambda_procedure ~result
-              ~atomic:false forwarded
+            (* The lifted lambda takes the carried names as its first implicit ones. *)
+            forwarding_body ~leading:carried ~at ~self:name
+              ~target:lambda.lambda_procedure ~result ~atomic:false forwarded
           else
             (* A named function, or a partial application with its supplied argument
                first, infers its own implicit arguments. *)
@@ -2897,7 +2957,7 @@ let closure_module ~(given : inputs) (request : closure_request) =
           match prepared.prepared_args with
           | closure :: _ ->
               List.filter_map
-                (List.zip_exn (components lambda closure) lambda.lambda_captured)
+                (List.zip_exn (captured_values lambda closure) lambda.lambda_captured)
                 ~f:(fun (value, (_, typ)) ->
                   Option.map (Datatypes.admissible ~loc:l given.types typ value)
                     ~f:(fun fact -> R.Stmt.assume ~loc:l (R.Spec.make fact)))

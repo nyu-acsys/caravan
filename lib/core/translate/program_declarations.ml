@@ -311,20 +311,12 @@ let enclosing_worker polymorphic_functions (f : func) =
           List.find polymorphic_functions ~f:(fun worker ->
               Ident.same worker.Polymorphic_functions.id id))
 
-(** The environment types of [worker]'s callback parameters, those of its closure module.
-*)
+(** The environment types of [worker]'s callback parameters and its carried type, those of
+    its closure module. *)
 let callback_types (worker : Polymorphic_functions.t) =
-  List.map worker.callbacks ~f:(fun callback ->
-      Datatypes.callback_type ~typ:callback.callback_type
-        ~backend:
-          Qualified_name.
-            {
-              path =
-                String.split worker.name ~on:'.'
-                @ [ Polymorphic_functions.closure_parameter ];
-              name = Polymorphic_functions.environment_type callback;
-            }
-        ~at:worker.loc)
+  Program_items.carried_and_environment_types
+    ~path:(String.split worker.name ~on:'.' @ [ Polymorphic_functions.closure_parameter ])
+    worker
 
 let function_types polymorphic_functions f types =
   (* A universal procedure has its universal result as its index types. *)
@@ -892,6 +884,8 @@ let run ?(family_plan = Generic_family_plan.empty) (scopes : Program_scopes.t) :
                     witness = None;
                     callbacks = [];
                     given_predicates = [];
+                    carried = Polymorphic_functions.fresh_carried ();
+                    carries = false;
                     implicit_defaults = [];
                     parameter_names = [];
                     name =
@@ -1092,6 +1086,8 @@ let run ?(family_plan = Generic_family_plan.empty) (scopes : Program_scopes.t) :
                      callbacks;
                      given_predicates =
                        Option.value_map f.contract ~default:[] ~f:(fun c -> c.S.given);
+                     carried = Polymorphic_functions.fresh_carried ();
+                     carries = Option.exists f.contract ~f:Callback_lifting.names_carried;
                      implicit_defaults =
                        Option.value_map
                          (Option.bind f.contract ~f:(fun c -> c.S.header))
@@ -2353,6 +2349,8 @@ let run ?(family_plan = Generic_family_plan.empty) (scopes : Program_scopes.t) :
                        witness = None;
                        callbacks = [];
                        given_predicates = [];
+                       carried = Polymorphic_functions.fresh_carried ();
+                       carries = false;
                        implicit_defaults = [];
                        parameter_names = [];
                        name =

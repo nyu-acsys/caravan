@@ -38,6 +38,11 @@ type t = {
           module. *)
   given_predicates : Caravan_spec.Spec_ast.given list;
       (** The predicates that the callers creating closures choose. *)
+  carried : Types.type_expr;
+      (** A type node of its own that stands for the closure module's [Carried] type. *)
+  carries : bool;
+      (** Whether the function's contract names the carried value, which callers creating
+          closures then pass as its first implicit argument. *)
   implicit_defaults : (string * Caravan_spec.Spec_ast.term) list;
       (** The values that callers creating closures pass for implicit parameters. *)
   parameter_names : string option list;
@@ -51,6 +56,13 @@ let closure_parameter = "C"
 
 (** The environment type of [callback] in a closure module. *)
 let environment_type callback = "Env_" ^ callback.callback_name
+
+(** The type of the ghost value that a closure module's given predicates take. *)
+let carried_type = "Carried"
+
+(** A fresh type node to stand for a worker's carried type. *)
+let fresh_carried () =
+  Btype.newgenty (Tarrow (Nolabel, Predef.type_unit, Predef.type_unit, Types.commu_ok))
 
 (** The name by which specification types denote the type variable [typ]: its own, or one
     made from its identity. *)

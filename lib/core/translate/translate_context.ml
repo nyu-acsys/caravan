@@ -158,6 +158,9 @@ type closure_lambda = {
   lambda_forwarded : bool;
       (** A named function or partial application, called with the callback's arguments
           alone, its own implicit ones inferred. *)
+  lambda_carried : string list;
+      (** The carried names that the lifted lambda takes as its first implicit arguments.
+      *)
 }
 (** A function that a closure passes for a callback parameter. *)
 
@@ -169,6 +172,9 @@ type closure_request = {
   closure_dictionaries : string list;
   closure_lambdas : closure_lambda list;
   closure_choices : Caravan_spec.Spec_ast.callback_choices;
+  closure_carried : (string * Types.type_expr) list;
+      (** The carried names that the choices use: the components of the closure's carried
+          value, a ghost argument of its given predicates and procedures. *)
   closure_caller : string;
       (** The procedure of the call, whose context the choices use. *)
   closure_loc : Location.t;
@@ -2965,10 +2971,11 @@ let name_loc (terms : S.term list) x ~default =
     type, as [n] in [own c.count n]. *)
 let free_typed ?(lenient = false) env (terms : S.term list) ~at =
   let is_name x =
-    (not (String.is_empty x))
-    && (Char.is_lowercase x.[0] || Char.equal x.[0] '_')
-    && String.for_all x ~f:(fun c ->
-        Char.is_alphanum c || Char.equal c '_' || Char.equal c '\'')
+    String.equal x S.carried_name
+    || (not (String.is_empty x))
+       && (Char.is_lowercase x.[0] || Char.equal x.[0] '_')
+       && String.for_all x ~f:(fun c ->
+           Char.is_alphanum c || Char.equal c '_' || Char.equal c '\'')
   in
   let logical_names =
     List.concat_map terms ~f:(term_references [])

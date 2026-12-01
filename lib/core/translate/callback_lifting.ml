@@ -221,6 +221,55 @@ let implicit_declarations ~parameters ~(given : S.given list) ~bindings
       ignore (S.map_term visit t));
   List.rev_map !found ~f:snd
 
+(** The terms of [clause]'s contract. *)
+let clause_terms (clause : S.contract) =
+  clause.requires @ clause.ensures @ clause.atomic_requires @ clause.atomic_ensures
+  @ List.filter_map clause.raises ~f:snd
+
+(** Whether the preconditions of [contract] name the carried value, through its given
+    predicates, which makes it an implicit parameter of the contract's procedure. *)
+let names_carried (contract : S.contract) =
+  List.exists
+    (contract.requires @ contract.atomic_requires)
+    ~f:(S.mentions S.carried_name)
+
+(** The names that the pattern of [with carried p] binds and that the choices satisfying
+    [chosen] use, in the pattern's order, with the types it gives them. *)
+let carried_bindings ~chosen (choices : S.callback_choices) =
+  match choices.choices_carried with
+  | None -> []
+  | Some pattern ->
+      let names = Translate_context.term_names in
+      let used =
+        List.concat_map choices.choices ~f:(fun choice ->
+            if not (chosen choice) then []
+            else
+              let parameters = List.concat_map choice.S.choice_params ~f:S.pat_names in
+              List.filter (names choice.choice_body) ~f:(fun x ->
+                  not (List.mem parameters x ~equal:String.equal)))
+      in
+      let rec typed (p : S.pat) =
+        match p.pat_desc with
+        | Pid x -> [ (x, None) ]
+        | Pcast ({ pat_desc = Pid x; _ }, pty) -> [ (x, Some pty) ]
+        | Pcast (p, _) | Pconstr (_, Some p) -> typed p
+        | Ptuple ps -> List.concat_map ps ~f:typed
+        | Pwild | Pconstr (_, None) | Pconst _ -> []
+      in
+      List.filter (typed pattern) ~f:(fun ((x : S.id), _) ->
+          List.mem used x.pid_str ~equal:String.equal)
+
+(** The carried names that some choice uses: the components of the closure's carried
+    value. *)
+let carried_names choices = carried_bindings ~chosen:(fun _ -> true) choices
+
+(** The carried names that the choices of the predicates [clause] names use: the leading
+    implicit parameters of the lambda lifted for it. *)
+let carried_parameters choices (clause : S.contract) =
+  let mentioned = List.concat_map (clause_terms clause) ~f:Translate_context.term_names in
+  carried_bindings choices ~chosen:(fun choice ->
+      List.mem mentioned choice.S.choice_name.pid_str ~equal:String.equal)
+
 (** The contract of the lambda lifted to [name] for the callback clause [clause], its
     captured variables [captured] first. *)
 let lifted_contract ~name ~captured ~parameters ~given ~bindings
@@ -256,8 +305,16 @@ let lifted_contract ~name ~captured ~parameters ~given ~bindings
           hd_args =
             List.map captured ~f:(fun x -> S.Lvar (S.mk_id ~loc:h.hd_name.pid_loc x))
             @ h.hd_args;
+          (* The carried names come first: the closure passes them before the
+             interface's implicit arguments. *)
           hd_implicit =
-            List.map h.hd_implicit ~f:(fun p ->
+            List.map (carried_parameters choices clause) ~f:(fun (x, pty) ->
+                {
+                  S.implicit_name = x;
+                  implicit_type = Option.map pty ~f:(substitute_type bindings);
+                  implicit_default = None;
+                })
+            @ List.map h.hd_implicit ~f:(fun p ->
                 {
                   p with
                   S.implicit_type =

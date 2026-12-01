@@ -755,7 +755,40 @@ and implicit_vars env (f : func) =
         let+ raven = State.fresh x in
         (x, raven, t, typ, loc at))
   in
-  let annotated = List.filter annotated ~f:(fun (x, _, _, _, _) -> used x) in
+  (* A lifted lambda takes all the implicit arguments that its closure passes. *)
+  let lifted = List.exists f.paths ~f:(Path.same (Callback_lifting.lambda_path f.loc)) in
+  (* Its carried names without annotations have the types of the carried value at its
+     call, which is translated before it. *)
+  let* carried =
+    if not lifted then State.return []
+    else
+      let* (s : State.state) = State.get in
+      let procedure =
+        Path_bindings.find env.ctx.given.functions (Callback_lifting.lambda_path f.loc)
+      in
+      let recorded =
+        List.find_map s.tables.closure_requests ~f:(fun request ->
+            Option.some_if
+              (List.exists request.closure_lambdas ~f:(fun lambda ->
+                   Option.exists procedure ~f:(String.equal lambda.lambda_procedure)))
+              request.closure_carried)
+        |> Option.value ~default:[]
+      in
+      State.all
+        (List.filter_map declared ~f:(fun p ->
+             let x = p.S.implicit_name.pid_str in
+             match (p.implicit_type, List.Assoc.find recorded x ~equal:String.equal) with
+             | None, Some t -> Some (x, t, p.implicit_name.pid_loc)
+             | _ -> None))
+        ~f:(fun (x, t, at) ->
+          let* typ = State.typ env.ctx ~at t in
+          let+ raven = State.fresh x in
+          (x, raven, t, typ, loc at))
+  in
+  let annotated = annotated @ carried in
+  let annotated =
+    if lifted then annotated else List.filter annotated ~f:(fun (x, _, _, _, _) -> used x)
+  in
   let known =
     List.fold annotated ~init:env ~f:(fun env (x, raven, t, _, _) ->
         { (bind env x (Raven raven)) with var_types = (x, t) :: env.var_types })
@@ -776,7 +809,8 @@ and implicit_vars env (f : func) =
   let* () =
     State.iter declared ~f:(fun p ->
         let x = p.S.implicit_name.pid_str in
-        if not (used x) then
+        if lifted && found x then State.return ()
+        else if not (used x) then
           State.modify (fun (state : State.state) ->
               {
                 state with
@@ -795,11 +829,13 @@ and implicit_vars env (f : func) =
                    [@implicit] : t]"
                   x x)))
   in
-  (* The declared ones first, in their order, then the others by name: callers pass a
-     prefix of them. *)
+  (* The carried value first, then the declared ones in their order, then the others by
+     name: callers pass a prefix of them. *)
   let position (x, _, _, _, _) =
-    List.findi declared ~f:(fun _ p -> String.equal p.S.implicit_name.pid_str x)
-    |> Option.map ~f:fst
+    if String.equal x S.carried_name then Some (-1)
+    else
+      List.findi declared ~f:(fun _ p -> String.equal p.S.implicit_name.pid_str x)
+      |> Option.map ~f:fst
   in
   free @ later @ annotated
   |> List.sort ~compare:(fun ((x, _, _, _, _) as a) ((y, _, _, _, _) as b) ->
@@ -1865,7 +1901,8 @@ let history_witnesses ctx env ~at ~requires pasts =
 let given_predicate_name ~closure name = closure ^ ".given_" ^ name
 
 (** Adds the given predicates of [f]'s contract, members of its worker's closure module,
-    which take the callback environments before their declared parameters. *)
+    which take the callback environments and the carried value before their declared
+    parameters. *)
 let with_given_predicates (given : inputs) (f : func) =
   match (given.current_polymorphic, f.contract) with
   | Some worker, Some contract
@@ -1882,6 +1919,7 @@ let with_given_predicates (given : inputs) (f : func) =
       let closure = worker.name ^ ".C" in
       let environments =
         List.map worker.callbacks ~f:(fun callback -> callback.callback_type)
+        @ [ worker.carried ]
       in
       let predicate (declaration : S.given) =
         Result.map
