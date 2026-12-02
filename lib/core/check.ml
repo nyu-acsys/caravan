@@ -101,12 +101,9 @@ let source_dependencies (source : Source.t) =
   |> List.filter ~f:(fun file -> not (String.is_empty file))
   |> List.dedup_and_sort ~compare:String.compare
 
-let analyze ?(check_standard_library = false) ?(discover_dependencies = true)
-    ~include_dirs file =
+let analyze ?origin ?(discover_dependencies = true) ~include_dirs file =
   let ( let* ) result f = Result.bind result ~f in
-  let* source =
-    Source.load ~include_dirs ~discover_dependencies ~check_standard_library file
-  in
+  let* source = Source.load ~include_dirs ~discover_dependencies ?origin file in
   let* scopes = Program_scopes.run source in
   Ok (source, scopes, Editor_annotations.collect scopes, Editor_members.collect scopes)
 
@@ -312,28 +309,36 @@ let file ?only ?cache_dir ?(discover_dependencies = true) ~include_dirs ~history
     if result.verified then Logs.app (fun m -> m "Verification successful.");
     result.verified
 
-(** Checks the bundled mathematical models and lemmas against their imported contracts. *)
+(** Checks the standard library's modules that have an implementation or a proof, each as
+    a program of its own: its implementation against its contracts, with its models and
+    lemmas. *)
 let standard_library ?cache_dir ~history ~emit_rav ~smt_timeout () =
-  let file = "caravan/stdlib/check.ml" in
-  let prepared =
-    Result.bind
-      (analyze ~check_standard_library:true ~include_dirs:[] file)
-      ~f:(prepare_scopes ~history)
+  let check name =
+    let file = Source.standard_file name ".ml" in
+    match
+      Result.bind
+        (analyze ~origin:(Standard_module name) ~include_dirs:[] file)
+        ~f:(prepare_scopes ~history)
+    with
+    | Error error ->
+        Report.print error;
+        false
+    | Ok prepared ->
+        List.iter prepared.warnings ~f:Report.print_diagnostic;
+        if emit_rav then begin
+          Logs.app (fun m -> m "%a" R.Program.pr prepared.program);
+          true
+        end
+        else
+          let verified, diagnostics, _ =
+            verify ?cache_dir ~collect_members:false ~smt_timeout prepared
+          in
+          List.iter diagnostics ~f:Report.print_diagnostic;
+          verified
   in
-  match prepared with
-  | Error error ->
-      Report.print error;
-      false
-  | Ok prepared ->
-      List.iter prepared.warnings ~f:Report.print_diagnostic;
-      if emit_rav then begin
-        Logs.app (fun m -> m "%a" R.Program.pr prepared.program);
-        true
-      end
-      else
-        let verified, diagnostics, _ =
-          verify ?cache_dir ~collect_members:false ~smt_timeout prepared
-        in
-        List.iter diagnostics ~f:Report.print_diagnostic;
-        if verified then Logs.app (fun m -> m "Verification successful.");
-        verified
+  (* Every module is checked, also after one that fails. *)
+  let verified =
+    List.for_all ~f:Fn.id (List.map Source.checked_standard_modules ~f:check)
+  in
+  if verified && not emit_rav then Logs.app (fun m -> m "Verification successful.");
+  verified

@@ -63,9 +63,9 @@ passes on; callers handle them or declare them, and a lambda raises no others.
   [1]
 
 A given predicate about the exception, which the clauses pass on with raises e -> P,
-is chosen by each client (a fact, or resources) or left out, which makes it true. A
-client whose contract declares no exception proves from its choices and handlers that
-none escapes.
+is chosen by each client (a fact, or resources) or left out, which makes it false, as
+an omitted raises clause: then the lambda raises nothing. A client whose contract
+declares no exception proves from its choices and handlers that none escapes.
 
   $ caravan --shh abort.ml
   Verification successful.
@@ -74,6 +74,16 @@ none escapes.
   23 |   (try iter (fun v -> if v < 0 then raise Stop else last := v) values with Stop -> ());
          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   Verification Error: This may raise an exception, which the contract of the function does not declare.
+  [1]
+  $ caravan --shh abort_default.ml
+  [Error] File "abort_default.ml", line 23, columns 33-43:
+  23 |     iter (fun v -> if v < 0 then raise Stop else ()) values;
+                                        ^^^^^^^^^^
+  Verification Error: A postcondition may not hold at this return point.
+  File "abort_default.ml", line 23, columns 4-59:
+  23 |     iter (fun v -> if v < 0 then raise Stop else ()) values;
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  Related Location: This assertion may not hold.
   [1]
 
 A raises clause with an existential over a predicate's argument translates, and Raven
@@ -149,4 +159,41 @@ A default needs [@implicit].
   3 | (*@ r = second xs [start : int list = []]
                         ^^^^^^^^^^^^^^^^^^^^^^^
   Syntax Error: A default for an explicit ghost parameter is not supported yet; mark it [@implicit].
+  [1]
+
+A callback clause names the type variables of its function's parameters, also where a
+function before it shares its functor.
+
+  $ caravan --shh generic_order.ml
+  Verification successful.
+
+Ghost code at a lambda's return follows the lambda, inline as (*@ proof e *) after it or
+in an outline as at (fun ...) on return e. Without it, the lambda's postcondition fails.
+
+  $ caravan --shh lambda_return.ml
+  [Error] File "lambda_return.ml", line 21, columns 63-63:
+  21 | let walk_unproved (values : int list) = List.iter (fun _ -> ()) values
+                                                                      ^
+  Verification Error: A postcondition may not hold at this return point.
+  File "lambda_return.ml", line 22, columns 31-58:
+  22 | (*@ given inv seen remaining = seen @ remaining === values *)
+                                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  Related Location: This assertion may not hold.
+  [1]
+  $ caravan --shh lambda_return_outline.ml
+  Verification successful.
+  $ caravan --shh lambda_return_anchor.ml
+  [Error] File "lambda_return_anchor.mlp", line 2, columns 6-24:
+  2 |   at (List.length values) on return ()
+            ^^^^^^^^^^^^^^^^^^
+  Type Error: On return at (code) anchors a lambda.
+  [1]
+
+A call that names an implicit argument names those before it too.
+
+  $ caravan --shh named_implicit_partial.ml
+  [Error] File "named_implicit_partial.ml", line 3, columns 69-78:
+  3 | let rec walk (xs : int list) = match xs with [] -> () | _ :: rest -> walk rest
+                                                                           ^^^^^^^^^
+  Type Error: Name the implicit argument seen too, which precedes those this call names.
   [1]

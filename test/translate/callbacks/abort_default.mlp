@@ -1,0 +1,10 @@
+proof iter f xs =
+  at (iter f rest) (fun step ->
+    let result = step () in
+    Stdlib_model.List.append_assoc seen [x] rest;
+    result);
+  on return Stdlib_model.List.append_empty seen
+
+proof has_negative values =
+  at (iter (fun v -> if v < 0 then raise Stop else ()) values)
+    given inv seen = true

@@ -17,5 +17,5 @@ has its own run.
   [Error] File "pure_error_3.ml", line 3, columns 12-13:
   3 |     variant n *)
                   ^
-  Unsupported Error: A variant is not supported yet.
+  Unsupported Error: A variant of a function that is not pure is not supported yet.
   [1]

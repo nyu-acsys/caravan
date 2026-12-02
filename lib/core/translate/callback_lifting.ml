@@ -27,11 +27,15 @@ let choices (annotations : Annotation.t list) ~(at : Location.t) =
   | _ :: a :: _ -> Error (Report.error Type a.loc "A call has at most one set of choices")
 
 (** The choices of the call at [at] for the given predicates [given], where those about an
-    exception, with a parameter of type [exn], that the call leaves out are [true]: the
-    callbacks may raise anything, and the call's raising tells nothing. *)
+    exception, with a parameter of type [exn], that the call leaves out are [false], as an
+    omitted raises clause: the callbacks raise nothing, and so does the call through them.
+*)
 let choices_with_defaults (annotations : Annotation.t list) ~at ~(given : S.given list) =
   let* chosen = choices annotations ~at in
-  let chosen = Option.value chosen ~default:{ S.choices_carried = None; choices = [] } in
+  let chosen =
+    Option.value chosen
+      ~default:{ S.choices_carried = None; choices = []; choices_implicit = [] }
+  in
   let about_exception (g : S.given) =
     List.exists g.given_params ~f:(fun (_, pty) ->
         match pty with PTtyapp (Qid { pid_str = "exn"; _ }, []) -> true | _ -> false)
@@ -41,7 +45,7 @@ let choices_with_defaults (annotations : Annotation.t list) ~at ~(given : S.give
       S.choice_name = g.given_name;
       choice_params =
         List.map g.given_params ~f:(fun _ -> { S.pat_desc = Pwild; pat_loc = at });
-      choice_body = S.mk_term Ttrue at;
+      choice_body = S.mk_term Tfalse at;
       choice_loc = at;
     }
   in
@@ -151,12 +155,20 @@ let value_implicits (contract : S.contract option) =
             (List.mem p.S.implicit_name.pid_attrs value_attribute ~equal:String.equal)
             p.implicit_name.pid_str))
 
-(** The names of a function's parameters [params] and the implicit parameters that its
+(** The parameters of [params] that are variables, with their types and locations. *)
+let named_parameters (params : Typedtree.function_param list) =
+  List.filter_map params ~f:(fun p ->
+      match p.Typedtree.fp_kind with
+      | Tparam_pat { pat_desc = Tpat_var (x, _, _); pat_type; pat_loc; _ } ->
+          Some (Ident.name x, pat_type, pat_loc)
+      | _ -> None)
+
+(** The names of a function's parameters [parameters] and the implicit parameters that its
     [contract] declares that the callback [clause] uses, and the clause with them as its
     first implicit parameters, which the function passes: they denote its values at the
     callback's call. *)
-let outer_names ~(contract : S.contract option) ~(params : Typedtree.function_param list)
-    (clause : S.contract) =
+let outer_names ~(contract : S.contract option)
+    ~(parameters : (string * Types.type_expr * Location.t) list) (clause : S.contract) =
   let header = Option.bind contract ~f:(fun c -> c.S.header) in
   let callbacks =
     Option.value_map contract ~default:[] ~f:(fun c ->
@@ -169,11 +181,7 @@ let outer_names ~(contract : S.contract option) ~(params : Typedtree.function_pa
           | _ -> None))
   in
   let parameters =
-    List.filter_map params ~f:(fun p ->
-        match p.Typedtree.fp_kind with
-        | Tparam_pat { pat_desc = Tpat_var (x, _, _); pat_type; pat_loc; _ } ->
-            Some (Ident.name x, `Parameter (pat_type, pat_loc))
-        | _ -> None)
+    List.map parameters ~f:(fun (x, typ, at) -> (x, `Parameter (typ, at)))
   in
   let implicit =
     Option.value_map header ~default:[] ~f:(fun h ->
@@ -265,8 +273,23 @@ let implicit_declarations ~parameters ~(given : S.given list) ~bindings
       ignore (S.map_term visit t));
   List.rev_map !found ~f:snd
 
-(** The names that the proof annotations inside the lambda at [at] use: outline steps
-    whose targets lie in it, and inline annotations written in it. *)
+(** The range of [lambda], an argument of the call at [call] among [arguments], with the
+    annotations that follow it before the call continues: a [(*@ proof e *)] after it is
+    ghost code at its return, as after a function. *)
+let lambda_extent ~(call : Location.t) (arguments : Typedtree.expression list)
+    (lambda : Typedtree.expression) =
+  let following =
+    List.filter_map arguments ~f:(fun argument ->
+        Option.some_if
+          (argument.exp_loc.loc_start.pos_cnum >= lambda.exp_loc.loc_end.pos_cnum)
+          argument.exp_loc.loc_start)
+    |> List.min_elt ~compare:(fun (a : Lexing.position) b ->
+        Int.compare a.pos_cnum b.pos_cnum)
+  in
+  { lambda.exp_loc with loc_end = Option.value following ~default:call.loc_end }
+
+(** The names that the proof annotations of the lambda at [at], its extent, use: outline
+    steps whose targets lie in it, and inline annotations written in it. *)
 let lambda_proof_names (annotations : Annotation.t list) ~(at : Location.t) =
   let inside (loc : Location.t) =
     String.equal loc.loc_start.pos_fname at.loc_start.pos_fname
@@ -310,6 +333,7 @@ let lambda_proof_names (annotations : Annotation.t list) ~(at : Location.t) =
           @ List.concat_map spec.loop_raises ~f:(fun (p, t) ->
               without (S.pat_names p) (Option.value_map t ~default:[] ~f:names))
           @ List.concat_map spec.invariant_witnesses ~f:(fun (_, t) -> names t)
+      | Proof -> Result.map (Annotation.proof a) ~f:Proof_terms.proof_names
       | _ -> Ok []
     in
     lets @ own

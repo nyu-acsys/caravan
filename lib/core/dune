@@ -6,11 +6,12 @@
   ../stdlib/seq.mli
   ../stdlib/list.mli
   ../stdlib/list.mlp
+  ../stdlib/list.ml
   ../stdlib/int.mli)
  (action
   (write-file
    %{target}
-   "let sources = [ (\"Int\", {caravan|%{read:../stdlib/int.mli}|caravan}); (\"Seq\", {caravan|%{read:../stdlib/seq.mli}|caravan}); (\"List\", {caravan|%{read:../stdlib/list.mli}|caravan}) ]\nlet proofs = [ (\"List\", {caravan|%{read:../stdlib/list.mlp}|caravan}) ]")))
+   "let sources = [ (\"Int\", {caravan|%{read:../stdlib/int.mli}|caravan}); (\"Seq\", {caravan|%{read:../stdlib/seq.mli}|caravan}); (\"List\", {caravan|%{read:../stdlib/list.mli}|caravan}) ]\nlet proofs = [ (\"List\", {caravan|%{read:../stdlib/list.mlp}|caravan}) ]\nlet implementations = [ (\"List\", {caravan|%{read:../stdlib/list.ml}|caravan}) ]")))
 
 (library
  (name caravan_core)

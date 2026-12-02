@@ -187,13 +187,14 @@ let program_with_diagnostics ?(history = History.default) ?scopes (source : Sour
           {
             Worker_groups.name = worker.Polymorphic_functions.name;
             arity = List.length worker.scheme.variables;
-            witness = Option.is_some worker.witness;
+            solitary =
+              Option.is_some worker.witness || not (List.is_empty worker.callbacks);
           })
       @ List.map (proofs @ assets) ~f:(fun worker ->
           {
             Worker_groups.name = worker.Generic_parameters.name;
             arity = List.length worker.variables;
-            witness = false;
+            solitary = false;
           })
     in
     ( Generic_family_plan.
@@ -1605,9 +1606,7 @@ let program_with_diagnostics ?(history = History.default) ?scopes (source : Sour
           match destination with
           | Module_context.Proof_worker _ -> imported_worker_members namespace
           | Flat | Worker _ | Function_worker _ -> [])
-      | `Pure_functions ->
-          List.map (owned destination pure_funcs) ~f:(fun (_, member) ->
-              R.Member.callable member)
+      | `Pure_functions -> List.map (owned destination pure_funcs) ~f:snd
       | `Lemmas -> emitted_proofs destination proof_lemma_members
       | `Logical_functions -> emitted_proofs destination logical_members
       | `Task_support ->

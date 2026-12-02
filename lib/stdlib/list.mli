@@ -11,7 +11,8 @@ val rev : 'a list -> 'a list
 
 val rev_append : 'a list -> 'a list -> 'a list
 (*@ result = rev_append xs ys pure
-    ensures result === reverse xs @ ys *)
+    ensures result === reverse xs @ ys
+    variant xs *)
 
 val to_seq : 'a list -> 'a Seq.t [@@caravan.local]
 (*@ result = to_seq values
@@ -21,3 +22,15 @@ val of_seq : 'a Seq.t -> 'a list [@@caravan.opens []]
 (*@ result = of_seq sequence
     requires Seq.persistent sequence values
     ensures result === values *)
+
+val iter : ('a -> unit) -> 'a list -> unit
+(*@ iter f xs [seen [@implicit] : 'a list = []]
+    given inv (seen : 'a list) (remaining : 'a list)
+    given abort (e : exn)
+    requires inv seen xs
+    ensures inv (seen @ xs) []
+    raises e -> abort e
+    callback () = f x
+      requires match xs with [] -> false | y :: _ -> y === x && inv seen xs
+      ensures match xs with [] -> false | _ :: rest -> inv (seen @ [x]) rest
+      raises e -> abort e *)

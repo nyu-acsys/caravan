@@ -36,7 +36,10 @@ let emit_rav =
   Arg.(value & flag & info [ "emit-rav" ] ~doc)
 
 let check_stdlib =
-  let doc = "Verify the bundled standard-library mathematical models and lemmas." in
+  let doc =
+    "Verify the bundled standard library: its implementations against their contracts, \
+     and its mathematical models and lemmas."
+  in
   Arg.(value & flag & info [ "check-stdlib" ] ~doc)
 
 let manifest =

@@ -955,6 +955,7 @@ let func types ~shared ~ocaml_env ~preds ~funcs ~spec_funcs ~proof_support
       ~f:(Spec_terms.formula env)
   in
   let* ensures = State.all (clauses (fun c -> c.ensures)) ~f:(Spec_terms.formula env) in
+  let* decreases = Variants.decreases env (clauses (fun c -> c.variant)) in
   let domains =
     List.filter_mapi (List.zip_exn f.params formals)
       ~f:(fun position ((parameter : Typedtree.function_param), (formal_name, _, _)) ->
@@ -1001,7 +1002,7 @@ let func types ~shared ~ocaml_env ~preds ~funcs ~spec_funcs ~proof_support
   R.Callable.func ~loc:l
     ~formals:(List.map formals ~f:(fun (_, _, v) -> v))
     ~returns:[ R.Var.make ~loc:l (ident ~loc:l result) result_typ ]
-    ~ensures
+    ~ensures ~decreases
     (ident ~loc:l (Option.value declaration_name ~default:f.raven_name))
     (Some body)
 
@@ -1904,11 +1905,12 @@ let history_witnesses ctx env ~at ~requires pasts =
 (** The Raven name of the given predicate [name] of the closure module [closure]. *)
 let given_predicate_name ~closure name = closure ^ ".given_" ^ name
 
-(** Adds the given predicates of [f]'s contract, members of its worker's closure module,
-    which take the callback environments and the carried value before their declared
-    parameters. *)
-let with_given_predicates (given : inputs) (f : func) =
-  match (given.current_polymorphic, f.contract) with
+(** Adds the given predicates of [contract], read in [environment], members of its
+    worker's closure module, which take the callback environments and the carried value
+    before their declared parameters. *)
+let with_contract_given_predicates ?(variables = []) (given : inputs)
+    (contract : S.contract option) ~environment =
+  match (given.current_polymorphic, contract) with
   | Some worker, Some contract
     when (not (List.is_empty worker.callbacks)) && not (List.is_empty contract.S.given) ->
       let named =
@@ -1917,9 +1919,7 @@ let with_given_predicates (given : inputs) (f : func) =
             | Tvar (Some name) | Tunivar (Some name) -> Some (name, typ)
             | _ -> None)
       in
-      let variables =
-        named @ declared_type_variables ~types:given.types ~parameters:[] f
-      in
+      let variables = named @ variables in
       let closure = worker.name ^ ".C" in
       let environments =
         List.map worker.callbacks ~f:(fun callback -> callback.callback_type)
@@ -1929,7 +1929,7 @@ let with_given_predicates (given : inputs) (f : func) =
         Result.map
           (Result.all
              (List.map declaration.given_params ~f:(fun (_, typ) ->
-                  Source.ocaml_type ~variables ~closed:false f.environment
+                  Source.ocaml_type ~variables ~closed:false environment
                     ~at:declaration.given_loc typ)))
           ~f:(fun parameters ->
             ( declaration.given_name.pid_str,
@@ -1940,6 +1940,11 @@ let with_given_predicates (given : inputs) (f : func) =
         (Result.all (List.map contract.given ~f:predicate))
         ~f:(fun preds -> { given with preds = preds @ given.preds })
   | _ -> Ok given
+
+(** Adds the given predicates of [f]'s contract, as [with_contract_given_predicates]. *)
+let with_given_predicates (given : inputs) (f : func) =
+  with_contract_given_predicates given f.contract ~environment:f.environment
+    ~variables:(declared_type_variables ~types:given.types ~parameters:[] f)
 
 (** Implicit ghost results are the procedure's last returns, which a call leaves for Raven
     to bind. *)
@@ -2110,6 +2115,11 @@ let proc ~given ~past_structures ~proc_name ~pure ?declaration_name ?pure_name (
     if modes.result then Predef.type_option f.body.exp_type else f.body.exp_type
   in
   let values = Callback_lifting.value_implicits f.contract in
+  let* () =
+    State.iter implicit_decls ~f:(fun (x, _, t, _) ->
+        if List.mem values x ~equal:String.equal then State.note_domain ctx.given.types t
+        else State.return ())
+  in
   let in_range =
     List.filter_map formals ~f:(fun (_, range, _) -> range)
     @ List.filter_map implicit_decls ~f:(fun (x, raven, t, _) ->
@@ -2321,10 +2331,14 @@ let proc ~given ~past_structures ~proc_name ~pure ?declaration_name ?pure_name (
     else State.return ([], None)
   in
   let ctx = { ctx with au } in
-  let* () =
+  (* A pure function's variant shows that it terminates, as its function needs. *)
+  let* decreases =
     match Option.value_map f.contract ~default:[] ~f:(fun c -> c.variant) with
-    | [] -> State.return ()
-    | v :: _ -> State.of_result (unsupported v.term_loc "A variant")
+    | [] -> State.return []
+    | v :: _ when not pure ->
+        State.of_result
+          (unsupported v.term_loc "A variant of a function that is not pure")
+    | variant -> Variants.decreases env variant
   in
   (* The value of a pure function's function. *)
   let defined =
@@ -2615,7 +2629,7 @@ let proc ~given ~past_structures ~proc_name ~pure ?declaration_name ?pure_name (
       ~atomic:(Callable_contract.physically_atomic f.contract)
       ?opens ~formals:all_formals
       ~returns:(returns @ ghost_return_vars @ past_returns @ outcome_returns)
-      ~requires ~ensures
+      ~requires ~ensures ~decreases
       (ident ~loc:l (Option.value declaration_name ~default:proc_name))
       (Some body)
 

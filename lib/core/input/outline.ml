@@ -621,17 +621,26 @@ let rec outline_annotations ~proof_text definitions (outline : S.outline) =
                       Printf.sprintf "%d" action_loc.loc_start.pos_cnum )
                     :: !loops;
                   Ok (Some body)
+              | Return -> (
+                  match code.pexp_desc with
+                  | Pexp_function _ -> Ok None
+                  | _ -> error anchor_loc "On return at (code) anchors a lambda")
               | Linearize | Initializes | Scope | Wrapped_scope | Choices -> Ok None
             in
+            (* Ghost code at a lambda's return follows the lambda, as after a function. *)
             let place =
-              Option.value_map body ~default:(step_end code) ~f:(fun body ->
-                  body.pexp_loc.loc_start)
+              match action with
+              | Return -> code.pexp_loc.loc_end
+              | _ ->
+                  Option.value_map body ~default:(step_end code) ~f:(fun body ->
+                      body.pexp_loc.loc_start)
             in
             let prefix =
               match action with
               | Linearize | Initializes | Loop | Choices -> ""
               | Scope -> "Ghost.scope "
               | Wrapped_scope -> ""
+              | Return -> "proof "
             in
             let* context =
               uses ~visible ~step_loc:action_loc ~regions:(regions_of regions code)
@@ -648,7 +657,7 @@ let rec outline_annotations ~proof_text definitions (outline : S.outline) =
             let annotation =
               let target =
                 match action with
-                | Scope | Wrapped_scope | Loop | Choices -> Some code.pexp_loc
+                | Scope | Wrapped_scope | Loop | Choices | Return -> Some code.pexp_loc
                 | Linearize | Initializes -> None
               in
               synthesized ~prefix
@@ -690,7 +699,7 @@ let rec outline_annotations ~proof_text definitions (outline : S.outline) =
               match action with
               (* The steps of a loop body or a callback lie within the anchored code. *)
               | Loop | Choices -> previous
-              | Linearize | Initializes | Scope | Wrapped_scope -> place.pos_cnum
+              | Linearize | Initializes | Scope | Wrapped_scope | Return -> place.pos_cnum
             in
             Ok (previous, visible, annotation :: annotations)
         | On_return { return_loc; return_adapter } ->

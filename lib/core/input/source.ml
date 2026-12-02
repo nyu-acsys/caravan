@@ -220,16 +220,25 @@ let project_ghost_parameter source ~original ~target lexical_env =
             }
             lexical_env)
 
-(** The file next to [file] with the extension [ext] instead of its own, if it exists. *)
-let sibling file ext =
-  let other = Stdlib.Filename.remove_extension file ^ ext in
-  Option.some_if (Stdlib.Sys.file_exists other) other
+type read = string -> string option
+(** The text of a file, if it exists: on disk, or embedded, as the standard library's. *)
 
-(** The companion proof file of [file]: its [.mlp] file, or else its legacy [.proof] file.
-*)
-let companion_proof file =
-  match (sibling file proof_extension, sibling file legacy_proof_extension) with
-  | Some current, Some legacy ->
+let disk file =
+  if Stdlib.Sys.file_exists file then Some (Stdio.In_channel.read_all file) else None
+
+(** The file next to [file] with the extension [ext] instead of its own, with its text, if
+    it exists. *)
+let sibling ~(read : read) file ext =
+  let other = Stdlib.Filename.remove_extension file ^ ext in
+  Option.map (read other) ~f:(fun text -> (other, text))
+
+(** The companion proof file of [file], with its text: its [.mlp] file, or else its legacy
+    [.proof] file. *)
+let companion_proof ~read file =
+  match
+    (sibling ~read file proof_extension, sibling ~read file legacy_proof_extension)
+  with
+  | Some (current, _), Some (legacy, _) ->
       Error
         (Report.error Type (file_start legacy)
            (Printf.sprintf "Both %s and %s exist; rename or remove %s" current legacy
@@ -300,7 +309,7 @@ let parse_proof ~file text : (S.proof_file, Report.error) Result.t =
   | Caravan_spec.Spec_ast.Syntax_error (loc, message) ->
       Error (Report.error Syntax loc message)
 
-let load_proof file = parse_proof ~file (Stdio.In_channel.read_all file)
+let load_proof (file, text) = parse_proof ~file text
 
 (** Parsed sources are reusable; typed signatures belong to each compiler environment. *)
 let standard_interface_sources =
@@ -309,8 +318,9 @@ let standard_interface_sources =
          let file = "caravan/stdlib/" ^ String.uncapitalize name ^ ".mli" in
          (name, parse_interface ~file text)))
 
-(** Trusted contract subsets checked against the compiler's actual standard library. *)
-let standard_interfaces ?(check_proofs = false) env =
+(** Trusted contract subsets checked against the compiler's actual standard library, with
+    their models and lemmas assumed: [--check-stdlib] checks them. *)
+let standard_interfaces env =
   List.map (Lazy.force standard_interface_sources) ~f:(fun (name, library) ->
       let path, _ =
         Env.find_module_by_name
@@ -359,7 +369,6 @@ let standard_interfaces ?(check_proofs = false) env =
                    proof_file;
                    proof_text;
                    proof_declarations = proof.declarations;
-                   proof_checked = check_proofs;
                  })
       in
       Ok
@@ -708,14 +717,84 @@ let interface_field_disciplines ?owner (interface : interface) =
   | None -> Ok []
   | Some signature -> Field_disciplines.collect_signature ?owner signature
 
+(** Where a program comes from: files on disk, or a module of the standard library,
+    checked as a program of its own: its implementation, empty if it has none, against the
+    contracts of the values it defines, with its models and lemmas. *)
+type origin = Disk | Standard_module of string
+
+(** The file of the standard library's module [name] with [extension]. *)
+let standard_file name extension =
+  "caravan/stdlib/" ^ String.uncapitalize name ^ extension
+
+(** The standard library's modules that [--check-stdlib] checks: those with an
+    implementation or a proof. *)
+let checked_standard_modules =
+  List.map Stdlib_sources.implementations ~f:fst @ List.map Stdlib_sources.proofs ~f:fst
+  |> List.stable_dedup ~compare:String.compare
+
+(** The standard library's module [name], as files of its own. A module without an
+    implementation has an empty one, and no interface to check it against. *)
+let standard_read name file =
+  let find sources = List.Assoc.find sources name ~equal:String.equal in
+  let implementation = find Stdlib_sources.implementations in
+  let text extension text =
+    if String.equal file (standard_file name extension) then text else None
+  in
+  List.find_map ~f:Fn.id
+    [
+      text ".ml" (Some (Option.value implementation ~default:""));
+      text ".mli" (Option.bind implementation ~f:(fun _ -> find Stdlib_sources.sources));
+      text proof_extension (find Stdlib_sources.proofs);
+    ]
+
+(** [interface] without the values that [signature], its implementation's, leaves out, and
+    without their annotations, up to the next item: those of a standard-library module
+    whose contracts stay trusted. *)
+let defined_values signature interface =
+  let defined (item : Parsetree.signature_item) =
+    match item.psig_desc with
+    | Psig_value { pval_name; _ } ->
+        List.exists signature ~f:(function
+          | Types.Sig_value (id, _, _) -> String.equal (Ident.name id) pval_name.txt
+          | _ -> false)
+    | _ -> true
+  in
+  let offset (loc : Location.t) = loc.loc_start.pos_cnum in
+  let rec removed_ranges = function
+    | [] -> []
+    | (item : Parsetree.signature_item) :: rest ->
+        let ranges = removed_ranges rest in
+        if defined item then ranges
+        else
+          let next =
+            Option.value_map (List.hd rest) ~default:Int.max_value ~f:(fun next ->
+                offset next.Parsetree.psig_loc)
+          in
+          (offset item.psig_loc, next) :: ranges
+  in
+  let ranges = removed_ranges interface.signature in
+  {
+    interface with
+    signature = List.filter interface.signature ~f:defined;
+    interface_comments =
+      List.filter interface.interface_comments ~f:(fun (_, loc) ->
+          not
+            (List.exists ranges ~f:(fun (start, next) ->
+                 offset loc >= start && offset loc < next)));
+  }
+
 (** Parses and type-checks [file], in the environment of the standard library and the
     libraries in its directory and [include_dirs]. The front end reports errors by
     raising; they are returned here. *)
-let load ?(include_dirs = []) ?(discover_dependencies = true)
-    ?(check_standard_library = false) (file : string) : (t, Report.error) Result.t =
+let load ?(include_dirs = []) ?(discover_dependencies = true) ?(origin = Disk)
+    (file : string) : (t, Report.error) Result.t =
   try
+    let read =
+      match origin with Disk -> disk | Standard_module name -> standard_read name
+    in
+    let on_disk = match origin with Disk -> true | Standard_module _ -> false in
     let* project =
-      if check_standard_library || not discover_dependencies then Ok Dune_project.empty
+      if (not on_disk) || not discover_dependencies then Ok Dune_project.empty
       else Dune_project.resolve ~file
     in
     let standard_library =
@@ -730,12 +809,10 @@ let load ?(include_dirs = []) ?(discover_dependencies = true)
     (* Caravan reports what OCaml warns about that matters to it, as a non-exhaustive match. *)
     let (_ : Warnings.alert option) = Warnings.parse_options false "-a" in
     let env = Compmisc.initial_env () in
-    let* standard_libraries =
-      standard_interfaces ~check_proofs:check_standard_library env
-    in
+    let* standard_libraries = standard_interfaces env in
     let libraries =
       List.map
-        (if check_standard_library then []
+        (if not on_disk then []
          else
            library_files ~include_dirs file @ project.interfaces
            |> List.stable_dedup ~compare:(fun left right ->
@@ -779,7 +856,11 @@ let load ?(include_dirs = []) ?(discover_dependencies = true)
             { library_name; library_id; library; library_proof = None } :: libraries ))
     in
     let libraries = standard_libraries @ List.rev libraries in
-    let text = if check_standard_library then "" else Stdio.In_channel.read_all file in
+    let* text =
+      match read file with
+      | Some text -> Ok text
+      | None -> Error (Report.error Type (file_start file) ("No such file: " ^ file))
+    in
     let lexbuf = Lexing.from_string text in
     Location.init lexbuf file;
     Location.input_name := file;
@@ -794,8 +875,11 @@ let load ?(include_dirs = []) ?(discover_dependencies = true)
     let typed, signature, _, _, env = Typemod.type_structure env parsed in
     let runtime_env = env in
     let interface =
-      if check_standard_library then None
-      else Option.map (sibling file ".mli") ~f:load_interface
+      Option.map (sibling ~read file ".mli") ~f:(fun (file, text) ->
+          let interface = parse_interface ~file text in
+          match origin with
+          | Standard_module _ -> defined_values signature interface
+          | Disk -> interface)
     in
     let* interface =
       match interface with
@@ -856,7 +940,7 @@ let load ?(include_dirs = []) ?(discover_dependencies = true)
           interface.interface_comments)
       @ List.concat_map libraries ~f:(fun library -> library.library.interface_comments)
     in
-    let* proof_file = if check_standard_library then Ok None else companion_proof file in
+    let* proof_file = companion_proof ~read file in
     let proof =
       Option.value_map proof_file
         ~default:(Ok { S.declarations = []; outlines = [] })
@@ -867,9 +951,7 @@ let load ?(include_dirs = []) ?(discover_dependencies = true)
           match proof_file with
           | None -> Ok []
           | Some proof_file ->
-              Outline.annotations
-                ~proof_text:(Stdio.In_channel.read_all proof_file)
-                ~structure:parsed
+              Outline.annotations ~proof_text:(snd proof_file) ~structure:parsed
                 ~annotations:(Annotation.of_comments comments)
                 proof_file_contents
         in
@@ -1349,7 +1431,7 @@ let load ?(include_dirs = []) ?(discover_dependencies = true)
                 proof_scopes;
                 libraries;
                 project_dependencies = project.dependencies;
-                proof_file;
+                proof_file = Option.map proof_file ~f:fst;
                 spec_bindings = specification_bindings runtime_env env;
               }))
   with exn -> (

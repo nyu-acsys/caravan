@@ -94,9 +94,11 @@ existential payload types. Abstract constructor-set indices and polymorphic indi
 shared between an argument and result are not yet supported; independent producer
 rows and fixed constructor sets are supported.
 
-Checked `variant` annotations currently apply to logical functions and lemmas in
-`.mlp` files. Executable functions and loops are verified for partial correctness,
-without proving termination.
+Checked `variant` annotations apply to logical functions and lemmas in `.mlp` files,
+and to recursive `pure` functions whose proofs use ghost code: such a function's
+contract is proved by its procedure and then assumed wherever specifications use it, so
+its variant must show that it terminates. Other executable functions and loops are
+verified for partial correctness, without proving termination.
 
 Assertions, loop invariants, and contracts carry proof obligations. For an exception
 contract, use `raises Exception -> proposition` (or `atomic raises` for an atomic

@@ -743,6 +743,19 @@ let terms ?expected ?(logical_types = []) ?(restricted = false) ?(proof_ids = []
 let expression ?(logical_types = []) ?predicates ~environment ~variables term =
   terms ~logical_types ?predicates ~environment ~variables [ term ]
 
+(** The named type variables of [typ], by their names. *)
+let named_variables typ =
+  let found = ref [] in
+  let rec visit typ =
+    match Types.get_desc typ with
+    | Tvar (Some name) | Tunivar (Some name) ->
+        if not (List.Assoc.mem !found name ~equal:String.equal) then
+          found := (name, typ) :: !found
+    | _ -> Btype.iter_type_expr visit typ
+  in
+  visit typ;
+  !found
+
 let check ?(logical_types = []) ?(restricted = false) ?predicates ?environment source
     (signature : Module_inventory.signature_value) (contract : S.contract) =
   let logical_types =
@@ -767,6 +780,13 @@ let check ?(logical_types = []) ?(restricted = false) ?predicates ?environment s
   in
   let at = signature.declaration.val_loc in
   let argument_types, result_type = arguments signature.declaration.val_val.val_type in
+  (* The contract's types may name the value's type variables, as its implicit
+     parameters' annotations do. *)
+  let named = named_variables signature.declaration.val_val.val_type in
+  let ocaml_type ~at typ =
+    Source.ocaml_type ~variables:named ~closed:false environment ~at typ
+  in
+  let annotation ~at ~expected:_ typ = ocaml_type ~at typ in
   let* variables =
     match contract.header with
     | None -> Ok [ ("result", result_type) ]
@@ -789,8 +809,8 @@ let check ?(logical_types = []) ?(restricted = false) ?predicates ?environment s
             (List.filter_map (header.hd_args @ header.hd_ret) ~f:(function
               | S.Lghost (id, typ) ->
                   Some
-                    (Result.map (Source.ocaml_type environment ~at:id.pid_loc typ)
-                       ~f:(fun typ -> (id.pid_str, typ)))
+                    (Result.map (ocaml_type ~at:id.pid_loc typ) ~f:(fun typ ->
+                         (id.pid_str, typ)))
               | Lwild | Lunit _ | Lvar _ -> None))
         in
         let result =
@@ -801,13 +821,17 @@ let check ?(logical_types = []) ?(restricted = false) ?predicates ?environment s
         Ok ((Option.value result ~default:"result", result_type) :: (inputs @ ghosts))
   in
   let* () =
-    terms ~logical_types ~restricted ~proof_ids ?predicates ~environment ~variables
-      ~expected:Predef.type_bool
+    terms ~logical_types ~restricted ~proof_ids ?predicates ~annotation ~environment
+      ~variables ~expected:Predef.type_bool
       (contract.requires @ contract.ensures @ contract.atomic_requires
      @ contract.atomic_ensures)
   in
-  terms ~logical_types ~restricted ~proof_ids ?predicates ~environment ~variables
-    ~expected:Predef.type_int contract.variant
+  (* A variant's components are ordered as Raven orders their types: integers, or data
+     by their subterms. *)
+  Result.all_unit
+    (List.map contract.variant ~f:(fun term ->
+         terms ~logical_types ~restricted ~proof_ids ?predicates ~annotation ~environment
+           ~variables [ term ]))
 
 (** Lowering shares the implementation's lexical names only when their meanings agree. *)
 let lowerable ?(value_paths = Path_bindings.empty) source
@@ -818,10 +842,11 @@ let lowerable ?(value_paths = Path_bindings.empty) source
     Report.unsupported at
       "A signature contract whose names have a different implementation scope"
   in
+  let variables = named_variables view.declaration.val_val.val_type in
   let check_type at typ =
-    let* declared = Source.ocaml_type original ~at typ in
+    let* declared = Source.ocaml_type ~variables ~closed:false original ~at typ in
     let declared = Subst.type_expr view.substitution declared in
-    let* implemented = Source.ocaml_type environment ~at typ in
+    let* implemented = Source.ocaml_type ~variables ~closed:false environment ~at typ in
     let* equal =
       compiler ~at (fun () ->
           Ctype.is_equal environment false [ declared ] [ implemented ])

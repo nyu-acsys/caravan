@@ -1,4 +1,6 @@
-The bundled mathematical model and its algebra are checked independently.
+The bundled implementation is checked against its contracts, with its mathematical model
+and algebra, as a program of its own. The library's copy of the model, which clients use,
+is assumed.
 
   $ caravan --shh --check-stdlib
   Verification successful.
@@ -6,8 +8,9 @@ The bundled mathematical model and its algebra are checked independently.
   $ raven --shh --fingerprints list.rav > list.fingerprints
   $ grep -c 'reverse_involution' list.fingerprints
   1
-  $ grep -c 'caravan_stdlib_list_' list.fingerprints
-  8
+  $ grep -cE '\.(length|rev_append|rev)_impl$|\.iter$' list.fingerprints
+  4
+  $ ! grep -q 'caravan_stdlib_list_' list.fingerprints
 
 Clients use the checked algebra without checking the library's proofs again.
 The mathematical model also applies outside OCaml's machine-integer domain.

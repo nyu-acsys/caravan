@@ -1,0 +1,25 @@
+let rec reverse (values : 'a list) : 'a list
+  variant values =
+  match values with
+  | [] -> []
+  | head :: tail -> reverse tail @ [head]
+
+lemma append_empty (values : 'a list)
+  ensures (values @ [] === values)
+  variant values =
+  match values with
+  | [] -> ()
+  | _ :: tail -> append_empty tail
+
+lemma append_assoc (first : 'a list) (second : 'a list) (third : 'a list)
+  ensures ((first @ second) @ third === first @ (second @ third))
+  variant first =
+  match first with
+  | [] -> ()
+  | _ :: tail -> append_assoc tail second third
+
+proof rev_onto_outlined xs ys =
+  at (rev_onto_outlined rest (x :: ys)) (fun step ->
+    append_assoc (reverse rest) [x] ys;
+    let result = step () in
+    result)

@@ -147,19 +147,18 @@ let function_worker polymorphic_functions (f : func) =
   List.find polymorphic_functions ~f:(fun worker ->
       Ident.same worker.Polymorphic_functions.id f.id)
 
-(** The function-valued parameters of [f], each with the callback clause of its contract
-    that its name heads. *)
-let callbacks_of types (f : func) =
-  let clauses = Option.value_map f.contract ~default:[] ~f:(fun c -> c.S.callbacks) in
+(** The function-valued parameters among [parameters], by their positions, identifiers,
+    names, types and locations, of the function [name] with [contract] in [environment],
+    each with the callback clause of the contract that its name heads. *)
+let callbacks_of_parameters types ~name ~(contract : S.contract option) ~environment
+    parameters =
+  let clauses = Option.value_map contract ~default:[] ~f:(fun c -> c.S.callbacks) in
+  let named = List.map parameters ~f:(fun (_, _, x, typ, at) -> (x, typ, at)) in
   let parameters =
-    List.filter_mapi f.params ~f:(fun position parameter ->
-        match parameter.Typedtree.fp_kind with
-        | Tparam_pat { pat_desc = Tpat_var (id, name, _); pat_type; pat_loc; _ } ->
-            begin match Types.get_desc (Datatypes.expand types pat_type) with
-            | Tarrow _ -> Some (position, id, name.txt, pat_type, pat_loc)
-            | _ -> None
-            end
-        | Tparam_pat _ | Tparam_optional_default _ -> None)
+    List.filter parameters ~f:(fun (_, _, _, typ, _) ->
+        match Types.get_desc (Datatypes.expand types typ) with
+        | Tarrow _ -> true
+        | _ -> false)
   in
   let clause_name (clause : S.callback) =
     Option.map clause.callback_contract.header ~f:(fun h -> h.S.hd_name)
@@ -168,26 +167,26 @@ let callbacks_of types (f : func) =
     Result.all_unit
       (List.map clauses ~f:(fun clause ->
            match clause_name clause with
-           | Some name
+           | Some callback
              when List.exists parameters ~f:(fun (_, _, source, _, _) ->
-                      String.equal source name.pid_str) ->
+                      String.equal source callback.pid_str) ->
                Ok ()
-           | Some name ->
-               error name.pid_loc
+           | Some callback ->
+               error callback.pid_loc
                  (Printf.sprintf "%s is not a function-valued parameter of %s"
-                    name.pid_str (Ident.name f.id))
+                    callback.pid_str name)
            | None -> error clause.callback_loc "A callback clause needs a header"))
   in
   Result.all
     (List.map parameters ~f:(fun (position, id, source, typ, at) ->
          match
            List.filter clauses ~f:(fun clause ->
-               Option.exists (clause_name clause) ~f:(fun name ->
-                   String.equal name.pid_str source))
+               Option.exists (clause_name clause) ~f:(fun callback ->
+                   String.equal callback.pid_str source))
          with
          | [ clause ] ->
-             let* outer, contract =
-               Callback_lifting.outer_names ~contract:f.contract ~params:f.params
+             let* outer, clause_contract =
+               Callback_lifting.outer_names ~contract ~parameters:named
                  clause.callback_contract
              in
              Ok
@@ -196,13 +195,13 @@ let callbacks_of types (f : func) =
                    callback_parameter = id;
                    callback_name = source;
                    callback_type = typ;
-                   callback_contract = contract;
+                   callback_contract = clause_contract;
                    callback_position = position;
                    callback_raises =
                      Option.map
                        (Callback_lifting.raising_set
-                          ~resolve:(Exceptions.resolver types f.environment)
-                          contract)
+                          ~resolve:(Exceptions.resolver types environment)
+                          clause_contract)
                        ~f:(function
                          | State.Raises keys -> `Exceptions keys | Raises_any -> `Any);
                    callback_outer = outer;
@@ -214,6 +213,17 @@ let callbacks_of types (f : func) =
          | _ :: clause :: _ ->
              error clause.callback_loc
                (Printf.sprintf "%s has more than one callback clause" source)))
+
+(** The function-valued parameters of [f], each with the callback clause of its contract
+    that its name heads. *)
+let callbacks_of types (f : func) =
+  callbacks_of_parameters types ~name:(Ident.name f.id) ~contract:f.contract
+    ~environment:f.environment
+    (List.filter_mapi f.params ~f:(fun position parameter ->
+         match parameter.Typedtree.fp_kind with
+         | Tparam_pat { pat_desc = Tpat_var (id, name, _); pat_type; pat_loc; _ } ->
+             Some (position, id, name.txt, pat_type, pat_loc)
+         | Tparam_pat _ | Tparam_optional_default _ -> None))
 
 let parameter_types (f : func) =
   List.filter_map f.params ~f:(fun parameter ->
@@ -2334,7 +2344,8 @@ let run ?(family_plan = Generic_family_plan.empty) (scopes : Program_scopes.t) :
   let generic_predicates = generic_predicates @ List.filter_opt application_predicates in
   let* imported_functions =
     all libraries ~f:(fun lib ->
-        all lib.Library_modules.signature.signature_values ~f:(fun (_, entry) ->
+        let* contracts = Procedures.library_contracts lib in
+        all lib.Library_modules.signature.signature_values ~f:(fun (member, entry) ->
             let value = entry.Module_inventory.declaration in
             let path = Path.Pdot (lib.library_path, value.val_name.txt) in
             let declaration = Env.find_value path source.env in
@@ -2343,7 +2354,43 @@ let run ?(family_plan = Generic_family_plan.empty) (scopes : Program_scopes.t) :
                 ~project:(Datatypes.representation_arguments types)
                 ~at:value.val_loc declaration.val_type
             in
-            if List.is_empty scheme.variables then Ok None
+            let contract =
+              Option.map (List.Assoc.find contracts member ~equal:String.equal) ~f:fst
+            in
+            (* The parameters, named by the contract's header. *)
+            let rec arguments (typ : Types.type_expr) =
+              match Types.get_desc typ with
+              | Tarrow (_, argument, result, _) -> argument :: arguments result
+              | Tpoly (typ, []) -> arguments typ
+              | _ -> []
+            in
+            let names =
+              Option.value_map
+                (Option.bind contract ~f:(fun c -> c.S.header))
+                ~default:[]
+                ~f:(fun h ->
+                  List.filter_map h.S.hd_args ~f:(function
+                    | S.Lvar id -> Some (Some id)
+                    | Lwild | Lunit _ -> Some None
+                    | Lghost _ -> None))
+            in
+            let parameters =
+              List.filter_mapi (arguments declaration.val_type) ~f:(fun position typ ->
+                  Option.map
+                    (Option.join (List.nth names position))
+                    ~f:(fun id ->
+                      ( position,
+                        Ident.create_local id.S.pid_str,
+                        id.pid_str,
+                        typ,
+                        id.pid_loc )))
+            in
+            let* callbacks =
+              callbacks_of_parameters types ~name:value.val_name.txt ~contract
+                ~environment:(Source.annotation_env source entry.site.environment)
+                parameters
+            in
+            if List.is_empty scheme.variables && List.is_empty callbacks then Ok None
             else
               Ok
                 (Some
@@ -2354,12 +2401,21 @@ let run ?(family_plan = Generic_family_plan.empty) (scopes : Program_scopes.t) :
                        scheme;
                        restriction = None;
                        witness = None;
-                       callbacks = [];
-                       given_predicates = [];
+                       callbacks;
+                       given_predicates =
+                         Option.value_map contract ~default:[] ~f:(fun c -> c.S.given);
                        carried = Polymorphic_functions.fresh_carried ();
-                       carries = false;
-                       implicit_defaults = [];
-                       parameter_names = [];
+                       carries = Option.exists contract ~f:Callback_lifting.names_carried;
+                       implicit_defaults =
+                         Option.value_map
+                           (Option.bind contract ~f:(fun c -> c.S.header))
+                           ~default:[]
+                           ~f:(fun h ->
+                             List.filter_map h.S.hd_implicit ~f:(fun p ->
+                                 Option.map p.S.implicit_default ~f:(fun d ->
+                                     (p.implicit_name.pid_str, d))));
+                       parameter_names =
+                         List.map names ~f:(Option.map ~f:(fun (id : S.id) -> id.pid_str));
                        name =
                          lib.library_name ^ "."
                          ^ Fresh_names.fresh ("Poly$" ^ value.val_name.txt);

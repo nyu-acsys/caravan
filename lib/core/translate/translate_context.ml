@@ -1445,19 +1445,22 @@ let source_type_variables (given : inputs) =
       List.Assoc.find given.procedure_signatures procedure ~equal:String.equal)
   |> Option.value_map ~default:[] ~f:(fun signature -> signature.procedure_variables)
 
-(** Resolve local annotation variables through the expected value type. A name stands for
-    its first variable: the procedure's, then its worker's, which precede those of the
-    other workers sharing its functor. *)
+(** The type variables that annotations in [given] name. A name stands for its first
+    variable: the procedure's, then its worker's, which precede those of the other workers
+    sharing its functor. *)
+let annotation_variables (given : inputs) =
+  source_type_variables given
+  @ List.filter_map given.types ~f:(fun data ->
+      Option.bind data.Datatypes.variable ~f:(fun variable ->
+          match Types.get_desc variable with
+          | Tvar _ | Tunivar _ ->
+              Some (Polymorphic_functions.variable_name variable, variable)
+          | _ -> None))
+  |> List.stable_dedup ~compare:(fun (left, _) (right, _) -> String.compare left right)
+
+(** Resolve local annotation variables through the expected value type. *)
 let source_type ?expected (given : inputs) ~at annotation =
-  let variables =
-    source_type_variables given
-    @ List.filter_map given.types ~f:(fun data ->
-        Option.bind data.Datatypes.variable ~f:(fun variable ->
-            match Types.get_desc variable with
-            | Tvar _ -> Some (Polymorphic_functions.variable_name variable, variable)
-            | _ -> None))
-    |> List.stable_dedup ~compare:(fun (left, _) (right, _) -> String.compare left right)
-  in
+  let variables = annotation_variables given in
   match (Source.ocaml_type ~variables given.env ~at annotation, expected) with
   | Ok typ, _ -> Ok typ
   | Error error, None -> Error error

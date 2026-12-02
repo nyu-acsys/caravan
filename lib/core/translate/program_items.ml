@@ -387,21 +387,98 @@ let captured_parameters ?(also = []) ~(outer : func) ~outer_bound ~own ~excluded
   in
   Ok (captured, parameters)
 
+type callee = {
+  callee_paths : Path.t list;
+  callee_contract : S.contract option;
+  callee_parameter_names : string option list;  (** By position. *)
+  callee_parameters : (string * Types.type_expr * Location.t) list;
+      (** The named parameters, with their types and locations. *)
+  callee_scheme : Types.type_expr;
+}
+(** A function that calls may pass lambdas to: one of the program, or of a library. *)
+
+let callee_of_func (f : func) =
+  {
+    callee_paths = f.paths;
+    callee_contract = f.contract;
+    callee_parameter_names =
+      List.map f.params ~f:(fun p ->
+          match p.Typedtree.fp_kind with
+          | Tparam_pat { pat_desc = Tpat_var (x, _, _); _ } -> Some (Ident.name x)
+          | _ -> None);
+    callee_parameters = Callback_lifting.named_parameters f.params;
+    callee_scheme = f.scheme_type;
+  }
+
+(** The functions of [libraries] whose contracts have callback clauses, as callees: their
+    parameters are named by their contracts' headers. *)
+let library_callees env (libraries : Library_modules.t list) =
+  let* callees =
+    all libraries ~f:(fun lib ->
+        let* contracts = library_contracts lib in
+        Ok
+          (List.filter_map contracts ~f:(fun (name, (contract, _)) ->
+               if List.is_empty contract.S.callbacks then None
+               else
+                 let path = Path.Pdot (lib.library_path, name) in
+                 let declaration = Env.find_value path env in
+                 let rec arguments (typ : Types.type_expr) =
+                   match Types.get_desc typ with
+                   | Tarrow (_, argument, result, _) -> argument :: arguments result
+                   | Tpoly (typ, []) -> arguments typ
+                   | _ -> []
+                 in
+                 let names =
+                   Option.value_map contract.header ~default:[] ~f:(fun h ->
+                       List.filter_map h.S.hd_args ~f:(function
+                         | S.Lvar id -> Some (Some id)
+                         | Lwild | Lunit _ -> Some None
+                         | Lghost _ -> None))
+                 in
+                 Some
+                   {
+                     callee_paths = [ path ];
+                     callee_contract = Some contract;
+                     callee_parameter_names =
+                       List.map names ~f:(Option.map ~f:(fun (id : S.id) -> id.pid_str));
+                     callee_parameters =
+                       List.filter_map
+                         (List.zip_exn
+                            (List.take names
+                               (List.length (arguments declaration.val_type)))
+                            (List.take
+                               (arguments declaration.val_type)
+                               (List.length names)))
+                         ~f:(fun (name, typ) ->
+                           Option.map name ~f:(fun (id : S.id) ->
+                               (id.pid_str, typ, id.pid_loc)));
+                     callee_scheme = declaration.val_type;
+                   })))
+  in
+  Ok (List.concat callees)
+
 (** The lambdas that the application [e] of [path] passes for callback parameters of a
     function among [callees], with the callee's callback clause for each. *)
-let callback_lambdas ~(callees : func list) (e : Typedtree.expression) path callee_type
+let callback_lambdas ~(callees : callee list) (e : Typedtree.expression) path callee_type
     arguments =
-  match List.find callees ~f:(fun f -> List.mem f.paths path ~equal:Path.same) with
+  let path =
+    Result.ok (Source.normalize_value_path e.exp_env ~at:e.exp_loc path)
+    |> Option.value ~default:path
+  in
+  match
+    List.find callees ~f:(fun callee ->
+        List.mem callee.callee_paths path ~equal:Path.same)
+  with
   | None -> []
   | Some callee ->
       let clauses =
-        Option.value_map callee.contract ~default:[] ~f:(fun c -> c.S.callbacks)
+        Option.value_map callee.callee_contract ~default:[] ~f:(fun c -> c.S.callbacks)
       in
-      let parameter_names =
-        List.map callee.params ~f:(fun p ->
-            match p.Typedtree.fp_kind with
-            | Tparam_pat { pat_desc = Tpat_var (x, _, _); _ } -> Some (Ident.name x)
-            | _ -> None)
+      let parameter_names = callee.callee_parameter_names in
+      let expressions =
+        List.filter_map arguments ~f:(function
+          | _, Typedtree.Arg argument -> Some argument
+          | _, Omitted () -> None)
       in
       List.filter_mapi arguments ~f:(fun i (_, argument) ->
           match (argument, List.nth parameter_names i) with
@@ -411,7 +488,13 @@ let callback_lambdas ~(callees : func list) (e : Typedtree.expression) path call
                   Option.bind clause.callback_contract.header ~f:(fun h ->
                       Option.some_if
                         (String.equal h.S.hd_name.pid_str name)
-                        (e, callee_type, lambda, callee, clause)))
+                        ( e,
+                          callee_type,
+                          lambda,
+                          Callback_lifting.lambda_extent ~call:e.exp_loc expressions
+                            lambda,
+                          callee,
+                          clause )))
           | _ -> None)
 
 (** The lambda [lambda] passed at the application [e] for [callee]'s callback [clause],
@@ -420,7 +503,8 @@ let lift_lambda ~source ~(outer : func) ~outer_bound annotations
     ( (e : Typedtree.expression),
       callee_type,
       (lambda : Typedtree.expression),
-      (callee : func),
+      (extent : Location.t),
+      (callee : callee),
       (clause : S.callback) ) =
   let* params, body =
     match function_parts lambda with
@@ -430,12 +514,12 @@ let lift_lambda ~source ~(outer : func) ~outer_bound annotations
   let* params, body = Optional_parameters.lower params body in
   let* choices =
     Callback_lifting.choices_with_defaults annotations ~at:e.exp_loc
-      ~given:(Option.value_map callee.contract ~default:[] ~f:(fun c -> c.S.given))
+      ~given:(Option.value_map callee.callee_contract ~default:[] ~f:(fun c -> c.S.given))
   in
   let* () =
     match
       List.find
-        (Option.value_map callee.contract ~default:[] ~f:(fun c -> c.S.given))
+        (Option.value_map callee.callee_contract ~default:[] ~f:(fun c -> c.S.given))
         ~f:(fun g ->
           not
             (List.exists choices.choices ~f:(fun c ->
@@ -450,7 +534,7 @@ let lift_lambda ~source ~(outer : func) ~outer_bound annotations
   (* The caller's variables that only the choices or the proof steps in the lambda name
      are captured too, unless the carried value's pattern binds them. *)
   let carried = Option.value_map choices.choices_carried ~default:[] ~f:S.pat_names in
-  let* steps = Callback_lifting.lambda_proof_names annotations ~at:lambda.exp_loc in
+  let* steps = Callback_lifting.lambda_proof_names annotations ~at:extent in
   let named =
     List.concat_map choices.choices ~f:(fun choice ->
         let parameters =
@@ -473,16 +557,16 @@ let lift_lambda ~source ~(outer : func) ~outer_bound annotations
   let name = outer.raven_name ^ "$callback" in
   (* The arguments that given predicates take first: the environments, the carried value. *)
   let parameters =
-    Option.value_map callee.contract ~default:[] ~f:(fun c ->
+    Option.value_map callee.callee_contract ~default:[] ~f:(fun c ->
         List.map (S.callback_parameters c) ~f:(fun p -> p.S.pid_str))
     @ [ S.carried_name ]
   in
   (* The callee's type variables, as this call instantiates them. *)
   let* bindings =
-    let* scheme = Polymorphic_functions.discover ~at:e.exp_loc callee.scheme_type in
+    let* scheme = Polymorphic_functions.discover ~at:e.exp_loc callee.callee_scheme in
     let* arguments =
       Polymorphic_functions.instantiate ~at:e.exp_loc scheme
-        ~declaration:callee.scheme_type ~occurrence:callee_type
+        ~declaration:callee.callee_scheme ~occurrence:callee_type
     in
     Ok
       (List.filter_map (List.zip_exn scheme.variables arguments)
@@ -493,14 +577,14 @@ let lift_lambda ~source ~(outer : func) ~outer_bound annotations
            | _ -> None))
   in
   let* _, clause_contract =
-    Callback_lifting.outer_names ~contract:callee.contract ~params:callee.params
-      clause.callback_contract
+    Callback_lifting.outer_names ~contract:callee.callee_contract
+      ~parameters:callee.callee_parameters clause.callback_contract
   in
   let contract =
     Callback_lifting.lifted_contract ~name:(Ident.name id)
       ~captured:(List.map captured ~f:Ident.name)
       ~parameters
-      ~given:(Option.value_map callee.contract ~default:[] ~f:(fun c -> c.S.given))
+      ~given:(Option.value_map callee.callee_contract ~default:[] ~f:(fun c -> c.S.given))
       ~bindings ~choices clause_contract
   in
   Ok
@@ -520,7 +604,7 @@ let lift_lambda ~source ~(outer : func) ~outer_bound annotations
       name_loc = lambda.exp_loc;
       contract = Some contract;
       contract_origin = None;
-      next = None;
+      next = Some { extent with loc_start = extent.loc_end };
       prefix = [];
       prefix_count = 0;
       captured;
@@ -534,7 +618,7 @@ let lift_lambda ~source ~(outer : func) ~outer_bound annotations
     their contracts in [annotations]: one after the function's definition, before the
     expression it is local to. A function that [continues] [outer] takes [outer]'s
     parameters first and has its contract too; another may not use [outer]'s variables. *)
-let local_functions ?(callees = []) ~source (outer : func)
+let local_functions ?(callees : callee list = []) ~source (outer : func)
     (annotations : Annotation.t list) =
   let found = ref [] in
   let lambdas = ref [] in
@@ -894,6 +978,20 @@ let access_annotations ~libraries ?(checked = []) source typed annotations ~func
       "Ghost.scope must follow an ordinary field or array access, an Atomic access or a \
        checked procedure call"
 
+(** The value paths that [body] refers to, with their locations. *)
+let body_references body =
+  let paths = ref [] in
+  let expr iterator (e : Typedtree.expression) =
+    (match e.exp_desc with
+    | Texp_ident (path, _, _) -> paths := (e.exp_env, e.exp_loc, path) :: !paths
+    | _ -> ());
+    Tast_iterator.default_iterator.expr iterator e
+  in
+  let iterator = { Tast_iterator.default_iterator with expr } in
+  iterator.expr iterator body;
+  all !paths ~f:(fun (env, at, path) ->
+      Result.map (Source.normalize_value_path env ~at path) ~f:(fun path -> (at, path)))
+
 (** The functions of [funcs] that must be pure: those that contracts call or say are
     [pure], and the functions these call. *)
 let pure_functions ?(required = []) (funcs : func list) =
@@ -943,28 +1041,16 @@ let pure_functions ?(required = []) (funcs : func list) =
   in
   let is_in set f = List.exists set ~f:(fun g -> Ident.same g.id f.id) in
   let references body =
-    let paths = ref [] in
-    let expr iterator (e : Typedtree.expression) =
-      (match e.exp_desc with
-      | Texp_ident (path, _, _) -> paths := (e.exp_env, e.exp_loc, path) :: !paths
-      | _ -> ());
-      Tast_iterator.default_iterator.expr iterator e
-    in
-    let iterator = { Tast_iterator.default_iterator with expr } in
-    iterator.expr iterator body;
-    all !paths ~f:(fun (env, at, path) ->
-        let* path = Source.normalize_value_path env ~at path in
-        let* () =
-          match path with
-          | Path.Pdot _
-            when List.exists funcs ~f:(fun target ->
-                     (not (List.is_empty target.signature_sites))
-                     && (not (List.mem required target.id ~equal:Ident.same))
-                     && List.mem target.paths path ~equal:Path.same) ->
-              unsupported at "A pure call through a constrained module signature"
-          | _ -> Ok ()
-        in
-        Ok path)
+    let* references = body_references body in
+    all references ~f:(fun (at, path) ->
+        match path with
+        | Path.Pdot _
+          when List.exists funcs ~f:(fun target ->
+                   (not (List.is_empty target.signature_sites))
+                   && (not (List.mem required target.id ~equal:Ident.same))
+                   && List.mem target.paths path ~equal:Path.same) ->
+            unsupported at "A pure call through a constrained module signature"
+        | _ -> Ok path)
   in
   let rec close set =
     let* called = all set ~f:(fun f -> references f.body) in
@@ -977,6 +1063,40 @@ let pure_functions ?(required = []) (funcs : func list) =
     if List.is_empty added then Ok set else close (set @ added)
   in
   close seeds
+
+(** Whether the body of [f] has proof code, by [annotations]: then its function's contract
+    is trusted, as its procedure proves it. *)
+let has_proof_code (annotations : Annotation.t list) (f : func) =
+  let ends =
+    Option.value_map f.next ~default:f.loc.loc_end ~f:(fun next -> next.loc_start)
+  in
+  f.manual
+  || List.exists annotations ~f:(fun annotation ->
+      (match Annotation.kind annotation with Proof | Ghost | Scope -> true | _ -> false)
+      && String.equal annotation.loc.loc_start.pos_fname f.loc.loc_start.pos_fname
+      && annotation.loc.loc_start.pos_cnum >= f.loc.loc_start.pos_cnum
+      && annotation.loc.loc_end.pos_cnum <= ends.pos_cnum)
+
+(** Whether [f] calls itself, through the functions of [funcs]. *)
+let recursive (funcs : func list) (f : func) =
+  let rec reaches seen = function
+    | [] -> Ok false
+    | g :: rest ->
+        let* called = body_references g.body in
+        let called = List.map called ~f:snd in
+        let callees =
+          List.filter funcs ~f:(fun h ->
+              List.exists h.paths ~f:(fun path -> List.mem called path ~equal:Path.same))
+        in
+        if List.exists callees ~f:(fun h -> Ident.same h.id f.id) then Ok true
+        else
+          let fresh =
+            List.filter callees ~f:(fun h ->
+                not (List.exists seen ~f:(fun s -> Ident.same s.id h.id)))
+          in
+          reaches (seen @ fresh) (rest @ fresh)
+  in
+  reaches [ f ] [ f ]
 
 (** How a predicate is defined: by a body; as a direct invariant; as an invariant in terms
     of its state's fields; or as a view of an invariant's state. *)
@@ -2134,16 +2254,11 @@ let prepare_callable ?(validate = false) ?raising ctx ~(at : Location.t) ~args ~
                Option.map p.S.implicit_type ~f:(fun pty -> (p, pty)))))
       ~f:(fun ((p : S.implicit_param), pty) ->
         let at = p.implicit_name.pid_loc in
-        let variables =
-          List.filter_map env.ctx.given.types ~f:(fun data ->
-              Option.bind data.Datatypes.variable ~f:(fun variable ->
-                  match Types.get_desc variable with
-                  | Tvar (Some name) | Tunivar (Some name) -> Some (name, variable)
-                  | _ -> None))
-        in
         let* t =
           State.of_result
-            (Source.ocaml_type ~variables ~closed:false env.ctx.given.env ~at pty)
+            (Source.ocaml_type
+               ~variables:(annotation_variables env.ctx.given)
+               ~closed:false env.ctx.given.env ~at pty)
         in
         let* typ = State.typ env.ctx ~at t in
         let+ raven = State.fresh p.implicit_name.pid_str in
@@ -2214,6 +2329,15 @@ let prepare_callable ?(validate = false) ?raising ctx ~(at : Location.t) ~args ~
             (List.map atomic_raises ~f:(fun (p, t) -> (p, Some t)))
             (State.Raises [])))
   in
+  (* Implicit parameters standing for the function's values are in their types' ranges. *)
+  let values = Callback_lifting.value_implicits contract in
+  let value_implicits =
+    List.filter implicit ~f:(fun (x, _, _, _, _) -> List.mem values x ~equal:String.equal)
+  in
+  let* () =
+    State.iter value_implicits ~f:(fun (_, _, t, _, _) ->
+        State.note_domain ctx.given.types t)
+  in
   let+ opens = contract_opens env contract in
   let ensures = List.map logical_ensures ~f:R.Spec.make in
   let input_domains =
@@ -2222,13 +2346,10 @@ let prepare_callable ?(validate = false) ?raising ctx ~(at : Location.t) ~args ~
           (if marked then Predef.type_option typ else typ)
           (R.Expr.var ~loc:l (Translate_context.name ~loc:l raven)))
   in
-  let values = Callback_lifting.value_implicits contract in
   let implicit_domains =
-    List.filter_map implicit ~f:(fun (x, raven, t, _, _) ->
-        if not (List.mem values x ~equal:String.equal) then None
-        else
-          Datatypes.admissible ~loc:l ctx.given.types t
-            (R.Expr.var ~loc:l (Translate_context.name ~loc:l raven)))
+    List.filter_map value_implicits ~f:(fun (_, raven, t, _, _) ->
+        Datatypes.admissible ~loc:l ctx.given.types t
+          (R.Expr.var ~loc:l (Translate_context.name ~loc:l raven)))
   in
   let in_range = List.map (input_domains @ implicit_domains) ~f:R.Spec.make in
   let result_domain =
@@ -2659,11 +2780,12 @@ let callback_raising (callback : Polymorphic_functions.callback) =
 let callback_interface_name (worker : Polymorphic_functions.t) =
   worker.name ^ "$Callbacks"
 
-(** The interface of the closure modules of [worker], the worker of [f], translated in
-    [given], the context of [f]'s procedure: the value dictionaries of its type variables,
-    its callbacks' environment types, [f]'s given predicates, and each callback's
-    procedure, which takes the closure's environment first. *)
-let callback_interface ~(given : inputs) (f : func) (worker : Polymorphic_functions.t) =
+(** The interface of the closure modules of [worker], whose function has [contract],
+    translated in [given], the context of its procedure: the value dictionaries of its
+    type variables, its callbacks' environment types, the contract's given predicates, and
+    each callback's procedure, which takes the closure's environment first. *)
+let callback_interface ~(given : inputs) ~(contract : S.contract option)
+    (worker : Polymorphic_functions.t) =
   let open State.Syntax in
   let l = loc worker.loc in
   let interface = callback_interface_name worker in
@@ -2705,7 +2827,7 @@ let callback_interface ~(given : inputs) (f : func) (worker : Polymorphic_functi
   in
   let* predicates =
     State.all
-      (Option.value_map f.contract ~default:[] ~f:(fun c -> c.S.given))
+      (Option.value_map contract ~default:[] ~f:(fun c -> c.S.given))
       ~f:(fun (declaration : S.given) ->
         let key = declaration.given_name.pid_str in
         let _, parameter_types = List.Assoc.find_exn preds key ~equal:String.equal in

@@ -19,7 +19,6 @@ type library_proof = {
   proof_file : string;
   proof_text : string;
   proof_declarations : S.proof_decl list;
-  proof_checked : bool;
 }
 
 type library = {
@@ -190,9 +189,7 @@ let library_proof_for_owner source owner =
                 (Option.exists proof.proof_owner ~f:(Path.same owner))
                 (library, proof))))
 
-let trusted_proof source owner =
-  Option.exists (library_proof_for_owner source owner) ~f:(fun (_, proof) ->
-      not proof.proof_checked)
+let trusted_proof source owner = Option.is_some (library_proof_for_owner source owner)
 
 let library_model source path =
   List.find_map source.libraries ~f:(fun library ->

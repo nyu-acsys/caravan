@@ -24,7 +24,7 @@ type t = {
       (** The predicates, each with the predicates holding parts of it. *)
   lemma_members : R.Callable.t list;
   logical_members : R.Member.t list;
-  pure_funcs : (Procedures.func * R.Callable.t) list;
+  pure_funcs : (Procedures.func * R.Member.t) list;
   procs : (Procedures.func * R.Callable.t) list;
   task_members : (string * R.Member.t list * string list) list;
   callback_interfaces : (string * R.Member.t list) list;
@@ -341,6 +341,8 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
                             ~owner:(String.split worker.name ~on:'.')
                             ~parameter:("A" ^ Int.to_string index)
                             ~at:worker.loc)
+                      @ (if List.is_empty worker.callbacks then []
+                         else Program_declarations.callback_types worker)
                       @ types
                     in
                     {
@@ -372,6 +374,20 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
                        Signature_contract.lowerable
                          ~value_paths:(Library_modules.value_paths lib)
                          source signature ~environment contract))
+              in
+              (* A function with callbacks has its given predicates and the interface of
+                 its closures. *)
+              let* given =
+                State.of_result
+                  (with_contract_given_predicates ctx.given contract ~environment)
+              in
+              let ctx = { ctx with given } in
+              let* interface =
+                match worker with
+                | Some worker when not (List.is_empty worker.callbacks) ->
+                    let+ members = callback_interface ~given ~contract worker in
+                    [ (worker.name, members) ]
+                | _ -> State.return []
               in
               (* One that may raise raises what its contract declares. *)
               let raising =
@@ -426,8 +442,8 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
                     R.Member.free (R.Member.callable member))
               in
               begin match worker with
-              | None -> (members, [])
-              | Some worker -> ([], [ (worker.name, members) ])
+              | None -> (members, [], interface)
+              | Some worker -> ([], [ (worker.name, members) ], interface)
               end)
         in
         let ordinary_predicates =
@@ -441,14 +457,18 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
             | _, None -> None)
         in
         ( lib,
-          ordinary_predicates @ List.concat_map value_members ~f:fst,
-          predicate_workers @ List.concat_map value_members ~f:snd ))
+          ordinary_predicates @ List.concat_map value_members ~f:(fun (m, _, _) -> m),
+          predicate_workers @ List.concat_map value_members ~f:(fun (_, w, _) -> w),
+          List.concat_map value_members ~f:(fun (_, _, i) -> i) ))
   in
   let library_modules =
-    List.map library_emissions ~f:(fun (library, members, _) -> (library, members))
+    List.map library_emissions ~f:(fun (library, members, _, _) -> (library, members))
   in
   let library_worker_members =
-    List.concat_map library_emissions ~f:(fun (_, _, workers) -> workers)
+    List.concat_map library_emissions ~f:(fun (_, _, workers, _) -> workers)
+  in
+  let library_callback_interfaces =
+    List.concat_map library_emissions ~f:(fun (_, _, _, interfaces) -> interfaces)
   in
   let checked_predicates predicates =
     List.filter predicates ~f:(fun (key, _) ->
@@ -2594,6 +2614,18 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
         | _ ->
             let* environment = State.of_result (body_environment f) in
             let f = { f with environment } in
+            (* With proof code, its procedure proves the contract that its function then
+               assumes; a recursive one's variant shows that the function terminates. *)
+            let proved = Program_items.has_proof_code annotations f in
+            let* () =
+              if not proved then State.return ()
+              else
+                let* recursive = State.of_result (Program_items.recursive funcs f) in
+                State.of_result
+                  (Variants.require ~what:"pure function with proof code" ~recursive
+                     ~at:f.name_loc
+                     (Option.value_map f.contract ~default:[] ~f:(fun c -> c.S.variant)))
+            in
             let data, predicates, _, pure_functions, spec_funcs, proof_support =
               body_context f
             in
@@ -2616,7 +2648,8 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
                   (Program_declarations.enclosing_worker polymorphic_functions f)
                 f
             in
-            Some (f, member))
+            let member = R.Member.callable member in
+            Some (f, if proved then R.Member.free member else member))
   in
   (* The procedures that may raise, with what they may raise. *)
   let translated =
@@ -3023,11 +3056,13 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
           when (not (List.is_empty worker.callbacks))
                && Ident.same worker.Polymorphic_functions.id f.id ->
             let* given = State.of_result (with_given_predicates given f) in
-            let+ interface = callback_interface ~given f worker in
+            let+ interface = callback_interface ~given ~contract:f.contract worker in
             Some (worker.name, interface)
         | _ -> State.return None)
   in
-  let callback_interfaces = List.filter_opt callback_interfaces in
+  let callback_interfaces =
+    List.filter_opt callback_interfaces @ library_callback_interfaces
+  in
   let* closures, state =
     let requests = state.State.tables.closure_requests in
     State.run_from state

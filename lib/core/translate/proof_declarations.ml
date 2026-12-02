@@ -331,9 +331,9 @@ let check_lemma_recursion ?(resolve = fun _ q -> qualid_key q) declarations =
   in
   Result.all_unit
     (List.map declarations ~f:(function
-      | S.Proof_lemma { lemma_name; lemma_variant = []; _ } when cyclic lemma_name.pid_str
-        ->
-          error lemma_name.pid_loc "A recursive lemma needs a variant"
+      | S.Proof_lemma { lemma_name; lemma_variant; _ } ->
+          Variants.require ~what:"lemma" ~recursive:(cyclic lemma_name.pid_str)
+            ~at:lemma_name.pid_loc lemma_variant
       | _ -> Ok ()))
 
 (** Checked proof declarations share logical types, but introduce no runtime code. *)
@@ -444,7 +444,7 @@ let proof_lemma types ~shared ~ocaml_env ~preds ~spec_funcs ~proof_lemmas ~proof
             let+ value = formula env t in
             R.Spec.make ~triggers value)
       in
-      let* decreases = State.all lemma_variant ~f:(formula env) in
+      let* decreases = Variants.decreases env lemma_variant in
       let* opens =
         match lemma_opens with
         | None -> State.return None
@@ -1210,10 +1210,12 @@ let proof_function types ~shared ~ocaml_env ~preds ~spec_funcs ~proof_support ?m
       let open State.Syntax in
       let l = loc function_name.pid_loc in
       let* () =
-        if function_recursive && List.is_empty function_variant then
+        let* () =
           State.of_result
-            (error function_name.pid_loc "A recursive logical function needs a variant")
-        else if function_recursive && List.is_empty function_params then
+            (Variants.require ~what:"logical function" ~recursive:function_recursive
+               ~at:function_name.pid_loc function_variant)
+        in
+        if function_recursive && List.is_empty function_params then
           State.of_result
             (error function_name.pid_loc "A recursive logical definition needs parameters")
         else if (not function_recursive) && not (List.is_empty function_variant) then
@@ -1281,7 +1283,7 @@ let proof_function types ~shared ~ocaml_env ~preds ~spec_funcs ~proof_support ?m
              declaration)
       in
       let* body = formula env function_body in
-      let* decreases = State.all function_variant ~f:(formula env) in
+      let* decreases = Variants.decreases env function_variant in
       let+ result = State.fresh "result" in
       let member =
         ident ~loc:l (Option.value member_name ~default:function_name.pid_str)

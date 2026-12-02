@@ -10,8 +10,8 @@ proof has_negative values =
     given inv seen = true
     given abort e = e = Stop
 
-proof has_negative_default values =
-  at (iter (fun v -> if v < 0 then raise Stop else ()) values)
+proof touch_all values =
+  at (iter (fun _ -> ()) values)
     given inv seen = true
 
 proof last_before_negative values =

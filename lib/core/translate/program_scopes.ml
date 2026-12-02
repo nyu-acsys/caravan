@@ -314,9 +314,11 @@ let run (source : Source.t) : (t, error) Result.t =
       List.iter lib.Library_modules.signature.signature_types ~f:(fun (name, _) ->
           Fresh_names.reserve [ lib.library_name ^ "_" ^ name ]));
   let* types, funcs = items ~libraries source inventory in
-  let* lifted =
-    all funcs ~f:(fun f -> local_functions ~callees:funcs ~source f annotations)
+  let* callees =
+    Result.map (library_callees source.env libraries) ~f:(fun library ->
+        List.map funcs ~f:callee_of_func @ library)
   in
+  let* lifted = all funcs ~f:(fun f -> local_functions ~callees ~source f annotations) in
   let lifted =
     List.map (List.concat lifted) ~f:(fun f ->
         { f with raven_name = Fresh_names.fresh f.raven_name })

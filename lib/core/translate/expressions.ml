@@ -608,7 +608,7 @@ and expr_body ~tail ~keep_scope ~raw (ctx : context) (e : Typedtree.expression) 
       if stdlib_list_fold_left normalized then fold_left ctx e args
       else
         let* args = State.of_result (supplied_args ~at args) in
-        begin match (callback_call ctx path, closure_worker ctx path) with
+        begin match (callback_call ctx path, closure_worker ctx normalized) with
         | Some (target, outer), _ ->
             (* The callback takes the function's values that its clause names. *)
             let* env = scope_env ctx in
@@ -619,7 +619,7 @@ and expr_body ~tail ~keep_scope ~raw (ctx : context) (e : Typedtree.expression) 
             in
             call ~trailing ctx e target (callee :: args)
         | None, Some worker ->
-            closure_application ctx e path declaration callee.exp_type worker args
+            closure_application ctx e normalized declaration callee.exp_type worker args
         | None, None -> apply ctx e path declaration callee.exp_type args
         end
   | Texp_apply _ -> State.of_result (unsupported at "This application")
@@ -2076,7 +2076,7 @@ and closure_application ctx (e : Typedtree.expression) path
           | Some ({ exp_desc = Texp_function _; _ } as lambda) ->
               State.of_result
                 (Callback_lifting.lambda_proof_names ctx.given.annotations
-                   ~at:lambda.exp_loc)
+                   ~at:(Callback_lifting.lambda_extent ~call:e.exp_loc args lambda))
           | _ -> State.return [])
     in
     let* env = scope_env ctx in
@@ -2301,10 +2301,69 @@ and callback_call ctx path =
               Option.to_list carried @ callback.callback_outer ))
   | _ -> None
 
+(** The implicit arguments that the annotation of the call [e] of [f] names,
+    [with { x = t }], in the order of [f]'s implicit parameters, up to the last one named.
+    One not named before it is the carried value, which the caller passes on, or an error.
+*)
+and named_implicit_arguments ctx (e : Typedtree.expression) f =
+  let* choices =
+    State.of_result (Callback_lifting.choices ctx.given.annotations ~at:e.exp_loc)
+  in
+  match Option.value_map choices ~default:[] ~f:(fun c -> c.S.choices_implicit) with
+  | [] -> State.return []
+  | named ->
+      let* (s : State.state) = State.get in
+      (* Inside a worker, calls name its procedures relative to its namespace. *)
+      let* parameters =
+        State.of_result
+          (Report.expect ~at:e.exp_loc
+             "The implicit parameters of a procedure translated before this call"
+             (List.find_map
+                [ f; String.concat ~sep:"." (ctx.given.primitive_namespace @ [ f ]) ]
+                ~f:(List.Assoc.find s.tables.procedure_implicits ~equal:String.equal)))
+      in
+      let* () =
+        State.iter named ~f:(fun ((x : S.id), _) ->
+            if List.mem parameters x.pid_str ~equal:String.equal then State.return ()
+            else
+              State.of_result
+                (error x.pid_loc
+                   (Printf.sprintf "%s is not an implicit parameter of this call's target"
+                      x.pid_str)))
+      in
+      let position x =
+        Option.value_map
+          (List.findi parameters ~f:(fun _ y -> String.equal x y))
+          ~default:0 ~f:fst
+      in
+      let up_to =
+        List.filter parameters ~f:(fun x ->
+            List.exists named ~f:(fun ((y : S.id), _) -> position y.pid_str >= position x))
+      in
+      let* env = scope_env ctx in
+      State.all up_to ~f:(fun x ->
+          match List.find named ~f:(fun ((y : S.id), _) -> String.equal x y.pid_str) with
+          | Some (_, value) -> Spec_terms.formula env value
+          | None when String.equal x S.carried_name ->
+              Spec_terms.formula env
+                (S.mk_term (Tvar (Qid (S.mk_id ~loc:e.exp_loc x))) e.exp_loc)
+          | None ->
+              State.of_result
+                (error e.exp_loc
+                   (Printf.sprintf
+                      "Name the implicit argument %s too, which precedes those this call \
+                       names"
+                      x)))
+
 (** The call of the top-level function [f] with [args], in [e]: a statement, whose result
     is kept in a variable unless it is unit. *)
 and call ?actual_target ?type_instance ?universal ?(supplied = []) ?(trailing = []) ctx
     (e : Typedtree.expression) f (ocaml_args : Typedtree.expression list) =
+  let* trailing =
+    match trailing with
+    | _ :: _ -> State.return trailing
+    | [] -> named_implicit_arguments ctx e f
+  in
   let* signature =
     match List.Assoc.find ctx.given.procedure_signatures f ~equal:String.equal with
     | None -> State.return None

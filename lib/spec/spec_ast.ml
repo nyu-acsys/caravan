@@ -296,8 +296,12 @@ type callback_choice = {
 type callback_choices = {
   choices_carried : pat option;  (** The carried value at the call: [with carried p]. *)
   choices : callback_choice list;
+  choices_implicit : (id * term) list;
+      (** Implicit arguments that the call passes, where inference cannot find them:
+          [with { seen = seen @ [x] }]. *)
 }
-(** The choices at a call of a function with callback contracts. *)
+(** The annotations of a call: its choices for a function with callback contracts, and
+    implicit arguments. *)
 
 type loop_spec = {
   invariants : term list;
@@ -490,6 +494,7 @@ and step_action =
   | Initializes  (** The ghost fields of an allocation, [initializes [...]]. *)
   | Loop  (** An invariant at the first expression of a loop body. *)
   | Choices  (** The caller's choices for a higher-order call: [given inv seen = t]. *)
+  | Return  (** Ghost code at a lambda's return, [on return e]. *)
 
 and outline = {
   outline_name : id;

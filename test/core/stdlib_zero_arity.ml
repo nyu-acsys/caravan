@@ -6,7 +6,7 @@ let get = function Ok value -> value | Error error -> failwith error.C.Report.me
 
 let () =
   let source =
-    get (C.Source.load ~check_standard_library:true "caravan/stdlib/check.ml")
+    get (C.Source.load ~origin:(Standard_module "Seq") "caravan/stdlib/seq.ml")
   in
   let runtime_env = Compmisc.initial_env () in
   let bindings =

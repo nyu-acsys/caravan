@@ -685,6 +685,11 @@ anchor_nonident_token:
 
 step_action:
 | scope_expression { (Wrapped_scope, mk_loc $loc) }
+| ON r = lident e = proof_nonseq
+    { if r.pid_str <> "return" then
+        raise (Syntax_error (r.pid_loc, "Expected on return"));
+      ignore e;
+      (Return, mk_loc $loc(e)) }
 | INVARIANT term loption(ghost_witnesses) { (Loop, mk_loc $loc) }
 | INVARIANT LEFTPAR FUN nonempty_list(pat_arg) ARROW term RIGHTPAR
     { (Loop, mk_loc $loc) }
@@ -1127,11 +1132,13 @@ callback_choices:
 ;
 
 choices_body:
-| cs = callback_choice+ { { choices_carried = None; choices = cs } }
+| cs = callback_choice+ { { choices_carried = None; choices = cs; choices_implicit = [] } }
 | WITH s = lident carried = pat_arg cs = callback_choice+
     { if s.pid_str <> "carried" then
         raise (Syntax_error (s.pid_loc, "Expected with carried followed by a pattern"));
-      { choices_carried = Some carried; choices = cs } }
+      { choices_carried = Some carried; choices = cs; choices_implicit = [] } }
+| ws = ghost_witnesses cs = callback_choice*
+    { { choices_carried = None; choices = cs; choices_implicit = ws } }
 ;
 
 callback_choice:
