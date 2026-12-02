@@ -68,7 +68,7 @@ jobs:
         with:
           ocaml-compiler: "5.5"
 
-      - run: opam install -y dune ocamlformat.0.29.0
+      - run: opam install -y dune ocamlformat.0.30.0
 
       - run: opam exec -- dune build @fmt
 

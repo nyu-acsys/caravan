@@ -1,10 +1,7 @@
 type 'a t = 'a Atomic.t
 
 let make value =
-  let cell =
-    Atomic.make value
-    (*@ initializes [Ghost.init saved value] *)
-  in
+  let cell = Atomic.make value (*@ initializes [Ghost.init saved value] *) in
   cell
 (*@ result = make value
     ensures own result value && own (Ghost.at saved result) value *)

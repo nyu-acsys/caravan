@@ -13,9 +13,9 @@ Atomic contracts the translation cannot meet; each file has its own run.
   Type Error: Only a read can linearize by its value.
   [1]
   $ caravan --shh atomic_contract_error_3.ml
-  [Error] File "atomic_contract_error_3.ml", line 6, column 2 to line 8, column 6:
-  6 |   while not (Atomic.compare_and_set l false true) do
-        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  [Error] File "atomic_contract_error_3.ml", line 5, columns 16-74:
+  5 | let acquire l = while not (Atomic.compare_and_set l false true) do () done
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   Unsupported Error: A loop in a function with an atomic contract, before it linearizes, is not supported yet.
   [1]
   $ caravan --shh atomic_contract_error_4.ml
