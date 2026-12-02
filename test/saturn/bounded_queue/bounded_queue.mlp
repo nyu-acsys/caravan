@@ -102,11 +102,9 @@ lemma observe_registry (key : Ghost.t) (waiting : Ghost.t finset) (reg : Ghost.t
 
 
 (* Queue witnesses: waiting and watching. *)
-predicate [@inline] waiting_state (q : 'a t) (key : Ghost.t)
+predicate waiting_state (q : 'a t) (key : Ghost.t)
     (waiting : Ghost.t finset) (watching : (Ghost.t, 'a node_info) map)
     (nodes : 'a node_info list) =
-  own (Ghost.at readers_auth key)
-    (Readers_auth.auth (Readers.set (registered waiting))) &&
   (forall reg : Ghost.t. Finset.mem reg waiting ->
     waiting_entry reg q key (Map.get watching reg) nodes)
 
@@ -818,6 +816,8 @@ invariant is_queue (queue : 'a t) (key [@implicit] : Ghost.t) =
   own ~release:s.head.incoming queue.head s.head.cell &&
   own ~release:s.tail.incoming queue.tail s.tail.cell &&
   chain s.nodes 0 s.head.position queue.capacity s.values s.cells &&
+  own (Ghost.at readers_auth key)
+    (Readers_auth.auth (Readers.set (registered s.waiting))) &&
   waiting_state queue key s.waiting s.watching s.nodes &&
   own ~fraction:Permission.half (Ghost.at contents key) s.values &&
   own (Ghost.at facts_auth key) (Fact_auth.auth (Facts.set (facts s.nodes s.head.position)))
@@ -908,6 +908,7 @@ lemma initialize_chain (q : 'a t) (nodes : 'a node_info list) (head : 'a node_in
     own ~release:tail.incoming q.tail tail.cell && chain nodes 0 0 q.capacity values cells)
   ensures (is_queue q key && queue q key values) =
   let key = allocate_contents q nodes 0 values in
+  fold waiting_state q key Finset.empty (Map.const head : (Ghost.t, 'a node_info) map) nodes;
   fold is_queue q key {nodes = nodes; head = head; tail = tail; values = values;
     cells = cells; waiting = Finset.empty; watching = (Map.const head : (Ghost.t, 'a node_info) map)};
   key
@@ -945,6 +946,7 @@ lemma initialize_queue (q : 'a t) (node : ('a, [ `Node ]) node) (channel : 'a li
         capacity = q.capacity; capacity_all = capacity_all;
         capacity_eligible = Set.singleton (capacity_event, q.capacity)};
        tail_values = []; tail_cells = Finset.empty};
+    fold waiting_state q key Finset.empty (Map.const info : (Ghost.t, 'a node_info) map) [info];
     fold is_queue q key {nodes = [info]; head = info; tail = info; values = [];
       cells = Finset.singleton node; waiting = Finset.empty;
       watching = (Map.const info : (Ghost.t, 'a node_info) map)};
@@ -1329,7 +1331,9 @@ proof result = atomic push_as [key : Ghost.t] [info : 'a node_info] [value : 'a]
   at (push_as t new_node old_tail mono) (fun invoke ->
     Push.delegate token invoke (key, info, value, candidate_capacity, candidate_counter));
   let successor = at ((get_next old_tail)[@occurrence 1]) (fun read ->
+    observe_fact key current.nodes current.head.position (Head_seen sampled);
     position_at t current sampled;
+    observe_fact key current.nodes current.head.position (Published info);
     let (following, state) = expose_at t current info in
     let result = read (state.channel, first_link following,
       state.released) in
@@ -1410,7 +1414,9 @@ proof result = atomic push_as [key : Ghost.t] [info : 'a node_info] [value : 'a]
         | Unit -> Push.commit token ()
         end;
         Stdlib_model.List.append_singleton current.nodes fresh;
+        unfold waiting_state t key current.waiting current.watching current.nodes;
         waiting_help t key current.waiting current.watching current.nodes fresh (current.values @ [value]);
+        fold waiting_state t key current.waiting current.watching (current.nodes @ [fresh]);
         grow_facts key current.nodes current.head.position (current.nodes @ [fresh]) current.head.position;
         issue_fact key (current.nodes @ [fresh]) current.head.position (Published fresh);
         fold is_queue t key {nodes = current.nodes @ [fresh]; values = current.values @ [value];
@@ -1432,7 +1438,9 @@ proof result = atomic push_as [key : Ghost.t] [info : 'a node_info] [value : 'a]
   let retry_info = at (get_next old_tail) (fun read ->
     let (_fresh, failed_next) = attempt in
     let remembered = match failed_next with None -> assert false | Some next -> next in
+    observe_fact key current.nodes current.head.position (Published remembered);
     position_at t current remembered;
+    observe_fact key current.nodes current.head.position (Published info);
     let (following, state) = expose_at t current info in
     let next = match following with [] -> assert false | next :: _ -> next in
     let result = read (state.channel, Link next.cell, state.released) in
@@ -1449,6 +1457,7 @@ proof result = atomic push_as [key : Ghost.t] [info : 'a node_info] [value : 'a]
   at (Atomic.compare_and_set t.tail old_tail new_node) Ghost.release_scope (fun cas ->
     let (fresh, _failed_next) = attempt in
     let result = cas fresh.incoming in
+    observe_fact key current.nodes current.head.position (Published fresh);
     position_at t current fresh;
     fold is_queue t key {tail = (if result then fresh else current.tail)};
     result);
@@ -1726,6 +1735,7 @@ proof result = atomic is_empty [key : Ghost.t] t
         no_values_at t current;
         Empty.abort token;
         false in
+    unfold waiting_state t key current.waiting current.watching current.nodes;
     let reg = Ghost.alloc [
       Ghost.init waiting_token token;
       Ghost.init waiting_done done_;
@@ -1734,11 +1744,14 @@ proof result = atomic is_empty [key : Ghost.t] t
     assert (not (Finset.mem reg current.waiting));
     fold waiting_registration reg t key {token = token; done_ = done_; retired = false};
     register_auth key current.waiting reg;
-    fold is_queue t key {waiting = Finset.union current.waiting (Finset.singleton reg);
-      watching = Map.set current.watching reg current.head};
+    let waiting = Finset.union current.waiting (Finset.singleton reg) in
+    let watching = Map.set current.watching reg current.head in
+    fold waiting_state t key waiting watching current.nodes;
+    fold is_queue t key {waiting = waiting; watching = watching};
     (result, (current.head, reg))) in
   at (fenceless_get_next head) (fun read ->
     observe_registry key current.waiting reg;
+    unfold waiting_state t key current.waiting current.watching current.nodes;
     assert (Map.get current.watching reg === sampled);
     let (following, state) = expose_at t current sampled in
     let result = read (state.channel, first_link following,
@@ -1765,6 +1778,7 @@ proof result = atomic is_empty [key : Ghost.t] t
     Ghost.write (Ghost.at waiting_retired reg) true;
     fold waiting_registration reg t key
       {token = saved_token; done_ = done_; retired = true};
+    fold waiting_state t key current.waiting current.watching current.nodes;
     result)
 
 
