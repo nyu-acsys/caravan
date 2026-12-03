@@ -64,6 +64,14 @@ let environment_type callback = "Env_" ^ callback.callback_name
 let callback_procedure worker callback =
   Printf.sprintf "%s.%s.call_%s" worker.name closure_parameter callback.callback_name
 
+(** The mask member of a closure module that bounds what the procedure of [callback]
+    opens. *)
+let mask_member callback = "mask_" ^ callback.callback_name
+
+(** The mask member of the closure module of [worker] for [callback]. *)
+let callback_mask worker callback =
+  Printf.sprintf "%s.%s.%s" worker.name closure_parameter (mask_member callback)
+
 (** The type of the ghost value that a closure module's given predicates take. *)
 let carried_type = "Carried"
 
@@ -201,6 +209,31 @@ let same_type ?(expand = Fn.id) ?(project = source_arguments) left right =
       | _ -> false
   in
   equal [] left right
+
+(** The types that [occurrence], an instance of [declaration], gives the type variables of
+    [declaration], in their order there, matched structurally: without discovering a
+    scheme, so types it does not support, as indices, may appear. *)
+let instance_arguments ~declaration ~occurrence =
+  let found = ref [] in
+  let rec walk declared actual =
+    match (Types.get_desc declared, Types.get_desc actual) with
+    | (Tvar _ | Tunivar _), _ ->
+        if not (List.Assoc.mem !found declared ~equal:same_variable) then
+          found := (declared, actual) :: !found
+    | Tpoly (declared, _), _ -> walk declared actual
+    | _, Tpoly (actual, _) -> walk declared actual
+    | Tarrow (_, a, b, _), Tarrow (_, a', b', _) ->
+        walk a a';
+        walk b b'
+    | Ttuple xs, Ttuple ys when List.length xs = List.length ys ->
+        List.iter2_exn xs ys ~f:(fun (_, x) (_, y) -> walk x y)
+    | Tconstr (p, xs, _), Tconstr (q, ys, _)
+      when Path.same p q && List.length xs = List.length ys ->
+        List.iter2_exn xs ys ~f:walk
+    | _ -> ()
+  in
+  walk declaration occurrence;
+  List.rev !found
 
 let instantiate ?(expand = Fn.id) ?(project = source_arguments) ~at scheme ~declaration
     ~occurrence =

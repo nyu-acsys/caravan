@@ -605,23 +605,21 @@ and expr_body ~tail ~keep_scope ~raw (ctx : context) (e : Typedtree.expression) 
       let* normalized =
         State.of_result (Source.normalize_value_path e.exp_env ~at path)
       in
-      if stdlib_list_fold_left normalized then fold_left ctx e args
-      else
-        let* args = State.of_result (supplied_args ~at args) in
-        begin match (callback_call ctx path, closure_worker ctx normalized) with
-        | Some (target, outer), _ ->
-            (* The callback takes the function's values that its clause names. *)
-            let* env = scope_env ctx in
-            let* trailing =
-              State.all outer ~f:(fun x ->
-                  Spec_terms.formula env
-                    { S.term_desc = Tvar (Qid (S.mk_id ~loc:at x)); term_loc = at })
-            in
-            call ~trailing ctx e target (callee :: args)
-        | None, Some worker ->
-            closure_application ctx e normalized declaration callee.exp_type worker args
-        | None, None -> apply ctx e path declaration callee.exp_type args
-        end
+      let* args = State.of_result (supplied_args ~at args) in
+      begin match (callback_call ctx path, closure_worker ctx normalized) with
+      | Some (target, outer), _ ->
+          (* The callback takes the function's values that its clause names. *)
+          let* env = scope_env ctx in
+          let* trailing =
+            State.all outer ~f:(fun x ->
+                Spec_terms.formula env
+                  { S.term_desc = Tvar (Qid (S.mk_id ~loc:at x)); term_loc = at })
+          in
+          call ~trailing ctx e target (callee :: args)
+      | None, Some worker ->
+          closure_application ctx e normalized declaration callee.exp_type worker args
+      | None, None -> apply ctx e path declaration callee.exp_type args
+      end
   | Texp_apply _ -> State.of_result (unsupported at "This application")
   | Texp_ifthenelse (c, e1, e2) ->
       let* polarity = cas_polarity c in
@@ -2042,6 +2040,15 @@ and closure_application ctx (e : Typedtree.expression) path
     (args : Typedtree.expression list) =
   let at = e.exp_loc in
   let l = loc at in
+  let* () =
+    match Types.get_desc (Ctype.expand_head e.exp_env e.exp_type) with
+    | Tarrow _ ->
+        State.of_result
+          (unsupported at
+             "A partial application of a function with callback parameters; supply all \
+              its arguments")
+    | _ -> State.return ()
+  in
   let* choices =
     State.of_result
       (Callback_lifting.choices_with_defaults ctx.given.annotations ~at
@@ -2209,7 +2216,7 @@ and closure_application ctx (e : Typedtree.expression) path
       closure_namespace = namespace;
       closure_name = name;
       closure_worker = worker;
-      closure_arguments = arguments;
+      closure_arguments = List.map arguments ~f:Compiler_types.without_trivial_quantifiers;
       closure_dictionaries = dictionaries;
       closure_lambdas = List.map lambdas ~f:(fun (_, _, lambda) -> lambda);
       closure_choices = choices;
@@ -2519,7 +2526,8 @@ and call_prepared ?actual_target ?universal ?(trailing = []) ctx
       ~ocaml_args:(List.map ocaml_args ~f:Option.some)
       ~prefix_count:(List.length prefix) ~explicit
   in
-  let args = prefix @ args @ ghosts @ trailing in
+  let explicit_args = prefix @ args @ ghosts in
+  let args = explicit_args @ trailing in
   (* A recursive call before the function linearizes is a retry, which linearizes it in
      its place, with the atomic update's values of the implicit parameters, as does a call
      of a function that continues the update, or of another atomic function. *)
@@ -2579,8 +2587,10 @@ and call_prepared ?actual_target ?universal ?(trailing = []) ctx
     else State.return ([], [])
   in
   let stmts = stmts @ execution_statements in
+  (* Implicit arguments, named at the call or not, follow the execution context. *)
   let callee =
-    R.Expr.call ~loc:l callee_name (args @ witnesses @ execution_arguments @ implicit)
+    R.Expr.call ~loc:l callee_name
+      (explicit_args @ witnesses @ execution_arguments @ trailing @ implicit)
   in
   let reuse = Option.map retry ~f:(fun (au, _, _) -> au.ghost_results) in
   let* ghost_decls, ghosts =
@@ -2736,137 +2746,6 @@ and operands ?(continue_state = false) ctx (args : Typedtree.expression list) =
   in
   (List.concat_map evaluated ~f:fst, List.rev_map evaluated ~f:snd)
 
-(** A statically known callback runs directly in a list traversal, with no closure value.
-*)
-and fold_left ctx (e : Typedtree.expression) arguments =
-  let at = e.exp_loc in
-  let l = loc at in
-  let* callback, initial, values =
-    match arguments with
-    | [ (Nolabel, Arg callback); (Nolabel, Arg initial); (Nolabel, Arg values) ] ->
-        State.return (callback, initial, values)
-    | _ ->
-        State.of_result
-          (unsupported at "A partially applied List.fold_left; supply all three arguments")
-  in
-  let* parameters, body =
-    match callback.exp_desc with
-    | Texp_function
-        ( [
-            { fp_arg_label = Nolabel; fp_kind = Tparam_pat accumulator; _ };
-            { fp_arg_label = Nolabel; fp_kind = Tparam_pat element; _ };
-          ],
-          Tfunction_body body ) ->
-        State.return ([ accumulator; element ], body)
-    | _ ->
-        State.of_result
-          (unsupported callback.exp_loc
-             "A List.fold_left callback other than an inline function with two parameters")
-  in
-  let* () = no_loop_before_linearizing ~at in
-  let* spec, annotation =
-    State.of_result
-      (loop_spec ~target:at ctx ~after:(List.last_exn parameters).pat_loc body)
-  in
-  let* setup, arguments = operands ctx [ initial; values ] in
-  let initial_value, values_value =
-    match arguments with [ initial; values ] -> (initial, values) | _ -> assert false
-  in
-  let local source_type base value =
-    let* typ = State.typ ctx ~at source_type in
-    let* () = State.note_domain ctx.given.types source_type in
-    let+ variable =
-      State.bind_name ~typ:source_type ~base (Ident.create_local ("caravan$" ^ base))
-    in
-    ( variable,
-      R.Expr.var ~loc:l (name ~loc:l variable),
-      R.Stmt.local ~loc:l ~const:false ~typ ~init:(R.Stmt.expr_rhs value)
-        (ident ~loc:l variable) )
-  in
-  let* accumulator, accumulator_value, accumulator_decl =
-    local initial.exp_type "fold_accumulator" initial_value
-  in
-  let* remaining, remaining_value, remaining_decl =
-    local values.exp_type "fold_remaining" values_value
-  in
-  let* raising = loop_raising ctx ~at ~spec None body in
-  let guard = Option.map raising ~f:(fun (_, _, _, guard, _) -> guard) in
-  let decl, exceptional =
-    Option.value_map raising ~default:([], []) ~f:(fun (decl, _, _, _, terms) ->
-        (decl, terms))
-  in
-  let* () =
-    match spec.invariant_witnesses with
-    | [] -> State.return ()
-    | (w, _) :: _ ->
-        State.of_result (unsupported w.pid_loc "A witness for a fold's invariant")
-  in
-  let* invariants, _ =
-    loop_invariants
-      ~inputs:
-        [ (accumulator_value, initial.exp_type); (remaining_value, values.exp_type) ]
-      ?guard ?annotation ctx ~at spec
-      ~relation:(fun _ -> State.return None)
-  in
-  let* loop_scope = State.get_scope in
-  let* body_stmts, reaching =
-    in_loop raising (fun () ->
-        let head = R.Expr.field ~loc:l remaining_value (qualified_name ~loc:l "hd") in
-        let* bindings =
-          State.all
-            (List.zip_exn parameters [ accumulator_value; head ])
-            ~f:(fun (parameter, value) ->
-              let* reading, condition, bindings = pattern ctx parameter value in
-              let* () =
-                match condition with
-                | None -> State.return ()
-                | Some _ ->
-                    State.of_result
-                      (unsupported parameter.pat_loc "A refutable fold callback parameter")
-              in
-              let* definitions =
-                State.all bindings ~f:(fun (id, value, source_type) ->
-                    let* typ = State.typ ctx ~at source_type in
-                    let* () = State.note_domain ctx.given.types source_type in
-                    let+ variable = State.bind_name ~typ:source_type id in
-                    R.Stmt.local ~loc:l ~const:true ~typ ~init:(R.Stmt.expr_rhs value)
-                      (ident ~loc:l variable)
-                    @ assert_admissible ctx ~loc:l source_type variable)
-              in
-              let+ () = record_projection_bindings parameter value in
-              reading @ List.concat definitions)
-        in
-        let* body_stmts, result = expr ctx body in
-        let* () = State.set_scope loop_scope in
-        State.return
-          (List.concat bindings @ body_stmts
-          @ [
-              assign (accumulator, l) result;
-              assign (remaining, l)
-                (R.Expr.field ~loc:l remaining_value (qualified_name ~loc:l "tl"));
-            ]))
-  in
-  let* propagation =
-    match raising with
-    | None -> State.return []
-    | Some (_, outcome, typ, _, _) -> propagate ~at ~certain:false ~typ outcome reaching
-  in
-  let condition =
-    R.Expr.not_ ~loc:l (R.Expr.is_ ~loc:l remaining_value (ident ~loc:l "nil"))
-  in
-  let condition =
-    Option.value_map guard ~default:condition ~f:(fun guard ->
-        R.Expr.binary ~loc:l And condition guard)
-  in
-  State.return
-    ( setup @ accumulator_decl @ remaining_decl @ decl
-      @ [
-          R.Stmt.while_ ~loc:l ~invariants:(invariants @ exceptional) condition body_stmts;
-        ]
-      @ propagation,
-      accumulator_value )
-
-(** The accesses and condition for matching [p] against [v], and its bindings. *)
 and pattern ?guard ?(allow_raw = false) ctx (p : Typedtree.pattern) (v : R.Expr.t) =
   let binding = match p.pat_desc with Tpat_var _ | Tpat_any -> true | _ -> false in
   let* checked =

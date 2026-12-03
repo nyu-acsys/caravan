@@ -14,6 +14,25 @@ let lambda_path (at : Location.t) =
     (Ident.create_persistent
        (Printf.sprintf "caravan$lambda$%s$%d" at.loc_start.pos_fname at.loc_start.pos_cnum))
 
+(** [choice] with a name for each parameter: one that destructures, as [(acc, marker)],
+    names its argument and matches it in the body. *)
+let named_parameters (choice : S.callback_choice) =
+  let params, body =
+    List.fold_right
+      (List.mapi choice.choice_params ~f:(fun i p -> (i, p)))
+      ~init:([], choice.choice_body)
+      ~f:(fun (i, (p : S.pat)) (params, body) ->
+        match p.pat_desc with
+        | Pid _ | Pwild -> (p :: params, body)
+        | _ ->
+            let x = S.mk_id ~loc:p.pat_loc (Printf.sprintf "choice$%d" i) in
+            ( { S.pat_desc = Pid x; pat_loc = p.pat_loc } :: params,
+              S.mk_term
+                (Tmatch (S.mk_term (Tvar (Qid x)) p.pat_loc, [ (p, body) ]))
+                body.term_loc ))
+  in
+  { choice with choice_params = params; choice_body = body }
+
 (** The choices of the call at [at], if a proof outline makes them. *)
 let choices (annotations : Annotation.t list) ~(at : Location.t) =
   let at_call (a : Annotation.t) =
@@ -23,7 +42,9 @@ let choices (annotations : Annotation.t list) ~(at : Location.t) =
   in
   match List.filter annotations ~f:at_call with
   | [] -> Ok None
-  | [ a ] -> Result.map (Annotation.callback_choices a) ~f:Option.some
+  | [ a ] ->
+      Result.map (Annotation.callback_choices a) ~f:(fun choices ->
+          Some { choices with choices = List.map choices.choices ~f:named_parameters })
   | _ :: a :: _ -> Error (Report.error Type a.loc "A call has at most one set of choices")
 
 (** The choices of the call at [at] for the given predicates [given], where those about an

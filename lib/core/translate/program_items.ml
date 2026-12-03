@@ -544,9 +544,20 @@ let lift_lambda ~source ~(outer : func) ~outer_bound annotations
         |> List.filter ~f:(fun x -> not (List.mem parameters x ~equal:String.equal)))
     @ steps
   in
+  (* A name is the caller's variable that it resolves to at the lambda, unless the lambda
+     binds it itself. *)
+  let own_names = List.map (params_bound params @ bound_in body) ~f:Ident.name in
+  let in_scope x =
+    match Env.find_value_by_name (Lident (Ident.name x)) lambda.exp_env with
+    | Path.Pident y, _ -> Ident.same x y
+    | _ -> false
+    | exception Stdlib.Not_found -> false
+  in
   let also =
     List.filter outer_bound ~f:(fun x ->
-        List.mem named (Ident.name x) ~equal:String.equal)
+        List.mem named (Ident.name x) ~equal:String.equal
+        && (not (List.mem own_names (Ident.name x) ~equal:String.equal))
+        && in_scope x)
   in
   let* captured, captured_params =
     captured_parameters ~also ~outer ~outer_bound ~at:lambda.exp_loc
@@ -559,22 +570,17 @@ let lift_lambda ~source ~(outer : func) ~outer_bound annotations
   let parameters =
     Option.value_map callee.callee_contract ~default:[] ~f:(fun c ->
         List.map (S.callback_parameters c) ~f:(fun p -> p.S.pid_str))
-    @ [ S.carried_name ]
+    @ [ S.carried_name; S.execution_name ]
   in
   (* The callee's type variables, as this call instantiates them. *)
-  let* bindings =
-    let* scheme = Polymorphic_functions.discover ~at:e.exp_loc callee.callee_scheme in
-    let* arguments =
-      Polymorphic_functions.instantiate ~at:e.exp_loc scheme
-        ~declaration:callee.callee_scheme ~occurrence:callee_type
-    in
-    Ok
-      (List.filter_map (List.zip_exn scheme.variables arguments)
-         ~f:(fun (variable, typ) ->
-           match Types.get_desc variable with
-           | Tvar (Some name) | Tunivar (Some name) ->
-               Some (name, Callback_lifting.pty_of_type ~at:e.exp_loc typ)
-           | _ -> None))
+  let bindings =
+    List.filter_map
+      (Polymorphic_functions.instance_arguments ~declaration:callee.callee_scheme
+         ~occurrence:callee_type) ~f:(fun (variable, typ) ->
+        match Types.get_desc variable with
+        | Tvar (Some name) | Tunivar (Some name) ->
+            Some (name, Callback_lifting.pty_of_type ~at:e.exp_loc typ)
+        | _ -> None)
   in
   let* _, clause_contract =
     Callback_lifting.outer_names ~contract:callee.callee_contract
@@ -2612,8 +2618,31 @@ let library_pure_members ctx ~(at : Location.t) ~name ~args ~result
   in
   State.return [ logical; procedure ]
 
-(** An assumed library value or procedure, using the shared contract preparation. *)
-let library_function ?raising ?opens ctx ~(at : Location.t) ~name ~args ~result contract =
+(** The parameters of a callback's mask member in a callable with [prepared] contract that
+    takes the closure at [position], with the callable's arguments for them: the closure's
+    environment, the carried value and the execution context, which stay fixed while the
+    callable runs. *)
+let callback_mask_parameters ~l prepared ~position =
+  let closure =
+    ( List.nth_exn prepared.prepared_formals position,
+      List.nth_exn prepared.prepared_args position )
+  in
+  let carried =
+    List.filter_map prepared.prepared_implicit ~f:(fun (source, raven, _, typ, _) ->
+        Option.some_if
+          (String.equal source S.carried_name)
+          ( R.Var.make ~loc:l ~ghost:true (ident ~loc:l raven) typ,
+            R.Expr.var ~loc:l (name ~loc:l raven) ))
+  in
+  let execution =
+    List.zip_exn prepared.prepared_execution.formals prepared.prepared_execution.arguments
+  in
+  (closure :: carried) @ execution
+
+(** An assumed library value or procedure, using the shared contract preparation;
+    [callback_masks] adds what the callables of its closure modules open to its mask. *)
+let library_function ?raising ?opens ?(callback_masks = []) ctx ~(at : Location.t) ~name
+    ~args ~result contract =
   let open State.Syntax in
   let* () =
     State.of_result
@@ -2637,6 +2666,13 @@ let library_function ?raising ?opens ctx ~(at : Location.t) ~name ~args ~result 
   | _ ->
       let* prepared = prepare_callable ?raising ctx ~at ~args ~result contract in
       let+ opens = State.of_result (merge_opens ~at prepared.prepared_opens opens) in
+      let l = loc at in
+      let opens =
+        add_opens ~l opens
+          (List.map callback_masks ~f:(fun (mask, position) ->
+               let parameters = callback_mask_parameters ~l prepared ~position in
+               (qualified_name ~loc:l mask, List.map parameters ~f:snd)))
+      in
       prepared_member ?opens ~at ~name None prepared
 
 (** Stable import facts neither consume ownership nor inspect mutable state. *)
@@ -2872,16 +2908,38 @@ let callback_interface ~(given : inputs) ~(contract : S.contract option)
                 hd_implicit = h.hd_implicit;
               })
         in
-        let+ member =
-          library_function ?raising:(callback_raising callback) ctx ~at ~name
-            ~args:(callback.callback_type :: args)
-            ~result
+        let args = callback.callback_type :: args in
+        let* () =
+          State.of_result
+            (Datatypes.validate_callable_indices ctx.given.types ~at ~args ~result)
+        in
+        let* prepared =
+          prepare_callable ?raising:(callback_raising callback) ctx ~at ~args ~result
             (Some { contract with header })
         in
-        R.Member.callable member)
+        (* Unless the contract bounds what the procedure opens, each closure module's mask
+           member does, which defaults to what its procedure needs. *)
+        let l = loc at in
+        let member = Polymorphic_functions.mask_member callback in
+        let parameters = callback_mask_parameters ~l prepared ~position:0 in
+        let mask, opens =
+          match prepared.prepared_opens with
+          | Some _ -> ([], None)
+          | None ->
+              ( [
+                  R.Member.mask ~loc:l ~formals:(List.map parameters ~f:fst)
+                    (ident ~loc:l member) None;
+                ],
+                Some
+                  ( l,
+                    [ (qualified_name ~loc:l (local member), List.map parameters ~f:snd) ]
+                  ) )
+        in
+        State.return
+          (mask @ [ R.Member.callable (prepared_member ?opens ~at ~name None prepared) ]))
   in
   (* The interface module, with the support its namespace needs, is made at emission. *)
-  State.return (dictionaries @ environments @ predicates @ procedures)
+  State.return (dictionaries @ environments @ predicates @ List.concat procedures)
 
 (** The closure module of [request], translated in [given], the context of the call's
     procedure: the worker's value dictionaries at the call, the environment types of the
@@ -3004,6 +3062,21 @@ let closure_module ~(given : inputs) (request : closure_request) =
           }
         in
         let* carried_formal = State.fresh "carried" in
+        (* The executing thread, where the program tracks it, is [Ghost.self] in the choice. *)
+        let* execution_formal = State.fresh "execution" in
+        let env =
+          if not (execution_enabled ctx.given) then env
+          else
+            let owner = R.Expr.var ~loc:l (name ~loc:l execution_formal) in
+            {
+              env with
+              ctx =
+                {
+                  env.ctx with
+                  given = { env.ctx.given with execution_owner = Some owner };
+                };
+            }
+        in
         let bind_value env ((x, typ), value) =
           { (bind env x (Value value)) with var_types = (x, typ) :: env.var_types }
         in
@@ -3055,10 +3128,16 @@ let closure_module ~(given : inputs) (request : closure_request) =
                (qualified_name ~loc:l (local Polymorphic_functions.carried_type))
                [])
         in
+        let* execution_type = State.of_result (Source.ghost_type given.env ~at) in
+        let* execution_typ = State.typ local_ctx ~at execution_type in
+        let execution_var =
+          R.Var.make ~loc:l (ident ~loc:l execution_formal) execution_typ
+        in
         State.return
           (R.Member.callable
              (R.Callable.func ~loc:l ~kind:Pred ~inline:true
-                ~formals:(environment_vars @ [ carried_var ] @ parameter_vars)
+                ~formals:
+                  (environment_vars @ [ carried_var; execution_var ] @ parameter_vars)
                 (ident ~loc:l ("given_" ^ key))
                 (Some body))))
   in
@@ -3096,12 +3175,15 @@ let closure_module ~(given : inputs) (request : closure_request) =
                           ~at:declaration.given_loc pty))
                    ~f:(fun parameters -> (declaration, parameters))))
         in
+        let* execution =
+          State.of_result (Procedures.execution_environment local_ctx.given ~at)
+        in
         let preds =
           List.map declared ~f:(fun ((declaration : S.given), parameters) ->
               ( declaration.given_name.pid_str,
                 ( local ("given_" ^ declaration.given_name.pid_str),
                   List.map worker.callbacks ~f:(fun c -> c.callback_type)
-                  @ [ worker.carried ] @ parameters ) ))
+                  @ [ worker.carried ] @ execution @ parameters ) ))
           @ local_ctx.given.preds
         in
         let local_ctx = { local_ctx with given = { local_ctx.given with preds } } in
@@ -3114,7 +3196,23 @@ let closure_module ~(given : inputs) (request : closure_request) =
         (* The procedure's outcome is the lifted lambda's, or the named function's, if
            that may raise, or else no exception. *)
         let var x = R.Expr.var ~loc:l (Translate_context.name ~loc:l x) in
-        let returned = if prepared.prepared_returns_value then [ var "r" ] else [] in
+        (* A lambda whose result is unit returns no value, where the interface's procedure
+           returns its generic result. *)
+        let target_returns_value =
+          Option.value_map
+            (List.Assoc.find given.procedure_signatures lambda.lambda_procedure
+               ~equal:String.equal) ~default:true ~f:(fun signature ->
+              signature.procedure_returns_value)
+        in
+        let returned =
+          if prepared.prepared_returns_value && target_returns_value then [ var "r" ]
+          else []
+        in
+        let unit_result =
+          if prepared.prepared_returns_value && not target_returns_value then
+            [ R.Stmt.assign ~loc:l [ var "r" ] (R.Stmt.expr_rhs (unit_value ~loc:l)) ]
+          else []
+        in
         let target_raises =
           match
             List.Assoc.find given.raising lambda.lambda_procedure ~equal:String.equal
@@ -3124,15 +3222,16 @@ let closure_module ~(given : inputs) (request : closure_request) =
         in
         let targets, outcome =
           match prepared.prepared_outcome with
-          | None -> (returned, [])
-          | Some (raised, _) when target_raises -> (returned @ [ var raised ], [])
+          | None -> (returned, unit_result)
+          | Some (raised, _) when target_raises -> (returned @ [ var raised ], unit_result)
           | Some (raised, typ) ->
               ( returned,
-                [
-                  R.Stmt.assign ~loc:l
-                    [ var raised ]
-                    (R.Stmt.expr_rhs (no_exception ~loc:l typ));
-                ] )
+                unit_result
+                @ [
+                    R.Stmt.assign ~loc:l
+                      [ var raised ]
+                      (R.Stmt.expr_rhs (no_exception ~loc:l typ));
+                  ] )
         in
         (* The lifted lambda, or the partially applied function, takes the environment's
            components first, and the lifted lambda the carried names it uses before its

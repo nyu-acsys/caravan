@@ -156,7 +156,8 @@ let rec modules path (md : Ast.Module.t) =
             nested )
       | SymbolDef (ModDef child) ->
           (types, operations, callables, constants, child :: nested)
-      | SymbolDef (ModInst _ | ConstrDef _ | DestrDef _ | FieldDef _ | VarDef _)
+      | SymbolDef
+          (ModInst _ | ConstrDef _ | DestrDef _ | FieldDef _ | VarDef _ | MaskDef _)
       | Import _ ->
           (types, operations, callables, constants, nested))
   in

@@ -1905,6 +1905,11 @@ let history_witnesses ctx env ~at ~requires pasts =
 (** The Raven name of the given predicate [name] of the closure module [closure]. *)
 let given_predicate_name ~closure name = closure ^ ".given_" ^ name
 
+(** The type of the executing thread, which given predicates take after the carried value.
+*)
+let execution_environment (given : inputs) ~at =
+  Result.map (Source.ghost_type given.env ~at) ~f:List.return
+
 (** Adds the given predicates of [contract], read in [environment], members of its
     worker's closure module, which take the callback environments and the carried value
     before their declared parameters. *)
@@ -1921,9 +1926,10 @@ let with_contract_given_predicates ?(variables = []) (given : inputs)
       in
       let variables = named @ variables in
       let closure = worker.name ^ ".C" in
+      let* execution = execution_environment given ~at:worker.loc in
       let environments =
         List.map worker.callbacks ~f:(fun callback -> callback.callback_type)
-        @ [ worker.carried ]
+        @ [ worker.carried ] @ execution
       in
       let predicate (declaration : S.given) =
         Result.map
@@ -2443,6 +2449,24 @@ let proc ~given ~past_structures ~proc_name ~pure ?declaration_name ?pure_name (
   in
   let* explicit_opens = contract_opens env f.contract in
   let* opens = State.of_result (merge_opens ~at:f.loc explicit_opens attribute_opens) in
+  (* A worker opens what the procedures of its closure module do. *)
+  let opens =
+    Option.value_map given.current_polymorphic ~default:opens ~f:(fun worker ->
+        let var raven = R.Expr.var ~loc:l (name ~loc:l raven) in
+        let carried =
+          List.filter_map implicit_decls ~f:(fun (x, raven, _, _) ->
+              Option.some_if (String.equal x S.carried_name) (var raven))
+        in
+        add_opens ~l opens
+          (List.filter_map worker.callbacks ~f:(fun callback ->
+               match List.nth formals callback.callback_position with
+               | Some (Some (_, raven), _, _) ->
+                   Some
+                     ( qualified_name ~loc:l
+                         (Polymorphic_functions.callback_mask worker callback),
+                       (var raven :: carried) @ execution.arguments )
+               | _ -> None)))
+  in
   if f.trusted then begin
     (* Its contract, assumed: the body is not translated. *)
     let* () =

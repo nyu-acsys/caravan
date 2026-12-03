@@ -1228,11 +1228,21 @@ let run ?(family_plan = Generic_family_plan.empty) (scopes : Program_scopes.t) :
                 (Source.annotation_env source value.site.environment)
                 contract
             in
+            (* A result of a type variable is returned even where a call instantiates it
+               to unit, as the procedure is generic. *)
+            let rec generic_result typ =
+              match Types.get_desc typ with
+              | Tarrow (_, _, result, _) | Tpoly (result, []) -> generic_result result
+              | Tvar _ -> true
+              | _ -> false
+            in
             if
               not
                 (Raw_contract.any raw
                 || Callable_contract.physically_atomic (Some contract)
-                || contract.pure || execution)
+                || contract.pure || execution
+                || generic_result value.declaration.val_val.val_type
+                || not (List.is_empty contract.callbacks))
             then Ok None
             else
               let path = Path.Pdot (library.Library_modules.library_path, member) in
@@ -1264,7 +1274,9 @@ let run ?(family_plan = Generic_family_plan.empty) (scopes : Program_scopes.t) :
                        procedure_physical_atomic =
                          Callable_contract.physically_atomic (Some contract);
                        procedure_pure = contract.pure;
-                       procedure_execution = execution;
+                       (* A function with callbacks runs them in the caller's thread. *)
+                       procedure_execution =
+                         execution || not (List.is_empty contract.callbacks);
                      } ))))
   in
   let procedure_signatures =

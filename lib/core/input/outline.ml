@@ -552,21 +552,6 @@ let loop_body definition (code : Parsetree.expression) ~at =
         | (Pexp_while (_, body) | Pexp_for (_, _, _, _, body))
           when Poly.equal (first body).pexp_loc code.pexp_loc ->
             Some body
-        | Pexp_apply
-            ( {
-                pexp_desc =
-                  Pexp_ident
-                    { txt = Lident "fold_left" | Ldot (_, { txt = "fold_left"; _ }); _ };
-                _;
-              },
-              [ (_, callback); _; _ ] ) ->
-            begin match callback.pexp_desc with
-            | Pexp_function (_, _, Pfunction_body body)
-              when Poly.equal expression.pexp_loc code.pexp_loc
-                   || Poly.equal (first body).pexp_loc code.pexp_loc ->
-                Some body
-            | _ -> None
-            end
         | _ -> None)
   in
   match bodies with

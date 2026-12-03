@@ -33,13 +33,11 @@ Visibility weakening checks its subset premise and retains both seen views.
 The invariant must hold at fold entry.
 
   $ caravan --shh bad_invariant.ml
-  [Error] File "bad_invariant.mlp", line 3, columns 44-59:
-  3 |     invariant (fun accumulator remaining -> accumulator = 1)
-                                                  ^^^^^^^^^^^^^^^
-  Verification Error: This loop invariant may not hold upon loop entry.
-  File "bad_invariant.mlp", line 3, columns 44-59:
-  3 |     invariant (fun accumulator remaining -> accumulator = 1)
-                                                  ^^^^^^^^^^^^^^^
+  [Error] File "bad_invariant.ml", line 2, columns 2-65:
+  2 |   List.fold_left (fun accumulator _value -> accumulator) 0 values
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  Verification Error: A precondition may not hold for this call.
+  File "caravan/stdlib/list.mli", line 42, columns 13-28:
   Related Location: This assertion may not hold.
   [1]
 
@@ -49,12 +47,12 @@ Dynamically selected callbacks and partial applications are rejected.
   [Error] File "dynamic.ml", line 3, column 4 to line 4, column 48:
   3 |     (if choose then fun accumulator _value -> accumulator
           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  Unsupported Error: A List.fold_left callback other than an inline function with two parameters is not supported yet.
+  Unsupported Error: A callback argument other than a lambda, a function or its partial application is not supported yet.
   [1]
 
   $ caravan --shh partial.ml
   [Error] File "partial.ml", line 2, columns 13-69:
   2 |   let fold = List.fold_left (fun accumulator _value -> accumulator) 0 in
                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  Unsupported Error: A partially applied List.fold_left; supply all three arguments is not supported yet.
+  Unsupported Error: A partial application of a function with callback parameters; supply all its arguments is not supported yet.
   [1]

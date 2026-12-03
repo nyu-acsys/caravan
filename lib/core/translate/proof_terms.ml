@@ -147,6 +147,13 @@ let merge_opens ~at explicit attribute =
       error at
         "The contract's opens clause conflicts with the signature's empty opens attribute"
 
+(** [opens] with [entries] added; a clause derived from preconditions becomes explicit. *)
+let add_opens ~l opens entries =
+  match (opens, entries) with
+  | _, [] -> opens
+  | None, entries -> Some (l, entries)
+  | Some (at, existing), entries -> Some (at, existing @ entries)
+
 let field_proof_signature env (term : S.term) kind method_ =
   let head, arguments = spine term [] in
   let prefix_count = if String.equal method_ "transfer" then 3 else 1 in

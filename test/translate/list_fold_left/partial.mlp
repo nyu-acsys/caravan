@@ -1,0 +1,3 @@
+proof partial =
+  at (List.fold_left (fun accumulator _value -> accumulator) 0)
+    given inv accumulator seen remaining = true

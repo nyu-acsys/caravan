@@ -36,3 +36,13 @@ let rec iter f xs =
             result) *)
 (*@ proof append_empty seen *)
 (*@ manual *)
+
+let rec fold_left f acc xs =
+  match xs with [] -> acc | x :: rest -> fold_left f (f acc x) rest
+(*@ with { seen = seen @ [x] } *)
+(*@ Ghost.scope (fun step ->
+            let result = step () in
+            append_assoc seen [x] rest;
+            result) *)
+(*@ proof append_empty seen *)
+(*@ manual *)

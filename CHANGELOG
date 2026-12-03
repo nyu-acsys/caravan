@@ -18,6 +18,7 @@ All notable changes to this project will be documented in this file.
 - `given` and `callback` are reserved words in specifications.
 - `Ghost.State` scopes are renamed `Ghost.Carry`, since what they thread is a ghost value, not ghost state.
 - `--check-stdlib` also verifies the bundled standard-library implementations against their contracts.
+- `List.fold_left` is verified through its callback contract: callers choose `given inv` instead of a loop invariant.
 
 ## [0.2.0]
 

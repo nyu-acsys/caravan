@@ -124,8 +124,7 @@ let rec runtime_references (expression : Typedtree.expression) =
         (body :: List.map bindings ~f:(fun binding -> binding.Typedtree.vb_expr), [])
     | Texp_apply (callee, arguments) ->
         ( callee
-          :: Option.to_list (Translate_context.inline_list_fold_left_body expression)
-          @ List.filter_map arguments ~f:(function
+          :: List.filter_map arguments ~f:(function
             | _, Typedtree.Arg argument -> Some argument
             | _, Omitted () -> None),
           [] )

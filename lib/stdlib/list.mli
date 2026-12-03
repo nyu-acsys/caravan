@@ -34,3 +34,15 @@ val iter : ('a -> unit) -> 'a list -> unit
       requires match xs with [] -> false | y :: _ -> y === x && inv seen xs
       ensures match xs with [] -> false | _ :: rest -> inv (seen @ [x]) rest
       raises e -> abort e *)
+
+val fold_left : ('acc -> 'a -> 'acc) -> 'acc -> 'a list -> 'acc
+(*@ r = fold_left f acc xs [seen [@implicit] : 'a list = []]
+    given inv (acc : 'acc) (seen : 'a list) (remaining : 'a list)
+    given abort (e : exn)
+    requires inv acc seen xs
+    ensures inv r (seen @ xs) []
+    raises e -> abort e
+    callback r = f acc x
+      requires match xs with [] -> false | y :: _ -> y === x && inv acc seen xs
+      ensures match xs with [] -> false | _ :: rest -> inv r (seen @ [x]) rest
+      raises e -> abort e *)

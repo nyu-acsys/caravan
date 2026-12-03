@@ -1052,12 +1052,11 @@ proof result = of_list_exn capacity list
     (fun (counter, capacity, next) value ->
       (counter - 1, capacity + 1, make_node ~value ~capacity ~counter next))
     (len - 1, capacity - len + 1, tail) tl)
-    invariant (fun (counter, cache, next) remaining (builder, limit) ->
-      counter = List.length remaining && 0 <= counter &&
-      limit = capacity && cache = limit - counter &&
-      building_queue Ghost.self builder limit len list tail counter next remaining);
-  at (make_node ~value ~capacity ~counter next)
-    Ghost.Carry.scope (fun allocate (builder, limit) ->
+    with carried (builder, limit)
+    given inv (counter, cache, next) seen remaining =
+      counter = List.length remaining && 0 <= counter && cache = limit - counter &&
+      building_queue Ghost.self builder limit len list tail counter next remaining;
+  at (make_node ~value ~capacity ~counter next) (fun allocate ->
       let prepared = unfold building_queue Ghost.self builder limit len list tail counter next in
       let built = prepared.built in
       assert (0 < counter && counter <= limit && capacity = limit - counter);
@@ -1105,7 +1104,7 @@ proof result = of_list_exn capacity list
           fold building_queue Ghost.self builder limit len list tail (counter - 1) result rest
             {built = updated}
       end;
-      (result, (builder, limit)));
+      result);
   at (make_node ~value:(Obj.magic ()) ~capacity ~counter:0 next)
     Ghost.Carry.scope (fun allocate (builder, limit) ->
       let prepared = unfold building_queue Ghost.self builder limit len list tail 0 next in

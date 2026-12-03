@@ -2272,25 +2272,6 @@ let stdlib_array_function (p : Path.t) =
       Some x
   | _ -> None
 
-let stdlib_list_fold_left = function
-  | Path.Pdot (Pident owner, "fold_left") ->
-      Ident.persistent owner && String.equal (Ident.name owner) "Stdlib__List"
-  | Pdot (Pdot (Pident owner, "List"), "fold_left") ->
-      Ident.persistent owner && String.equal (Ident.name owner) "Stdlib"
-  | _ -> false
-
-let inline_list_fold_left_body (expression : Typedtree.expression) =
-  match expression.exp_desc with
-  | Texp_apply
-      ( { exp_desc = Texp_ident (path, _, _); _ },
-        [ (_, Arg { exp_desc = Texp_function (_, Tfunction_body body); _ }); _; _ ] )
-    when Option.exists
-           (Result.ok
-              (Source.normalize_value_path expression.exp_env ~at:expression.exp_loc path))
-           ~f:stdlib_list_fold_left ->
-      Some body
-  | _ -> None
-
 (** The standard unit-word clearing cast, without accepting arbitrary casts. *)
 let unit_clear_cast path (declaration : Types.value_description) =
   let standard =

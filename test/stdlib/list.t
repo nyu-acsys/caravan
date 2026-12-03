@@ -8,8 +8,8 @@ is assumed.
   $ raven --shh --fingerprints list.rav > list.fingerprints
   $ grep -c 'reverse_involution' list.fingerprints
   1
-  $ grep -cE '\.(length|rev_append|rev)_impl$|\.iter$' list.fingerprints
-  4
+  $ grep -cE '\.(length|rev_append|rev)_impl$|\.(iter|fold_left)$' list.fingerprints
+  5
   $ ! grep -q 'caravan_stdlib_list_' list.fingerprints
 
 Clients use the checked algebra without checking the library's proofs again.

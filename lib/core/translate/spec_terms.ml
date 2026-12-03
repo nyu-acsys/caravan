@@ -975,6 +975,17 @@ let rec formula (env : env) (t : S.term) : R.Expr.t State.t =
   | Tconst _ -> State.of_result (unsupported at "This constant")
   | Tvar (Qid { pid_str = x; _ }) when is_constructor x -> constructor env t []
   | Tvar (Qdot (_, id)) when is_constructor id.pid_str -> constructor env t []
+  (* The executing thread, where the program tracks it; no thread otherwise, which no
+     choice can name. *)
+  | Tvar (Qid { pid_str; _ }) when String.equal pid_str S.execution_name ->
+      begin match env.ctx.given.execution_owner with
+      | Some owner when execution_enabled env.ctx.given -> State.return owner
+      | Some _ | None ->
+          if execution_enabled env.ctx.given then
+            State.of_result
+              (error at "A given predicate here needs the executing thread's context")
+          else State.return (R.Expr.null ~loc:l)
+      end
   | Tvar (Qdot (Qid ghost, self))
     when String.equal ghost.pid_str "Ghost" && String.equal self.pid_str "self" ->
       begin match env.ctx.given.execution_owner with

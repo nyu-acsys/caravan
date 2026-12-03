@@ -187,33 +187,3 @@ let () =
       assert (step.loc.loc_start.pos_cnum = expected + String.length "Atomic.get cell"));
   List.iter [ "0"; "3"; "true" ] ~f:(fun selector ->
       assert (Result.is_error (annotations selector)))
-
-let () =
-  let call =
-    "List.fold_left (fun (cell, count) value -> Atomic.set cell value; (cell, count)) \
-     (cell, 0) values"
-  in
-  let source = "let reset cell values = " ^ call in
-  let proof =
-    "proof reset = at (" ^ call
-    ^ ") invariant (fun (cell, count) remaining -> own cell value); at (Atomic.set cell \
-       value) (fun step -> step ())"
-  in
-  let structure = Parse.implementation (lexbuf "fold.ml" source) in
-  let parsed =
-    Caravan_spec.Spec_parser.proof Caravan_spec.Spec_lexer.token (lexbuf "fold.mlp" proof)
-  in
-  let annotations =
-    get (C.Outline.annotations ~proof_text:proof ~structure ~annotations:[] parsed)
-  in
-  let loop =
-    List.find_exn annotations ~f:(fun annotation ->
-        Poly.equal (C.Annotation.kind annotation) C.Annotation.Loop)
-  in
-  let spec = get (C.Annotation.loop_spec loop) in
-  assert (List.length (fst (List.hd_exn spec.state_invariants)) = 2);
-  let target = Option.bind loop.outline ~f:(fun outline -> outline.target) in
-  assert (String.equal (slice source (Option.value_exn target)) call);
-  assert (
-    loop.loc.loc_start.pos_cnum
-    = String.substr_index_exn source ~pattern:"Atomic.set cell value")

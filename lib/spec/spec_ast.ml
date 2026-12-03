@@ -235,9 +235,13 @@ let callback_parameters c =
 (** The ghost value that a call creating closures carries into their given predicates. *)
 let carried_name = "carried$"
 
-(** Passes the callback parameters of [c] and the carried value to each application of its
-    [given] predicates, whose environments they are: [inv seen] becomes
-    [inv f carried$ seen]. *)
+(** The executing thread, which given predicates take last among their environments where
+    a program tracks it: [Ghost.self] in a choice is the thread running the call. *)
+let execution_name = "execution$"
+
+(** Passes the callback parameters of [c], the carried value and the executing thread to
+    each application of its [given] predicates, whose environments they are: [inv seen]
+    becomes [inv f carried$ execution$ seen]. *)
 let pass_environments c =
   let given = List.map (fun g -> g.given_name.pid_str) c.given in
   let parameters = callback_parameters c in
@@ -252,7 +256,7 @@ let pass_environments c =
     let environments loc =
       List.map
         (fun id -> { term_desc = Tvar (Qid id); term_loc = loc })
-        (parameters @ [ mk_id ~loc carried_name ])
+        (parameters @ [ mk_id ~loc carried_name; mk_id ~loc execution_name ])
     in
     let apply_all f args =
       List.fold_left

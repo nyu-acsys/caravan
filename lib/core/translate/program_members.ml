@@ -375,6 +375,20 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
                          ~value_paths:(Library_modules.value_paths lib)
                          source signature ~environment contract))
               in
+              (* A function with callbacks runs them in the caller's thread, which it
+                 takes where the program tracks it. *)
+              let with_callbacks =
+                Option.exists worker ~f:(fun worker ->
+                    not (List.is_empty worker.callbacks))
+              in
+              let ctx =
+                if not with_callbacks then ctx
+                else
+                  {
+                    ctx with
+                    given = { ctx.given with mutex_execution; visibility_execution };
+                  }
+              in
               (* A function with callbacks has its given predicates and the interface of
                  its closures. *)
               let* given =
@@ -416,15 +430,17 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
                         ~f:(fun signature -> signature.procedure_execution)
                     in
                     let ctx =
-                      {
-                        ctx with
-                        given =
-                          {
-                            ctx.given with
-                            mutex_execution = execution;
-                            visibility_execution = execution && visibility_execution;
-                          };
-                      }
+                      if with_callbacks then ctx
+                      else
+                        {
+                          ctx with
+                          given =
+                            {
+                              ctx.given with
+                              mutex_execution = execution;
+                              visibility_execution = execution && visibility_execution;
+                            };
+                        }
                     in
                     let* opens =
                       State.of_result
@@ -432,9 +448,15 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
                            signature.declaration.val_attributes)
                     in
                     let opens = Option.map opens ~f:(fun at -> (loc at, [])) in
+                    let callback_masks =
+                      Option.value_map worker ~default:[] ~f:(fun worker ->
+                          List.map worker.callbacks ~f:(fun callback ->
+                              ( Polymorphic_functions.callback_mask worker callback,
+                                callback.callback_position )))
+                    in
                     State.map
-                      (library_function ?raising ?opens ctx ~at ~name:x ~args ~result
-                         contract)
+                      (library_function ?raising ?opens ~callback_masks ctx ~at ~name:x
+                         ~args ~result contract)
                       ~f:List.return
               in
               let members =
