@@ -38,6 +38,10 @@ The invariant must hold at fold entry.
         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   Verification Error: A precondition may not hold for this call.
   File "caravan/stdlib/list.mli", line 42, columns 13-28:
+  Related Location: This application of inline predicate given_inv may not hold.
+  File "bad_invariant.mlp", line 3, columns 43-58:
+  3 |     given inv accumulator seen remaining = accumulator = 1
+                                                 ^^^^^^^^^^^^^^^
   Related Location: This assertion may not hold.
   [1]
 
