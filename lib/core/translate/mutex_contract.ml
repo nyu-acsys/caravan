@@ -425,6 +425,11 @@ let protocol ~loc () =
         []
         [ fresh ~loc mutex; protected ]
         [ association ];
+      kernel ~kind:Lemma "protected_value"
+        [ reference ~ghost:false "m"; resource ]
+        [ R.Var.make ~loc ~ghost:true (ident ~loc "s") resource_type ]
+        [ association ]
+        [ association; R.Expr.binary ~loc Eq (variable ~loc "s") r ];
       kernel "lock" operation_formals []
         [ current; association; not_held ]
         [ association; acquire ];
@@ -509,6 +514,11 @@ let initialize ~loc ~facade mutex resource =
   protocol_call ~loc ~facade "initialize" [ mutex; resource ]
 
 let lock ~loc ~facade mutex self = protocol_call ~loc ~facade "lock" [ mutex; self ]
+
+(** The value whose resource [mutex] protects. *)
+let protected_value ~loc ~facade mutex =
+  protocol_call ~loc ~facade "protected_value" [ mutex ]
+
 let unlock ~loc ~facade mutex self = protocol_call ~loc ~facade "unlock" [ mutex; self ]
 
 let try_lock ~loc ~facade mutex self =

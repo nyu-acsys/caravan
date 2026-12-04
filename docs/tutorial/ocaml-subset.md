@@ -16,7 +16,7 @@ compiler does not make an arbitrary library call verifiable.
 | Mutable state | References, mutable records, arrays (`Array.make`, `length`, `get`, `set`), supported `Atomic` operations, and explicit frozen/relaxed field disciplines. | Default reads/writes require ownership; advanced modes require [visibility and journal proofs](./weak-memory). Array indices and lengths must be shown in bounds; array literals and the higher-order `Array` functions are unsupported. |
 | GADTs | Constant witness types, including Saturn's result-selection witnesses, and payload constructors indexed by sets of constant polymorphic-variant tags. | No arbitrary dependent payloads, existential payload types, or runtime polymorphic variants. |
 | Exceptions | Declared exceptions, supported handlers, and normal and exceptional contracts. | Contracts must account for exceptional outcomes; this is not a model of every runtime or system exception. |
-| Concurrency | Atomics, shared invariants, logically atomic contracts, explicit ghost resources, helping proofs, statically known polymorphic `Domain.spawn`/`Domain.join` tasks, native mutexes with ownership effects and task cleanup, and native conditions. | `Mutex.protect` is unsupported; blocking and deadlock freedom are not proved. |
+| Concurrency | Atomics, shared invariants, logically atomic contracts, explicit ghost resources, helping proofs, statically known polymorphic `Domain.spawn`/`Domain.join` tasks, native mutexes with ownership effects and task cleanup, `Mutex.protect`, and native conditions. | Blocking and deadlock freedom are not proved. |
 
 Each array index is a cell of its own, which contracts own through `Array.cell a i`, as
 in `own (Array.cell a i) v`; `Array.length a` is the array's fixed length. Ownership of
@@ -312,8 +312,18 @@ uses this mechanism with a polymorphic list. Its constructor returns ghost mutex
 and condition handles, and its operation contracts take them as explicit ghost
 arguments. This keeps invariant masks precise across calls. An access scope passes
 the handles together as `invoke (mutex, condition)`; runtime calls stay unchanged.
-`Mutex.protect` is not supported yet. The
-[focused mutex examples](https://github.com/nyu-acsys/caravan/tree/main/test/translate/mutex)
+`Mutex.protect mutex f` needs no proof steps of its own: after locking, Caravan
+unfolds the protected resource for `f ()`, and it folds the resource again before
+unlocking, both when `f ()` returns and when it raises. A body that breaks the resource
+fails that fold. `f` may be a lambda, a function or a partial application, or a callback
+parameter.
+
+```caravan
+let bump (mutex : Mutex.t) (cell : int ref) =
+  Mutex.protect mutex (fun () -> if !cell < 50 then cell := !cell + 1)
+```
+
+The [focused mutex examples](https://github.com/nyu-acsys/caravan/tree/main/test/translate/mutex)
 show complete critical sections and exceptional cleanup.
 
 ### Native condition variables

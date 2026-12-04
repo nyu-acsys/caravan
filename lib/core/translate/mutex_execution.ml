@@ -169,13 +169,19 @@ let protocol ~at ~environment resources =
   | [] -> error at "Native Mutex access requires a Ghost.Mutex facade"
   | _ -> error at "The native Mutex facade is ambiguous"
 
-let native_protocol ctx ~at ~receivers =
+(** The facade of the native lock protocol, and whether its resources are owner-indexed.
+*)
+let native_facade ctx ~at ~receivers =
   let open Translate_context in
   let open State.Syntax in
   let resources = ctx.given.proof_support.resources in
   let* protocol = State.of_result (protocol ~at ~environment:ctx.given.env resources) in
+  let visibility =
+    List.equal String.equal protocol.resource_functor
+      [ Mutex_visibility_contract.protocol_name ]
+  in
   match Generic_assets.resource_worker protocol with
-  | None -> State.return (Qualified_name.of_string protocol.resource_backend)
+  | None -> State.return (Qualified_name.of_string protocol.resource_backend, visibility)
   | Some worker ->
       let* arguments =
         State.of_result
@@ -184,4 +190,9 @@ let native_protocol ctx ~at ~receivers =
              receivers)
       in
       let+ instance = State.value_instance ctx ~at ~target:worker.name ~arguments in
-      Qualified_name.of_string (instance ^ "." ^ worker.member)
+      (Qualified_name.of_string (instance ^ "." ^ worker.member), visibility)
+
+let native_protocol ctx ~at ~receivers =
+  let open Translate_context.State.Syntax in
+  let+ facade, _ = native_facade ctx ~at ~receivers in
+  facade

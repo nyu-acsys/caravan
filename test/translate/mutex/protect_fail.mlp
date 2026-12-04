@@ -1,0 +1,18 @@
+module Cell : Ghost.MutexResource with type t = int ref = struct
+  type t = int ref
+  predicate resource (cell : t) = exists n : int. own cell.contents n && 0 <= n && n < 100
+end
+module Guard = Ghost.Mutex (Cell)
+
+proof bump mutex cell
+  opens {}
+  requires (Ghost.Mutex.context self held &&
+    not (Finset.mem mutex held) && Guard.is_mutex mutex cell)
+  ensures (Guard.is_mutex mutex cell) =
+  ()
+
+proof spoiled mutex cell
+  opens {}
+  requires (Ghost.Mutex.context self held &&
+    not (Finset.mem mutex held) && Guard.is_mutex mutex cell)
+  ensures (Guard.is_mutex mutex cell) = ()

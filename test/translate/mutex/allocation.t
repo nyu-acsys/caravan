@@ -50,7 +50,7 @@ Mutex equality follows the existing reference rules, including through container
   $ grep 'Error:' container_equality.out
   Type Error: Structural equality on values containing references is unsupported.
 
-Acquisition requires a resource facade, while protect remains unsupported.
+Acquisition, also through protect, requires a resource facade.
 
   $ caravan --shh lock.ml > lock.out 2>&1
   [1]
@@ -64,7 +64,7 @@ Acquisition requires a resource facade, while protect remains unsupported.
   [1]
   $ grep 'Error:' try_lock.out
   Type Error: Native Mutex access requires a Ghost.Mutex facade.
-  $ caravan --shh protect.ml > protect.out 2>&1
+  $ caravan --shh protect_unguarded.ml > protect_unguarded.out 2>&1
   [1]
-  $ grep 'Error:' protect.out
-  Unsupported Error: Mutex.protect is not supported yet.
+  $ grep 'Error:' protect_unguarded.out
+  Type Error: Native Mutex access requires a Ghost.Mutex facade.

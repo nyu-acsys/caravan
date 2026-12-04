@@ -615,7 +615,7 @@ and expr_body ~tail ~keep_scope ~raw (ctx : context) (e : Typedtree.expression) 
                 Spec_terms.formula env
                   { S.term_desc = Tvar (Qid (S.mk_id ~loc:at x)); term_loc = at })
           in
-          call ~trailing ctx e target (callee :: args)
+          call ~callback:true ~trailing ctx e target (callee :: args)
       | None, Some worker ->
           closure_application ctx e normalized declaration callee.exp_type worker args
       | None, None -> apply ctx e path declaration callee.exp_type args
@@ -893,6 +893,32 @@ and native_access ctx (e : Typedtree.expression) run =
       access_proof ctx annotation ~result_type:e.exp_type ~input_types:[] ~output_types:[]
         ~bracket:true (fun values -> run (Some values))
 
+(** The application [f ()] of the function [f], with [result] its type: a partial
+    application [g a] becomes [g a ()]. *)
+and applied_to_unit (f : Typedtree.expression) ~result =
+  let at = f.exp_loc in
+  match
+    Option.try_with (fun () -> Env.find_ident_constructor Predef.ident_void f.exp_env)
+  with
+  | None -> unsupported at "This Mutex.protect argument"
+  | Some constructor ->
+      let unit =
+        {
+          f with
+          exp_desc = Texp_construct ({ txt = Lident "()"; loc = at }, constructor, []);
+          exp_type = Predef.type_unit;
+          exp_extra = [];
+          exp_attributes = [];
+        }
+      in
+      let argument = (Asttypes.Nolabel, Typedtree.Arg unit) in
+      let exp_desc =
+        match f.exp_desc with
+        | Texp_apply (g, arguments) -> Typedtree.Texp_apply (g, arguments @ [ argument ])
+        | _ -> Texp_apply (f, [ argument ])
+      in
+      Ok { f with exp_desc; exp_type = result; exp_extra = []; exp_attributes = [] }
+
 and mutex_call ctx (e : Typedtree.expression) operation args =
   let at = e.exp_loc in
   let l = loc at in
@@ -961,7 +987,64 @@ and mutex_call ctx (e : Typedtree.expression) operation args =
       State.return (statements @ access, value)
   | (Lock | Unlock | Try_lock), _ ->
       State.of_result (error at "Native Mutex access requires a Ghost.Mutex facade")
-  | Protect, _ -> State.of_result (unsupported at "Mutex.protect")
+  | Protect, [ mutex; callback ] when ctx.given.mutex_execution ->
+      protect_call ctx e mutex callback
+  | Protect, [ _; _ ] ->
+      State.of_result (error at "Native Mutex access requires a Ghost.Mutex facade")
+  | Protect, _ -> State.of_result (unsupported at "This Mutex.protect application")
+
+(** [Mutex.protect mutex f]: [f ()] runs with the protected resource unfolded, which is
+    folded again before the unlock, whether [f ()] returns or raises. *)
+and protect_call ctx (e : Typedtree.expression) mutex callback =
+  let at = e.exp_loc in
+  let l = loc at in
+  let* body =
+    match callback.exp_desc with
+    | Texp_function ([ { fp_kind = Tparam_pat pattern; _ } ], Tfunction_body body)
+      when is_unit pattern.pat_type ->
+        State.return body
+    | _ -> State.of_result (applied_to_unit callback ~result:e.exp_type)
+  in
+  let receivers =
+    match mutex.exp_desc with Texp_field (record, _, _) -> [ record.exp_type ] | _ -> []
+  in
+  let* facade, visibility = Mutex_execution.native_facade ctx ~at ~receivers in
+  let* owner =
+    State.of_result
+      (Report.expect ~at "The native execution owner" ctx.given.execution_owner)
+  in
+  let* statements, mutex = expr ctx mutex in
+  let* protected_name = State.fresh "protected" in
+  let protected = R.Expr.var ~loc:l (name ~loc:l protected_name) in
+  let resource_module =
+    Qualified_name.{ path = facade.path @ [ facade.name ]; name = "R" }
+  in
+  let resource =
+    R.Name.make ~loc:l ~path:(resource_module.path @ [ resource_module.name ]) "resource"
+  in
+  let resource_arguments = if visibility then [ owner; protected ] else [ protected ] in
+  let acquire =
+    R.Stmt.call ~loc:l (Mutex_contract.lock ~loc:l ~facade mutex owner)
+    :: R.Stmt.local ~loc:l ~ghost:true
+         ~typ:(R.Type.named ~loc:l (Qualified_name.raven ~loc:l resource_module) [])
+         ~init:(R.Stmt.expr_rhs (Mutex_contract.protected_value ~loc:l ~facade mutex))
+         (ident ~loc:l protected_name)
+    @ [ R.Stmt.unfold ~loc:l resource resource_arguments ]
+  in
+  let release =
+    [
+      R.Stmt.fold ~loc:l resource resource_arguments;
+      R.Stmt.call ~loc:l (Mutex_contract.unlock ~loc:l ~facade mutex owner);
+    ]
+  in
+  let+ section, value =
+    handled ctx ~at ~tail:false e ~cases:[] ~cleanup:(State.return release)
+      ~protected:(fun target ->
+        let+ stmts, v = expr ctx body in
+        stmts @ Option.value_map target ~default:[] ~f:(fun t -> [ assign t v ]))
+      ~normal:(fun _ -> State.return release)
+  in
+  (statements @ acquire @ section, value)
 
 and condition_call ctx (e : Typedtree.expression) operation args =
   let at = e.exp_loc in
@@ -2440,8 +2523,9 @@ and named_implicit_arguments ctx (e : Typedtree.expression) f =
 
 (** The call of the top-level function [f] with [args], in [e]: a statement, whose result
     is kept in a variable unless it is unit. *)
-and call ?actual_target ?type_instance ?universal ?(supplied = []) ?(trailing = []) ctx
-    (e : Typedtree.expression) f (ocaml_args : Typedtree.expression list) =
+and call ?actual_target ?type_instance ?universal ?(supplied = []) ?(trailing = [])
+    ?(callback = false) ctx (e : Typedtree.expression) f
+    (ocaml_args : Typedtree.expression list) =
   let* trailing =
     match trailing with
     | _ :: _ -> State.return trailing
@@ -2519,8 +2603,9 @@ and call ?actual_target ?type_instance ?universal ?(supplied = []) ?(trailing = 
     | _ -> State.return false
   in
   let run explicit =
-    call_prepared ?actual_target ?universal ~trailing ctx e f ocaml_args args ~explicit
-      ~capture_outcome ~returns_value ~raw_result:raw.result ~signature_outputs:outputs
+    call_prepared ?actual_target ?universal ~trailing ~callback ctx e f ocaml_args args
+      ~explicit ~capture_outcome ~returns_value ~raw_result:raw.result
+      ~signature_outputs:outputs
   in
   match annotation with
   | None when List.mem ctx.given.local_calls f ~equal:String.equal ->
@@ -2564,7 +2649,7 @@ and call ?actual_target ?type_instance ?universal ?(supplied = []) ?(trailing = 
       in
       (arguments @ statements, value)
 
-and call_prepared ?actual_target ?universal ?(trailing = []) ctx
+and call_prepared ?actual_target ?universal ?(trailing = []) ?(callback = false) ctx
     (e : Typedtree.expression) f ocaml_args args ~explicit ~capture_outcome ~returns_value
     ~raw_result ~signature_outputs =
   let l = loc e.exp_loc in
@@ -2651,7 +2736,10 @@ and call_prepared ?actual_target ?universal ?(trailing = []) ctx
   (* A library's procedure is qualified by its module, as [Backoff.once]. *)
   let callee_name = qualified_name ~loc:l (Option.value actual_target ~default:f) in
   let* execution_statements, execution_arguments =
+    (* A callback's procedure runs in the caller's thread, as its interface declares. *)
     let tracked =
+      callback
+      ||
       match List.Assoc.find ctx.given.procedure_signatures f ~equal:String.equal with
       | Some signature -> signature.procedure_execution
       | None ->
@@ -3308,7 +3396,8 @@ and in_loop raising translate =
 (** The statements and value of [e], whose [protected] statements, computing its value
     into a target, may raise: if they do, the handler [cases] match the exception, and one
     no case catches propagates; if not, the [normal] statements follow. *)
-and handled ctx ~at ~tail (e : Typedtree.expression) ~cases ~protected ~normal =
+and handled ?(cleanup = State.return []) ctx ~at ~tail (e : Typedtree.expression) ~cases
+    ~protected ~normal =
   let l = loc at in
   let* typ = State.typ ctx ~at outcome_type in
   let* k = State.fresh "raised" in
@@ -3363,6 +3452,8 @@ and handled ctx ~at ~tail (e : Typedtree.expression) ~cases ~protected ~normal =
             cases ~total:catch_all target
         in
         let* () = State.modify_carried (fun c -> { c with caught = enclosing.caught }) in
+        let* cleanup = cleanup in
+        let handling = cleanup @ handling in
         let+ normal = normal target in
         R.Stmt.local ~loc:l ~const:false ~typ
           ~init:(R.Stmt.expr_rhs (no_exception ~loc:l typ))
