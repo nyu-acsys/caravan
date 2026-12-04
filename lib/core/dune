@@ -9,11 +9,13 @@
   ../stdlib/list.ml
   ../stdlib/option.mli
   ../stdlib/option.ml
+  ../stdlib/fun.mli
+  ../stdlib/fun.ml
   ../stdlib/int.mli)
  (action
   (write-file
    %{target}
-   "let sources = [ (\"Int\", {caravan|%{read:../stdlib/int.mli}|caravan}); (\"Seq\", {caravan|%{read:../stdlib/seq.mli}|caravan}); (\"List\", {caravan|%{read:../stdlib/list.mli}|caravan}); (\"Option\", {caravan|%{read:../stdlib/option.mli}|caravan}) ]\nlet proofs = [ (\"List\", {caravan|%{read:../stdlib/list.mlp}|caravan}) ]\nlet implementations = [ (\"List\", {caravan|%{read:../stdlib/list.ml}|caravan}); (\"Option\", {caravan|%{read:../stdlib/option.ml}|caravan}) ]")))
+   "let sources = [ (\"Int\", {caravan|%{read:../stdlib/int.mli}|caravan}); (\"Seq\", {caravan|%{read:../stdlib/seq.mli}|caravan}); (\"List\", {caravan|%{read:../stdlib/list.mli}|caravan}); (\"Option\", {caravan|%{read:../stdlib/option.mli}|caravan}); (\"Fun\", {caravan|%{read:../stdlib/fun.mli}|caravan}) ]\nlet proofs = [ (\"List\", {caravan|%{read:../stdlib/list.mlp}|caravan}) ]\nlet implementations = [ (\"List\", {caravan|%{read:../stdlib/list.ml}|caravan}); (\"Option\", {caravan|%{read:../stdlib/option.ml}|caravan}); (\"Fun\", {caravan|%{read:../stdlib/fun.ml}|caravan}) ]")))
 
 (library
  (name caravan_core)

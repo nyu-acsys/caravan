@@ -15,11 +15,15 @@ which clients use, is assumed.
   $ raven --shh --fingerprints option.rav > option.fingerprints
   $ grep -cE '\.(iter|map)$' option.fingerprints
   2
+  $ caravan --shh --check-stdlib=Fun --emit-rav > fun.rav
+  $ raven --shh --fingerprints fun.rav > fun.fingerprints
+  $ grep -cE '\.protect$' fun.fingerprints
+  1
 
 Only the bundled modules that have an implementation or a proof can be checked.
 
   $ caravan --shh --check-stdlib=Array
-  [Error] The bundled standard library has no checked module Array; it has List, Option
+  [Error] The bundled standard library has no checked module Array; it has List, Option, Fun
   [1]
 
 Clients use the checked algebra without checking the library's proofs again.

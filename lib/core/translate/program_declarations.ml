@@ -177,6 +177,17 @@ let callbacks_of_parameters types ~name ~(contract : S.contract option) ~environ
                     callback.pid_str name)
            | None -> error clause.callback_loc "A callback clause needs a header"))
   in
+  (* In the order of their clauses, as [S.callback_parameters] passes their environments. *)
+  let clause_index (_, _, source, _, _) =
+    List.findi clauses ~f:(fun _ clause ->
+        Option.exists (clause_name clause) ~f:(fun callback ->
+            String.equal callback.pid_str source))
+    |> Option.value_map ~default:(List.length clauses) ~f:fst
+  in
+  let parameters =
+    List.stable_sort parameters ~compare:(fun a b ->
+        Int.compare (clause_index a) (clause_index b))
+  in
   Result.all
     (List.map parameters ~f:(fun (position, id, source, typ, at) ->
          match

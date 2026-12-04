@@ -2857,7 +2857,7 @@ let callback_interface ~(given : inputs) ~(contract : S.contract option)
       (ident ~loc:l Polymorphic_functions.carried_type)
       None
     :: List.map worker.callbacks ~f:(fun callback ->
-        R.Member.type_ ~loc:l ~rep:true
+        R.Member.type_ ~loc:l ~rep:false
           (ident ~loc:l (Polymorphic_functions.environment_type callback))
           None)
   in
@@ -2994,7 +2994,7 @@ let closure_module ~(given : inputs) (request : closure_request) =
       (ident ~loc:l Polymorphic_functions.carried_type)
       (Some carried_type)
     :: List.map environments ~f:(fun (lambda, typ) ->
-        R.Member.type_ ~loc:l ~rep:true
+        R.Member.type_ ~loc:l ~rep:false
           (ident ~loc:l (Polymorphic_functions.environment_type lambda.lambda_callback))
           (Some typ))
   in
@@ -3107,6 +3107,27 @@ let closure_module ~(given : inputs) (request : closure_request) =
               | _ -> env)
         in
         let* body = Spec_terms.formula env choice.choice_body in
+        (* Closures capturing the same caller variable hold the same value, which the
+           choice states, so that each callback learns the others' copies. *)
+        let captured (lambda, raven) =
+          List.zip_exn
+            (List.map lambda.lambda_captured ~f:fst)
+            (captured_values lambda (R.Expr.var ~loc:l (name ~loc:l raven)))
+        in
+        let rec agreements = function
+          | [] -> []
+          | first :: rest ->
+              List.concat_map rest ~f:(fun other ->
+                  List.filter_map (captured first) ~f:(fun (id, value) ->
+                      List.find (captured other) ~f:(fun (id', _) -> Ident.same id id')
+                      |> Option.map ~f:(fun (_, value') ->
+                          R.Expr.binary ~loc:l Eq value value')))
+              @ agreements rest
+        in
+        let body =
+          List.fold (agreements environment_formals) ~init:body ~f:(fun body agreement ->
+              R.Expr.binary ~loc:l And body agreement)
+        in
         let* environment_vars =
           State.all environment_formals ~f:(fun (lambda, raven) ->
               State.return
@@ -3237,6 +3258,12 @@ let closure_module ~(given : inputs) (request : closure_request) =
            components first, and the lifted lambda the carried names it uses before its
            implicit arguments, in place of the carried value. *)
         let is_carried (source, _, _, _, _) = String.equal source S.carried_name in
+        (* Other callbacks' environments, which given predicates take, are not the lifted
+           lambda's: its contract has them dropped. *)
+        let is_environment (source, _, _, _, _) =
+          List.exists worker.callbacks ~f:(fun c ->
+              String.equal source c.Polymorphic_functions.callback_name)
+        in
         let carried =
           match List.find prepared.prepared_implicit ~f:is_carried with
           | None -> []
@@ -3254,7 +3281,8 @@ let closure_module ~(given : inputs) (request : closure_request) =
                 prepared with
                 prepared_args = captured_values lambda closure @ explicit;
                 prepared_implicit =
-                  List.filter prepared.prepared_implicit ~f:(Fn.non is_carried);
+                  List.filter prepared.prepared_implicit ~f:(fun p ->
+                      not (is_carried p || is_environment p));
               }
           | [] -> prepared
         in

@@ -2,3 +2,11 @@ proof triple value =
   at (Option.map (fun amount -> amount * 2) value)
     given pre amount = 0 <= amount && amount <= 1000
     given post amount result = result = amount * 3
+
+proof reset cell =
+  at (Fun.protect ~finally:(fun () -> cell := 1) (fun () -> !cell))
+    given pre = own cell.contents before
+    given between = own cell.contents before
+    given finished = own cell.contents 0
+    given post result = result = before
+    given abort e = false

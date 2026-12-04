@@ -10,7 +10,7 @@ All notable changes to this project will be documented in this file.
 - Contracts can declare implicit ghost parameters and results with `[x [@implicit] : t]`, and parameters with defaults that callers creating closures pass.
 - Proof steps can wrap reference reads and writes and calls of callback parameters.
 - The standard list proofs include `length_append`.
-- Standard-library `List.iter`, `iteri`, `map`, `fold_right`, `exists` and `for_all` and `Option.iter` and `map` are supported, with callback contracts.
+- Standard-library `List.iter`, `iteri`, `map`, `fold_right`, `exists` and `for_all`, `Option.iter` and `map`, and `Fun.protect` are supported, with callback contracts.
 - Recursive `pure` functions whose proofs use ghost code can be checked with a `variant`.
 - Quantifier binders marked `[@ghost]` range over all logical values, not only OCaml ones.
 

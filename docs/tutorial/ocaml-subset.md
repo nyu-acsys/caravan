@@ -404,6 +404,7 @@ Bundled annotated subsets of the standard library currently include:
 | `List.rev`, `List.rev_append` | List reversal, usable in implementations and specifications. |
 | `List.iter`, `List.iteri`, `List.map`, `List.fold_left`, `List.fold_right`, `List.exists`, `List.for_all` | Fully supplied calls, whose callers choose the invariant of their callback contracts. |
 | `Option.iter`, `Option.map` | Fully supplied calls, whose callers choose the callback's pre- and postcondition. |
+| `Fun.protect` | Fully supplied calls, whose callers choose the states before, between and after `work` and `finally`; `finally` may not raise. |
 | `Seq.empty`, `List.to_seq`, `List.of_seq` | Finite, reusable snapshots, described by `Seq.persistent sequence values`. |
 
 The runtime `List.length` contract requires the length to fit in an OCaml `int`:
@@ -429,7 +430,10 @@ result so far, `inv seen remaining result`, and stop at the first element that
 decides it. `List.iteri`'s callback also requires its index to
 be the length of `seen`. For `Option.iter` and `Option.map`, choose the
 callback's precondition `pre x` and postcondition, `post x` or `post x y` with its
-result `y`. A `with carried` clause before the choices names values of the caller that
+result `y`. For `Fun.protect ~finally work`, choose `pre`, which `work` starts from,
+`between`, which `work` leaves for `finally`, `finished`, which `finally` establishes,
+`post r` about `work`'s result, and `abort e` about an exception it raises: `finally`
+runs either way. A `with carried` clause before the choices names values of the caller that
 they use. The callback's effects, proof scopes, and exceptions are verified with its own
 body.
 

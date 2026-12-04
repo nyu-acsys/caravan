@@ -52,3 +52,20 @@ let has_zero (values : int list) = List.exists (fun value -> value = 0) values
 let none_zero (values : int list) = List.for_all (fun value -> value <> 0) values
 (*@ result = none_zero values
     ensures values = [] -> result *)
+
+let restore (cell : int ref) =
+  Fun.protect
+    ~finally:(fun () -> cell := 0)
+    (fun () ->
+      cell := 5;
+      !cell)
+(*@ result = restore cell
+    requires own cell.contents before
+    ensures own cell.contents 0 && result = 5 *)
+
+let cleanup (cell : int ref) =
+  Fun.protect ~finally:(fun () -> cell := 0) (fun () -> if !cell > 0 then raise Exit)
+(*@ cleanup cell
+    requires own cell.contents before
+    ensures own cell.contents 0 && before <= 0
+    raises Exit -> own cell.contents 0 && before > 0 *)

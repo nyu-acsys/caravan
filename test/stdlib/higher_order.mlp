@@ -57,3 +57,23 @@ proof none_zero values =
     match xs with
     | [] -> ()
     | _ :: rest -> Stdlib_model.List.append_assoc seen [ x ] rest
+
+proof restore cell =
+  at (Fun.protect
+    ~finally:(fun () -> cell := 0)
+    (fun () ->
+      cell := 5;
+      !cell))
+    given pre = own cell.contents before
+    given between = own cell.contents 5
+    given finished = own cell.contents 0
+    given post result = result = 5
+    given abort e = false
+
+proof cleanup cell =
+  at (Fun.protect ~finally:(fun () -> cell := 0) (fun () -> if !cell > 0 then raise Exit))
+    given pre = own cell.contents before
+    given between = own cell.contents before
+    given finished = own cell.contents 0
+    given post result = before <= 0
+    given abort e = e = Exit && before > 0
