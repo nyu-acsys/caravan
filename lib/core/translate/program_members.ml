@@ -3091,14 +3091,16 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
     @@
     let open State.Syntax in
     State.all requests ~f:(fun (request : closure_request) ->
-        let* given =
+        let* f, given =
           State.of_result
             (Report.expect ~at:request.closure_loc "The context of a closure's call"
                (List.find_map procedure_contexts ~f:(fun (f, given, _) ->
                     Option.some_if
                       (String.equal (body_proc_name f) request.closure_caller)
-                      given)))
+                      (f, given))))
         in
+        (* The caller's own given predicates, which choices may name. *)
+        let* given = State.of_result (with_given_predicates given f) in
         let+ member, dependencies = closure_module ~given request in
         {
           closure_module_namespace = request.closure_namespace;

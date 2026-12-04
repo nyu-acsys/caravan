@@ -162,6 +162,12 @@ Quantifiers take triggers the same way, as in
 `forall x y [f x y | g x, h y]. p`: `|` separates alternative triggers, and a
 trigger of several terms, separated by `,`, matches only when all of them occur.
 
+A bound variable ranges over the values of its OCaml type: a bound `int` is a
+machine integer, and a bound `'a list` holds only values of `'a`. A binder marked
+`[@ghost]`, as in `exists rest [@ghost] : 'a list. p`, ranges over all values of
+its logical type instead, as ghost parameters do. Use it for values that only
+feed predicates, such as the parts of a list that an invariant splits it into.
+
 Trailing parameters marked `[@implicit]` may be inferred from owned resources.
 This applies to ordinary predicates and to lemma parameters:
 

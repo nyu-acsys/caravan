@@ -139,7 +139,7 @@ that establishes types, not imported behavioral contracts.
   never verifies its implementation or loads its private proof as an assumption.
 - Bundled standard-library contracts are assumed when checking clients. Where Caravan
   bundles an implementation, a copy of the standard library's own definitions, like
-  most of `List`'s, `caravan --check-stdlib` verifies it against those contracts, along
+  most of `List`'s and `Option`'s, `caravan --check-stdlib` verifies it against those contracts, along
   with their mathematical models and auxiliary lemmas. That the copies behave as the
   standard library does is trusted, as are the contracts without one, like
   `List.to_seq`.
@@ -171,7 +171,7 @@ Run `caravan --help` for the complete command-line interface. Common options are
 | `--cache-dir DIR` | Reuse successful checks with unchanged proof dependencies. |
 | `--only NAME` | Check one source member or module and its attached proof obligations. |
 | `--emit-rav` | Inspect the generated Raven program instead of verifying it. |
-| `--check-stdlib` | Check the bundled standard-library implementations, models and lemmas. |
+| `--check-stdlib[=MODULES]` | Check the bundled standard-library implementations, models and lemmas, or only those of the named modules, such as `List`. |
 
 For focused verification, `caravan --only of_list queue.ml` checks `of_list`,
 its local helpers, and attached proof steps. Qualified names select nested members,

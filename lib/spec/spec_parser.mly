@@ -1189,6 +1189,7 @@ header_app:
 header_initial:
 | id = lident attributes = binder_attribute* { id, attributes }
 | id = lident_op_id attributes = binder_attribute* { id, attributes }
+| EXISTS attributes = binder_attribute* { mk_pid "exists" $loc, attributes }
 ;
 
 header_nonvariable_arg:

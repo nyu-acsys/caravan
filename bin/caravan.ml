@@ -38,9 +38,13 @@ let emit_rav =
 let check_stdlib =
   let doc =
     "Verify the bundled standard library: its implementations against their contracts, \
-     and its mathematical models and lemmas."
+     and its mathematical models and lemmas. $(docv) restricts this to the given \
+     modules, such as $(b,List)."
   in
-  Arg.(value & flag & info [ "check-stdlib" ] ~doc)
+  Arg.(
+    value
+    & opt ~vopt:(Some []) (some (list string)) None
+    & info [ "check-stdlib" ] ~docv:"MODULES" ~doc)
 
 let manifest =
   let doc = "Print the tool version and compatibility information as JSON, then exit." in
@@ -130,7 +134,10 @@ let main ?on_progress ?(emit = print) () no_greeting include_dirs no_dune histor
     Logs.err (fun m -> m "--lsp-mode and --emit-rav cannot be used together");
     1
   end
-  else if Option.is_some only && (emit_rav || check_stdlib || lsp_annotations_only) then begin
+  else if
+    Option.is_some only
+    && (emit_rav || Option.is_some check_stdlib || lsp_annotations_only)
+  then begin
     Logs.err (fun m ->
         m
           "--only cannot be combined with --emit-rav, --check-stdlib or \
@@ -141,7 +148,7 @@ let main ?on_progress ?(emit = print) () no_greeting include_dirs no_dune histor
     Logs.err (fun m -> m "--only requires a source file");
     1
   end
-  else if check_stdlib && (lsp_mode || files <> []) then begin
+  else if Option.is_some check_stdlib && (lsp_mode || files <> []) then begin
     Logs.err (fun m ->
         m "--check-stdlib cannot be combined with --lsp-mode or source files");
     1
@@ -176,23 +183,23 @@ let main ?on_progress ?(emit = print) () no_greeting include_dirs no_dune histor
     if List.for_all succeeded results then 0 else 1)
   else begin
     if not no_greeting then Logs.app (fun m -> m "%s" greeting);
-    if check_stdlib then
-      begin if
-        Caravan_core.Check.standard_library ?cache_dir ~history ~emit_rav ~smt_timeout ()
-      then 0
-      else 1
-      end
-    else begin
-      (* Every file is checked, also after one that fails. *)
-      let results =
-        List.map
-          (Caravan_core.Check.file ?only ?cache_dir ~include_dirs
-             ~discover_dependencies:(not no_dune) ~history ~emit_rav ~smt_timeout)
-          files
-      in
-      let verified = List.for_all Fun.id results in
-      if verified then 0 else 1
-    end
+    match check_stdlib with
+    | Some modules ->
+        if
+          Caravan_core.Check.standard_library ?cache_dir ~history ~emit_rav ~smt_timeout
+            modules
+        then 0
+        else 1
+    | None ->
+        (* Every file is checked, also after one that fails. *)
+        let results =
+          List.map
+            (Caravan_core.Check.file ?only ?cache_dir ~include_dirs
+               ~discover_dependencies:(not no_dune) ~history ~emit_rav ~smt_timeout)
+            files
+        in
+        let verified = List.for_all Fun.id results in
+        if verified then 0 else 1
   end
 
 let cmd ?emit ?on_progress () =

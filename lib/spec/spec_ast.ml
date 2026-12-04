@@ -239,37 +239,38 @@ let carried_name = "carried$"
     a program tracks it: [Ghost.self] in a choice is the thread running the call. *)
 let execution_name = "execution$"
 
-(** Passes the callback parameters of [c], the carried value and the executing thread to
-    each application of its [given] predicates, whose environments they are: [inv seen]
-    becomes [inv f carried$ execution$ seen]. *)
+(** Passes the callback parameters [parameters], the carried value and the executing
+    thread to each application in a term of the [given] predicates, whose environments
+    they are: [inv seen] becomes [inv f carried$ execution$ seen]. *)
+let environments_passed ~given ~parameters =
+  let rec head t =
+    match t.term_desc with
+    | Tapply (f, _) -> head f
+    | Tvar (Qid id) when List.mem id.pid_str given -> Some t
+    | _ -> None
+  in
+  let environments loc =
+    List.map
+      (fun id -> { term_desc = Tvar (Qid id); term_loc = loc })
+      (parameters @ [ mk_id ~loc carried_name; mk_id ~loc execution_name ])
+  in
+  let apply_all f args =
+    List.fold_left
+      (fun f a -> { term_desc = Tapply (f, a); term_loc = f.term_loc })
+      f args
+  in
+  (* Only the innermost application, the head itself, takes the environments. *)
+  fun t ->
+    match head t with
+    | Some h when t == h -> apply_all h (environments h.term_loc)
+    | _ -> t
+
+(** [environments_passed] for the given predicates of [c] in its clauses. *)
 let pass_environments c =
   let given = List.map (fun g -> g.given_name.pid_str) c.given in
   let parameters = callback_parameters c in
   if given = [] || parameters = [] then c
-  else
-    let rec head t =
-      match t.term_desc with
-      | Tapply (f, _) -> head f
-      | Tvar (Qid id) when List.mem id.pid_str given -> Some t
-      | _ -> None
-    in
-    let environments loc =
-      List.map
-        (fun id -> { term_desc = Tvar (Qid id); term_loc = loc })
-        (parameters @ [ mk_id ~loc carried_name; mk_id ~loc execution_name ])
-    in
-    let apply_all f args =
-      List.fold_left
-        (fun f a -> { term_desc = Tapply (f, a); term_loc = f.term_loc })
-        f args
-    in
-    (* Only the innermost application, the head itself, takes the environments. *)
-    let rewrite t =
-      match head t with
-      | Some h when t == h -> apply_all h (environments h.term_loc)
-      | _ -> t
-    in
-    map_contract rewrite c
+  else map_contract (environments_passed ~given ~parameters) c
 
 let empty_contract =
   {

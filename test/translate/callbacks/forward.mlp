@@ -1,0 +1,15 @@
+proof iter f xs =
+  at (iter f rest) (fun step ->
+    let result = step () in
+    Stdlib_model.List.append_assoc seen [x] rest;
+    result);
+  on return Stdlib_model.List.append_empty seen
+
+proof each g xs =
+  at (iter g xs)
+    with { seen = seen }
+    given inv s = step s
+
+proof nonempty xs =
+  at (each (fun _ -> touched := true) xs)
+    given step seen = own touched.contents (seen <> [])

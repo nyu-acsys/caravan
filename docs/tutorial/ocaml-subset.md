@@ -11,7 +11,7 @@ compiler does not make an arbitrary library call verifiable.
 | --- | --- | --- |
 | Values | `int`, `bool`, `unit`, tuples, lists, options, variants, immutable records, arrays. | No general support for strings, floats, or objects. |
 | Control flow | `let`, `if`, pattern matching, sequencing, recursive functions, `while` and `for` loops. | Supply loop invariants when the inferred facts are insufficient; `variant` annotations on executable functions and loops are not yet supported. |
-| Functions | Named functions, fully supplied labelled and optional arguments, local helpers and captures, recursion, rank-one polymorphism, and function-valued parameters with `callback` contracts, passed lambdas, functions or their partial applications. | No other partial applications, returned closures, or dynamically selected callbacks; no independently generalized helper that also depends on enclosing type parameters. |
+| Functions | Named functions, fully supplied labelled and optional arguments, local helpers and captures, recursion, rank-one polymorphism, and function-valued parameters with `callback` contracts, passed lambdas, functions, their partial applications, or the caller's own callback parameters. | No other partial applications, returned closures, or dynamically selected callbacks; no independently generalized helper that also depends on enclosing type parameters. |
 | Data types | Parameterized variants and records, including mutable records and mutable inline constructor records, regular recursive types, and aliases. | Immutable inline constructor records and nonregular recursive data types are unsupported. |
 | Mutable state | References, mutable records, arrays (`Array.make`, `length`, `get`, `set`), supported `Atomic` operations, and explicit frozen/relaxed field disciplines. | Default reads/writes require ownership; advanced modes require [visibility and journal proofs](./weak-memory). Array indices and lengths must be shown in bounds; array literals and the higher-order `Array` functions are unsupported. |
 | GADTs | Constant witness types, including Saturn's result-selection witnesses, and payload constructors indexed by sets of constant polymorphic-variant tags. | No arbitrary dependent payloads, existential payload types, or runtime polymorphic variants. |
@@ -402,7 +402,8 @@ Bundled annotated subsets of the standard library currently include:
 | --- | --- |
 | `List.length` | Runtime calls return an OCaml `int`; specifications use total mathematical length. |
 | `List.rev`, `List.rev_append` | List reversal, usable in implementations and specifications. |
-| `List.iter`, `List.fold_left` | Fully supplied calls, whose callers choose the invariant of their callback contracts. |
+| `List.iter`, `List.iteri`, `List.map`, `List.fold_left`, `List.fold_right`, `List.exists`, `List.for_all` | Fully supplied calls, whose callers choose the invariant of their callback contracts. |
+| `Option.iter`, `Option.map` | Fully supplied calls, whose callers choose the callback's pre- and postcondition. |
 | `Seq.empty`, `List.to_seq`, `List.of_seq` | Finite, reusable snapshots, described by `Seq.persistent sequence values`. |
 
 The runtime `List.length` contract requires the length to fit in an OCaml `int`:
@@ -417,12 +418,20 @@ let size values = List.length values
 The same expression in a specification denotes mathematical length even when
 that bound does not hold.
 
-For `List.iter` and `List.fold_left`, choose the invariant `inv` of their contracts at
-the call in the companion proof:
+For the list functions, choose the invariant `inv` of their contracts at the call in
+the companion proof:
 `at (List.fold_left callback initial values) given inv accumulator seen remaining = proposition`,
-where `seen` and `remaining` split the list. A `with carried` clause before it names
-values of the caller that the invariant uses. The callback's effects, proof scopes, and
-exceptions are verified with its own body.
+where `seen` and `remaining` split the list. `List.map`'s invariant also takes the
+results so far, `inv seen mapped remaining`. `List.fold_right` folds from the end, so
+its invariant takes the elements still to fold and those folded,
+`inv accumulator remaining folded`. `List.exists` and `List.for_all` take the
+result so far, `inv seen remaining result`, and stop at the first element that
+decides it. `List.iteri`'s callback also requires its index to
+be the length of `seen`. For `Option.iter` and `Option.map`, choose the
+callback's precondition `pre x` and postcondition, `post x` or `post x y` with its
+result `y`. A `with carried` clause before the choices names values of the caller that
+they use. The callback's effects, proof scopes, and exceptions are verified with its own
+body.
 
 Snapshots remain usable after the originating data structure changes. User-defined
 sequence producers, direct sequence-thunk calls, stateful/one-shot sequences, and

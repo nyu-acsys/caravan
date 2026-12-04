@@ -2054,6 +2054,30 @@ and closure_application ctx (e : Typedtree.expression) path
       (Callback_lifting.choices_with_defaults ctx.given.annotations ~at
          ~given:worker.given_predicates)
   in
+  (* Inside a worker, the choices' applications of its own given predicates take its
+     environments, as its contract's do. *)
+  let choices =
+    match ctx.given.current_polymorphic with
+    | Some current when not (List.is_empty current.given_predicates) ->
+        let pass =
+          S.map_term
+            (S.environments_passed
+               ~given:
+                 (List.map current.given_predicates ~f:(fun g -> g.S.given_name.pid_str))
+               ~parameters:
+                 (List.map current.callbacks ~f:(fun c ->
+                      S.mk_id ~loc:at (Ident.name c.callback_parameter))))
+        in
+        {
+          choices with
+          choices =
+            List.map choices.choices ~f:(fun c ->
+                { c with S.choice_body = pass c.S.choice_body });
+          choices_implicit =
+            List.map choices.choices_implicit ~f:(fun (x, t) -> (x, pass t));
+        }
+    | _ -> choices
+  in
   (* The carried names that the choices use, with their values and types. *)
   let* carried =
     match choices.choices_carried with
@@ -2087,22 +2111,41 @@ and closure_application ctx (e : Typedtree.expression) path
           | _ -> State.return [])
     in
     let* env = scope_env ctx in
+    (* Inside a worker, the environments its own given predicates take, with their types. *)
+    let forwarded (c : Polymorphic_functions.callback) =
+      List.exists args ~f:(fun (a : Typedtree.expression) ->
+          match a.exp_desc with
+          | Texp_ident (Path.Pident id, _, _) -> Ident.same id c.callback_parameter
+          | _ -> false)
+    in
+    (* A forwarded callback is the closure's environment, not a carried copy. *)
+    let own =
+      Option.value_map ctx.given.current_polymorphic ~default:[] ~f:(fun current ->
+          (S.carried_name, current.carried)
+          :: List.filter_map current.callbacks ~f:(fun c ->
+              Option.some_if
+                (not (forwarded c))
+                (Ident.name c.callback_parameter, c.callback_type)))
+    in
     let candidates =
       Callback_lifting.choice_names choices @ List.concat steps
       |> List.stable_dedup ~compare:String.compare
       |> List.filter ~f:(fun x ->
-          (not
-             (List.mem
-                (Callback_lifting.clause_bound choices
-                   (List.map worker.callbacks ~f:(fun c -> c.callback_contract)))
-                x ~equal:String.equal))
-          && Option.is_none (Source.value_path e.exp_env (S.Qid (S.mk_id ~loc:at x))))
+          List.Assoc.mem own x ~equal:String.equal
+          || (not
+                (List.mem
+                   (Callback_lifting.clause_bound choices
+                      (List.map worker.callbacks ~f:(fun c -> c.callback_contract)))
+                   x ~equal:String.equal))
+             && Option.is_none (Source.value_path e.exp_env (S.Qid (S.mk_id ~loc:at x))))
     in
     State.return
       (List.filter_map candidates ~f:(fun x ->
            match
              ( List.Assoc.find env.vars x ~equal:String.equal,
-               List.Assoc.find env.var_types x ~equal:String.equal )
+               Option.first_some
+                 (List.Assoc.find own x ~equal:String.equal)
+                 (List.Assoc.find env.var_types x ~equal:String.equal) )
            with
            | Some (Value value), Some typ -> Some (x, value, typ)
            | Some (Raven raven), Some typ ->
@@ -2158,6 +2201,11 @@ and closure_application ctx (e : Typedtree.expression) path
                               not variables"))
               in
               State.return (procedure, supplied, true)
+          | Texp_ident ((Path.Pident id as forwarded), _, _)
+            when Option.is_some (callback_call ctx forwarded) ->
+              (* The worker's own callback: its closure is the environment. *)
+              let procedure, _ = Option.value_exn (callback_call ctx forwarded) in
+              State.return (procedure, [ id ], true)
           | _ ->
               State.of_result
                 (unsupported argument.exp_loc
@@ -2166,12 +2214,22 @@ and closure_application ctx (e : Typedtree.expression) path
         in
         let* captured =
           State.all captured ~f:(fun id ->
-              match Env.find_value (Path.Pident id) argument.exp_env with
-              | value -> State.return (id, value.val_type)
-              | exception Stdlib.Not_found ->
-                  State.of_result
-                    (error argument.exp_loc
-                       (Printf.sprintf "The type of %s is unknown here" (Ident.name id))))
+              (* A forwarded callback has the type its environment type is bound to. *)
+              let own_callback =
+                Option.bind ctx.given.current_polymorphic ~f:(fun current ->
+                    List.find current.callbacks ~f:(fun c ->
+                        Ident.same c.callback_parameter id))
+              in
+              match own_callback with
+              | Some own -> State.return (id, own.callback_type)
+              | None -> (
+                  match Env.find_value (Path.Pident id) argument.exp_env with
+                  | value -> State.return (id, value.val_type)
+                  | exception Stdlib.Not_found ->
+                      State.of_result
+                        (error argument.exp_loc
+                           (Printf.sprintf "The type of %s is unknown here"
+                              (Ident.name id)))))
         in
         let* (s : State.state) = State.get in
         let* environment =
@@ -2269,8 +2327,26 @@ and closure_application ctx (e : Typedtree.expression) path
             { (bind env x (Value value)) with var_types = (x, typ) :: env.var_types }
         | None -> env)
   in
+  (* An implicit argument the call names, [with { x = t }], is [t] in the caller's scope. *)
+  let* caller_env = scope_env ctx in
+  let* () =
+    State.iter choices.choices_implicit ~f:(fun ((x : S.id), _) ->
+        if List.Assoc.mem worker.implicit_defaults x.pid_str ~equal:String.equal then
+          State.return ()
+        else
+          State.of_result
+            (error x.pid_loc
+               (Printf.sprintf "%s is not an implicit parameter of this call's target"
+                  x.pid_str)))
+  in
   let* defaults =
-    State.all worker.implicit_defaults ~f:(fun (_, value) -> Spec_terms.formula env value)
+    State.all worker.implicit_defaults ~f:(fun (x, value) ->
+        match
+          List.find choices.choices_implicit ~f:(fun ((y : S.id), _) ->
+              String.equal x y.pid_str)
+        with
+        | Some (_, named) -> Spec_terms.formula caller_env named
+        | None -> Spec_terms.formula env value)
   in
   (* The carried value comes first among the implicit arguments. *)
   let trailing =

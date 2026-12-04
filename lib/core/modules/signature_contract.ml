@@ -44,6 +44,13 @@ let terms ?expected ?(logical_types = []) ?(restricted = false) ?(proof_ids = []
         | _ -> substitution)
   in
   let normalize typ = Subst.type_expr logical_substitution (monotype typ) in
+  (* An annotated type, with the type variables that [annotation] names. *)
+  let annotated ~at ~expected typ =
+    match annotation with
+    | None -> Source.ocaml_type environment ~at typ
+    | Some annotation -> annotation ~at ~expected typ
+  in
+  let bound_type ~at typ = annotated ~at ~expected:None typ in
   let infer ?(functions = []) variables term =
     Source.infer_logical_expression environment ~functions
       ~variables:
@@ -619,9 +626,7 @@ let terms ?expected ?(logical_types = []) ?(restricted = false) ?(proof_ids = []
             (List.map binders ~f:(fun (id, typ) ->
                  let* typ =
                    Option.value_map typ ~default:(Ok None) ~f:(fun typ ->
-                       Result.map
-                         (Source.ocaml_type environment ~at:id.S.pid_loc typ)
-                         ~f:Option.some)
+                       Result.map (bound_type ~at:id.S.pid_loc typ) ~f:Option.some)
                  in
                  Ok (id.S.pid_str, typ)))
         in
@@ -633,7 +638,7 @@ let terms ?expected ?(logical_types = []) ?(restricted = false) ?(proof_ids = []
         let* () = require ~at:body.term_loc Predef.type_bool typ in
         Ok (Some Predef.type_bool)
     | Tcomprehension ((id, typ), body) ->
-        let* typ = Source.ocaml_type environment ~at:id.pid_loc typ in
+        let* typ = bound_type ~at:id.pid_loc typ in
         let* body_type =
           walk
             ((id.pid_str, Some typ)
@@ -678,11 +683,7 @@ let terms ?expected ?(logical_types = []) ?(restricted = false) ?(proof_ids = []
         end
     | Tcast (value, typ) ->
         let* actual = walk variables value in
-        let* expected =
-          match annotation with
-          | None -> Source.ocaml_type environment ~at:term.term_loc typ
-          | Some annotation -> annotation ~at:term.term_loc ~expected:actual typ
-        in
+        let* expected = annotated ~at:term.term_loc ~expected:actual typ in
         let* () = require ~at:term.term_loc expected actual in
         Ok (Some expected)
     | Ttuple values ->

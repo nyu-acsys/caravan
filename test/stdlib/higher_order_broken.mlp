@@ -1,0 +1,4 @@
+proof triple value =
+  at (Option.map (fun amount -> amount * 2) value)
+    given pre amount = 0 <= amount && amount <= 1000
+    given post amount result = result = amount * 3

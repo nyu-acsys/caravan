@@ -1107,6 +1107,21 @@ let rec formula (env : env) (t : S.term) : R.Expr.t State.t =
         in
         (raven, t, R.Var.make ~loc:l (ident ~loc:l raven) ty)
       in
+      (* A [[@ghost]] binder ranges over all values of its Raven type. *)
+      let* ghosts =
+        State.all binders ~f:(fun ((id : S.id), _) ->
+            match List.find id.pid_attrs ~f:(fun a -> not (String.equal a "ghost")) with
+            | Some a ->
+                State.of_result
+                  (error id.pid_loc
+                     ("Only [@ghost] is supported on bound variables, not [@" ^ a ^ "]"))
+            | None ->
+                State.return
+                  (Option.some_if
+                     (List.mem id.pid_attrs "ghost" ~equal:String.equal)
+                     id.pid_str))
+      in
+      let ghosts = List.filter_opt ghosts in
       let* bound =
         State.all binders ~f:(fun (id, ty) ->
             match ty with
@@ -1204,12 +1219,13 @@ let rec formula (env : env) (t : S.term) : R.Expr.t State.t =
           let vars = List.map variables ~f:(fun (_, _, v) -> v) in
           (* Flattening a mathematical record preserves its original scalar domains. *)
           let ranges =
-            List.concat_map bound ~f:(fun (_, parent_type, binding) ->
+            List.concat_map bound ~f:(fun (source, parent_type, binding) ->
                 let admissible (x, typ, _) =
                   Datatypes.admissible ~loc:l env.data typ
                     (R.Expr.var ~loc:l (R.Name.make ~loc:l x))
                 in
                 match binding with
+                | _ when List.mem ghosts source ~equal:String.equal -> []
                 | `Variable variable -> Option.to_list (admissible variable)
                 | `Record _ when Poly.equal q Tforall && mathematical_record parent_type
                   ->
@@ -2862,19 +2878,37 @@ and spec_match env ~at ?scrutinee ?scrutinee_type v (cases : (S.pat * S.term) li
                 body )
             end
             else begin
+              (* A pattern variable keeps its name unless that would capture another
+                 binding's, such as a lambda parameter's that the clause names. *)
+              let taken x =
+                List.exists env.vars ~f:(fun (source, bound) ->
+                    match bound with
+                    | Raven raven -> String.equal raven x && not (String.equal source x)
+                    | Value _ | State _ -> false)
+              in
+              let* names =
+                State.all args ~f:(function
+                  | None -> State.return None
+                  | Some (id : S.id) ->
+                      let+ raven =
+                        if taken id.pid_str then State.fresh id.pid_str
+                        else State.return id.pid_str
+                      in
+                      Some (id, raven))
+              in
               let var = function
                 | None -> ident ~loc:l "_"
-                | Some (id : S.id) -> ident ~loc:(loc id.pid_loc) id.pid_str
+                | Some ((id : S.id), raven) -> ident ~loc:(loc id.pid_loc) raven
               in
               let env =
-                List.fold args ~init:env ~f:(fun env -> function
+                List.fold names ~init:env ~f:(fun env -> function
                   | None -> env
-                  | Some (id : S.id) -> bind env id.pid_str (Raven id.pid_str))
+                  | Some ((id : S.id), raven) -> bind env id.pid_str (Raven raven))
               in
               let+ body =
                 quantified (spec_case_env env ?scrutinee ?scrutinee_type p) body
               in
-              (R.Expr.Case (ident ~loc:l c.raven, List.map args ~f:var), body)
+              (R.Expr.Case (ident ~loc:l c.raven, List.map names ~f:var), body)
             end
       in
       let+ cases = State.all flat ~f:case in

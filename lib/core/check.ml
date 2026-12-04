@@ -311,8 +311,8 @@ let file ?only ?cache_dir ?(discover_dependencies = true) ~include_dirs ~history
 
 (** Checks the standard library's modules that have an implementation or a proof, each as
     a program of its own: its implementation against its contracts, with its models and
-    lemmas. *)
-let standard_library ?cache_dir ~history ~emit_rav ~smt_timeout () =
+    lemmas. [modules] restricts this to those named, unless empty. *)
+let standard_library ?cache_dir ~history ~emit_rav ~smt_timeout modules =
   let check name =
     let file = Source.standard_file name ".ml" in
     match
@@ -336,9 +336,23 @@ let standard_library ?cache_dir ~history ~emit_rav ~smt_timeout () =
           List.iter diagnostics ~f:Report.print_diagnostic;
           verified
   in
+  let unknown =
+    List.filter modules ~f:(fun name ->
+        not (List.mem Source.checked_standard_modules name ~equal:String.equal))
+  in
+  let selected =
+    if List.is_empty modules then Source.checked_standard_modules
+    else
+      List.filter Source.checked_standard_modules
+        ~f:(List.mem modules ~equal:String.equal)
+  in
+  List.iter unknown ~f:(fun name ->
+      Logs.err (fun m ->
+          m "The bundled standard library has no checked module %s; it has %s" name
+            (String.concat ~sep:", " Source.checked_standard_modules)));
   (* Every module is checked, also after one that fails. *)
   let verified =
-    List.for_all ~f:Fn.id (List.map Source.checked_standard_modules ~f:check)
+    List.is_empty unknown && List.for_all ~f:Fn.id (List.map selected ~f:check)
   in
   if verified && not emit_rav then Logs.app (fun m -> m "Verification successful.");
   verified

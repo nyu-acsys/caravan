@@ -1,0 +1,59 @@
+proof copy values =
+  at (List.map
+      (fun value ->
+        touched := true;
+        value)
+      values)
+    given inv seen mapped remaining =
+      own touched.contents (seen <> []) && mapped === seen && seen @ remaining === values;
+  at (fun value ->
+        touched := true;
+        value) on return
+    match xs with
+    | [] -> ()
+    | _ :: rest -> Stdlib_model.List.append_assoc seen [ x ] rest
+
+proof rebuild values =
+  at (List.fold_right (fun value rest -> value :: rest) values [])
+    given inv folded_value remaining folded = folded_value === folded
+
+proof bump cell value =
+  at (Option.iter (fun amount -> cell := !cell + amount) value)
+    given pre amount = own cell.contents before && 0 <= before && before <= 1000 && 0 <= amount && amount <= 10
+    given post amount = own cell.contents (before + amount)
+
+proof double value =
+  at (Option.map (fun amount -> amount * 2) value)
+    given pre amount = 0 <= amount && amount <= 1000
+    given post amount result = result = amount * 2
+
+proof count values =
+  at (List.iteri (fun index _ -> total := index + 1) values)
+    given inv seen remaining =
+      own total.contents (List.length seen) && seen @ remaining === values
+      && List.length values < 1000;
+  at (fun index _ -> total := index + 1) on return
+    match remaining with
+    | [] -> ()
+    | _ :: rest ->
+        Stdlib_model.List.append_singleton seen x;
+        Stdlib_model.List.append_assoc seen [ x ] rest;
+        Stdlib_model.List.length_append seen remaining
+
+proof has_zero values =
+  at (List.exists (fun value -> value = 0) values)
+    given inv seen remaining found =
+      seen @ remaining === values && (found -> seen <> []);
+  at (fun value -> value = 0) on return
+    match xs with
+    | [] -> ()
+    | _ :: rest -> Stdlib_model.List.append_assoc seen [ x ] rest
+
+proof none_zero values =
+  at (List.for_all (fun value -> value <> 0) values)
+    given inv seen remaining holds =
+      seen @ remaining === values && (seen = [] -> holds);
+  at (fun value -> value <> 0) on return
+    match xs with
+    | [] -> ()
+    | _ :: rest -> Stdlib_model.List.append_assoc seen [ x ] rest

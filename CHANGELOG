@@ -6,19 +6,24 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
-- Functions can take function-valued parameters with `callback` contracts and caller-chosen `given` predicates; callers pass lambdas, functions or partial applications, with choices after the call or in proof outlines.
+- Functions can take function-valued parameters with `callback` contracts and caller-chosen `given` predicates; callers pass lambdas, functions, partial applications or their own callback parameters, with choices after the call or in proof outlines.
 - Contracts can declare implicit ghost parameters and results with `[x [@implicit] : t]`, and parameters with defaults that callers creating closures pass.
 - Proof steps can wrap reference reads and writes and calls of callback parameters.
 - The standard list proofs include `length_append`.
-- Standard-library `List.iter` is supported, with a callback contract.
+- Standard-library `List.iter`, `iteri`, `map`, `fold_right`, `exists` and `for_all` and `Option.iter` and `map` are supported, with callback contracts.
 - Recursive `pure` functions whose proofs use ghost code can be checked with a `variant`.
+- Quantifier binders marked `[@ghost]` range over all logical values, not only OCaml ones.
 
 ### Changed
 
 - `given` and `callback` are reserved words in specifications.
 - `Ghost.State` scopes are renamed `Ghost.Carry`, since what they thread is a ghost value, not ghost state.
-- `--check-stdlib` also verifies the bundled standard-library implementations against their contracts.
+- `--check-stdlib` also verifies the bundled standard-library implementations against their contracts, optionally of named modules only.
 - `List.fold_left` is verified through its callback contract: callers choose `given inv` instead of a loop invariant.
+
+### Fixed
+
+- Quantifiers in interface contracts can range over the interface's type variables.
 
 ## [0.2.0]
 

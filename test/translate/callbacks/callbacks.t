@@ -5,6 +5,12 @@ verify against the callers' choices.
   $ caravan --shh iter.ml
   Verification successful.
 
+A function passes its callback on to another one: the closure for the inner call runs
+the outer callback, and its choice names the outer function's given predicate.
+
+  $ caravan --shh forward.ml
+  Verification successful.
+
 A callback clause names the outer function's whole list through a defaulted
 accumulator; the client's lambda bounds its count with a proof step.
 

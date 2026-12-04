@@ -74,6 +74,7 @@
   ; translate/contracts
   (alias translate/contracts/contract_errors)
   (alias translate/contracts/contracts)
+  (alias translate/contracts/ghost_binders)
   (alias translate/contracts/interface_errors)
   (alias translate/contracts/loop_errors)
   (alias translate/contracts/loops)

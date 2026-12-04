@@ -37,7 +37,7 @@ The invariant must hold at fold entry.
   2 |   List.fold_left (fun accumulator _value -> accumulator) 0 values
         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   Verification Error: A precondition may not hold for this call.
-  File "caravan/stdlib/list.mli", line 42, columns 13-28:
+  File "caravan/stdlib/list.mli", line 56, columns 13-28:
   Related Location: This application of inline predicate given_inv may not hold.
   File "bad_invariant.mlp", line 3, columns 43-58:
   3 |     given inv accumulator seen remaining = accumulator = 1
