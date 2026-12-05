@@ -23,6 +23,19 @@ which bounds the client's count.
   $ caravan --shh outer.ml
   Verification successful.
 
+A clause may own a field of the function's parameter: a lambda that captures the variable
+the client passes for it owns it, and one writing another reference does not.
+
+  $ caravan --shh outer_own.ml
+  Verification successful.
+  $ caravan --shh outer_own_fail.ml
+  [Error] File "outer_own_fail.ml", line 13, columns 21-27:
+  13 |   apply c (fun () -> d := 1)
+                            ^^^^^^
+  Verification Error: A precondition may not hold for this call.
+  Related Location: This own predicate may not hold
+  [1]
+
 Choices name the carried value, a single one or a pair, which the closures take as
 a ghost argument; carried names without annotations have the carried value's types.
 
@@ -103,15 +116,11 @@ reports that it computes no witness for it.
   File "abort_progress.ml", line 9, columns 23-24:
   9 |     raises e -> exists s : 'a list. abort s e
                              ^
-  Related Location: No witness could be computed for s, so it was treated as an arbitrary value.
+  Related Location: No witness could be computed for s, so the value of the instance held since line 3 was used.
   File "abort_progress.ml", line 9, columns 16-45:
   9 |     raises e -> exists s : 'a list. abort s e
                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   Related Location: This assertion may not hold.
-  File "abort_progress.ml", line 9, columns 36-45:
-  9 |     raises e -> exists s : 'a list. abort s e
-                                          ^^^^^^^^^
-  Related Location: This predicate may not hold.
   [1]
 
 A lambda, or a partially applied function, that breaks the caller's choice is
@@ -129,6 +138,10 @@ rejected.
   File "broken_lambda.ml", line 14, columns 14-20:
   14 |       ensures inv () *)
                      ^^^^^^
+  Related Location: This application of inline predicate given_inv may not hold.
+  File "broken_lambda.mlp", line 7, columns 18-40:
+  7 |     given inv u = own flag.contents true
+                        ^^^^^^^^^^^^^^^^^^^^^^
   Related Location: This own predicate may not hold.
   [Error] File "broken_lambda.ml", line 18, columns 36-36:
   18 |   apply_all (fun _ -> flag := false) xs;

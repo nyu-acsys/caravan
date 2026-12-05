@@ -163,7 +163,12 @@ let items ?(libraries = []) (source : Source.t) (inventory : Module_inventory.t)
                   error at "Multiple contracts for a module member are unsupported"
             in
             let contract_origin = Option.map contract ~f:snd in
-            let contract = Option.map contract ~f:fst in
+            let contract =
+              Option.map contract ~f:(fun (contract, _) ->
+                  Callback_lifting.with_agreements
+                    ~argument_types:(Callback_lifting.parameter_types params)
+                    contract)
+            in
             let earlier =
               List.take_while inventory.values ~f:(fun other ->
                   not (phys_equal other entry))
@@ -513,7 +518,16 @@ let lift_lambda ~source ~(outer : func) ~outer_bound annotations
   in
   let* params, body = Optional_parameters.lower params body in
   let* choices =
-    Callback_lifting.choices_with_defaults annotations ~at:e.exp_loc
+    let arguments =
+      match e.exp_desc with
+      | Texp_apply (_, args) ->
+          Callback_lifting.argument_variables ~names:callee.callee_parameter_names
+            (List.filter_map args ~f:(function
+              | _, Typedtree.Arg a -> Some a
+              | _, Omitted () -> None))
+      | _ -> []
+    in
+    Callback_lifting.choices_with_defaults ~arguments annotations ~at:e.exp_loc
       ~given:(Option.value_map callee.callee_contract ~default:[] ~f:(fun c -> c.S.given))
   in
   let* () =
@@ -664,7 +678,12 @@ let local_functions ?(callees : callee list = []) ~source (outer : func)
              ~next:(Some rest.exp_loc)
          in
          let contract_origin = Option.map contract ~f:snd in
-         let contract = Option.map contract ~f:fst in
+         let contract =
+           Option.map contract ~f:(fun (contract, _) ->
+               Callback_lifting.with_agreements
+                 ~argument_types:(Callback_lifting.parameter_types params)
+                 contract)
+         in
          let continues = Option.bind contract ~f:(fun c -> c.continues) in
          let* () =
            match continues with
@@ -2620,8 +2639,8 @@ let library_pure_members ctx ~(at : Location.t) ~name ~args ~result
 
 (** The parameters of a callback's mask member in a callable with [prepared] contract that
     takes the closure at [position], with the callable's arguments for them: the closure's
-    environment, the carried value and the execution context, which stay fixed while the
-    callable runs. *)
+    environment, the carried value and the executing thread, which stay fixed while the
+    callable runs, unlike the locks it holds. *)
 let callback_mask_parameters ~l prepared ~position =
   let closure =
     ( List.nth_exn prepared.prepared_formals position,
@@ -2636,6 +2655,7 @@ let callback_mask_parameters ~l prepared ~position =
   in
   let execution =
     List.zip_exn prepared.prepared_execution.formals prepared.prepared_execution.arguments
+    |> Fn.flip List.take 1
   in
   (closure :: carried) @ execution
 
@@ -3329,5 +3349,6 @@ let closure_module ~(given : inputs) (request : closure_request) =
         ~implements:[ (qualified_name ~loc:l (callback_interface_name worker), []) ]
         (ident ~loc:l request.closure_name)
         (dictionaries @ environment_types @ predicates @ procedures),
-      request.closure_dictionaries
+      (* The closure implements its worker's interface, emitted with the worker. *)
+      (worker.name :: request.closure_dictionaries)
       @ List.map request.closure_lambdas ~f:(fun lambda -> lambda.lambda_procedure) )

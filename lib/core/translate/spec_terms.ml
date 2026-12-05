@@ -2651,6 +2651,15 @@ and location_with_release ?expected env (t : S.term) =
               (error (S.qualid_loc field) "Unknown or inaccessible ghost field")
         | _ -> State.return ()
       in
+      (* A cast of a variable, as a callback clause's outer parameter becomes at a
+         lambda, locates the variable's field. *)
+      let t =
+        match t.term_desc with
+        | Tfield
+            ({ term_desc = Tcast (({ term_desc = Tvar _; _ } as owner), _); _ }, label) ->
+            { t with term_desc = Tfield (owner, label) }
+        | _ -> t
+      in
       match t.term_desc with
       | Tfield
           ({ term_desc = Tvar (Qid { pid_str = x; _ }); _ }, Qid { pid_str = label; _ })

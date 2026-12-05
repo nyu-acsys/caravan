@@ -47,11 +47,63 @@ let choices (annotations : Annotation.t list) ~(at : Location.t) =
           Some { choices with choices = List.map choices.choices ~f:named_parameters })
   | _ :: a :: _ -> Error (Report.error Type a.loc "A call has at most one set of choices")
 
+(** The prefix of the hidden given predicate of a callback clause that names fields of the
+    function's parameters, which states that those parameters are the variables a call
+    passes for them: [caravan_agreement_f cell]. *)
+let agreement_prefix = "caravan_agreement_"
+
+let is_agreement (g : S.given) =
+  String.is_prefix g.given_name.pid_str ~prefix:agreement_prefix
+
+(** The default choice of the agreement [g] at a call that passes the caller's variables
+    [arguments] for the function's parameters, by their names: each parameter equals the
+    variable passed for it. *)
+let agreement_choice ~at ~arguments (g : S.given) =
+  let term t = S.mk_term t at in
+  let params =
+    List.map g.given_params ~f:(fun (x, _) -> (x.S.pid_str, x.pid_str ^ "_agreed"))
+  in
+  let equalities =
+    List.filter_map params ~f:(fun (x, formal) ->
+        Option.map (List.Assoc.find arguments x ~equal:String.equal) ~f:(fun variable ->
+            term
+              (S.mk_op_apply
+                 (S.mk_id ~fixity:Infix ~loc:at "===")
+                 [
+                   term (Tvar (Qid (S.mk_id ~loc:at formal)));
+                   term (Tvar (Qid (S.mk_id ~loc:at variable)));
+                 ])))
+  in
+  {
+    S.choice_name = g.given_name;
+    choice_params =
+      List.map params ~f:(fun (_, formal) ->
+          { S.pat_desc = Pid (S.mk_id ~loc:at formal); pat_loc = at });
+    choice_body =
+      Option.value
+        (List.reduce equalities ~f:(fun a b ->
+             term (S.mk_op_apply (S.mk_id ~fixity:Infix ~loc:at "&&") [ a; b ])))
+        ~default:(term Ttrue);
+    choice_loc = at;
+  }
+
+(** The caller's variables that [args], a call's arguments, pass for the parameters named
+    [names], in order. *)
+let argument_variables ~(names : string option list) (args : Typedtree.expression list) =
+  let count = Int.min (List.length names) (List.length args) in
+  List.filter_map
+    (List.zip_exn (List.take names count) (List.take args count))
+    ~f:(fun (name, arg) ->
+      match (name, arg.Typedtree.exp_desc) with
+      | Some x, Texp_ident (Path.Pident id, _, _) -> Some (x, Ident.name id)
+      | _ -> None)
+
 (** The choices of the call at [at] for the given predicates [given], where those about an
     exception, with a parameter of type [exn], that the call leaves out are [false], as an
     omitted raises clause: the callbacks raise nothing, and so does the call through them.
-*)
-let choices_with_defaults (annotations : Annotation.t list) ~at ~(given : S.given list) =
+    An omitted agreement is the equalities with the variables [arguments] passes. *)
+let choices_with_defaults ?(arguments = []) (annotations : Annotation.t list) ~at
+    ~(given : S.given list) =
   let* chosen = choices annotations ~at in
   let chosen =
     Option.value chosen
@@ -70,14 +122,23 @@ let choices_with_defaults (annotations : Annotation.t list) ~at ~(given : S.give
       choice_loc = at;
     }
   in
-  let omitted =
-    List.filter given ~f:(fun g ->
-        about_exception g
-        && not
-             (List.exists chosen.choices ~f:(fun c ->
-                  String.equal c.S.choice_name.pid_str g.given_name.pid_str)))
+  let chosen_by_caller (g : S.given) =
+    List.exists chosen.choices ~f:(fun c ->
+        String.equal c.S.choice_name.pid_str g.given_name.pid_str)
   in
-  Ok { chosen with choices = chosen.choices @ List.map omitted ~f:default }
+  let omitted =
+    List.filter given ~f:(fun g -> about_exception g && not (chosen_by_caller g))
+  in
+  let agreements =
+    List.filter given ~f:(fun g -> is_agreement g && not (chosen_by_caller g))
+  in
+  Ok
+    {
+      chosen with
+      choices =
+        chosen.choices @ List.map omitted ~f:default
+        @ List.map agreements ~f:(agreement_choice ~at ~arguments);
+    }
 
 (** [t] with each application of a chosen predicate, [inv f t1 ... tn] with the callback
     parameters [parameters] first, replaced by the choice's body for [t1 ... tn]. *)
@@ -148,6 +209,120 @@ let rec pty_of_type ~at (typ : Types.type_expr) : S.pty =
       PTarrow (pty_of_type ~at argument, pty_of_type ~at result)
   | Tpoly (typ, []) -> pty_of_type ~at typ
   | _ -> PTtyany
+
+(** The argument types of the function type [typ]. *)
+let rec arrow_arguments (typ : Types.type_expr) =
+  match Types.get_desc typ with
+  | Tarrow (_, argument, result, _) -> argument :: arrow_arguments result
+  | Tpoly (typ, []) -> arrow_arguments typ
+  | _ -> []
+
+(** The types of the function parameters [params]. *)
+let parameter_types (params : Typedtree.function_param list) =
+  List.map params ~f:(fun p ->
+      match p.Typedtree.fp_kind with
+      | Tparam_pat pattern | Tparam_optional_default (pattern, _) -> pattern.pat_type)
+
+(** [contract], whose parameters have the types [argument_types] in order, with an
+    agreement for each callback clause that names fields of the function's parameters: a
+    hidden given predicate of those parameters that the function requires and passes to
+    the callback with each call. A client's default choice equates them with the variables
+    it passes, which its lambda may capture. *)
+let with_agreements ~(argument_types : Types.type_expr list) (contract : S.contract) =
+  let header = Option.value_map contract.header ~default:[] ~f:(fun h -> h.S.hd_args) in
+  let typed =
+    let count = Int.min (List.length header) (List.length argument_types) in
+    List.filter_map
+      (List.zip_exn (List.take header count) (List.take argument_types count))
+      ~f:(function S.Lvar id, typ -> Some (id, typ) | _ -> None)
+  in
+  let callbacks = List.map (S.callback_parameters contract) ~f:(fun p -> p.S.pid_str) in
+  let owners (clause : S.contract) =
+    let bound =
+      Option.value_map clause.header ~default:[] ~f:(fun h ->
+          List.filter_map h.S.hd_args ~f:(function
+            | S.Lvar id | Lghost (id, _) -> Some id.pid_str
+            | _ -> None))
+    in
+    let found = ref [] in
+    let visit (t : S.term) =
+      (match t.term_desc with
+      | Tfield ({ term_desc = Tvar (Qid x); _ }, _)
+        when (not (List.mem bound x.pid_str ~equal:String.equal))
+             && not (List.mem callbacks x.pid_str ~equal:String.equal) ->
+          found := x.pid_str :: !found
+      | _ -> ());
+      t
+    in
+    List.iter
+      (clause.requires @ clause.ensures @ List.filter_map clause.raises ~f:snd)
+      ~f:(fun t -> ignore (S.map_term visit t));
+    List.filter typed ~f:(fun ((id : S.id), _) ->
+        List.mem !found id.pid_str ~equal:String.equal)
+  in
+  let agreements =
+    List.filter_map contract.callbacks ~f:(fun (callback : S.callback) ->
+        match (callback.callback_contract.header, owners callback.callback_contract) with
+        | Some h, (_ :: _ as owned) ->
+            let at = callback.callback_loc in
+            let name = agreement_prefix ^ h.hd_name.pid_str in
+            if
+              List.exists contract.given ~f:(fun g ->
+                  String.equal g.S.given_name.pid_str name)
+            then None
+            else
+              let given =
+                {
+                  S.given_name = S.mk_id ~loc:at name;
+                  given_params =
+                    List.map owned ~f:(fun ((id : S.id), typ) ->
+                        (S.mk_id ~loc:at id.pid_str, pty_of_type ~at typ));
+                  given_loc = at;
+                }
+              in
+              let application =
+                List.fold owned ~init:(S.mk_term (Tvar (Qid given.given_name)) at)
+                  ~f:(fun f ((id : S.id), _) ->
+                    S.mk_term (Tapply (f, S.mk_term (Tvar (Qid id)) at)) at)
+              in
+              Some (h.hd_name.pid_str, given, application)
+        | _ -> None)
+  in
+  if List.is_empty agreements then contract
+  else
+    let given = contract.given @ List.map agreements ~f:(fun (_, g, _) -> g) in
+    let pass =
+      S.map_term
+        (S.environments_passed
+           ~given:(List.map agreements ~f:(fun (_, g, _) -> g.S.given_name.pid_str))
+           ~parameters:(S.callback_parameters contract))
+    in
+    let applications = List.map agreements ~f:(fun (_, _, a) -> pass a) in
+    {
+      contract with
+      given;
+      requires = applications @ contract.requires;
+      callbacks =
+        List.map contract.callbacks ~f:(fun callback ->
+            let clause = callback.callback_contract in
+            match
+              List.find agreements ~f:(fun (name, _, _) ->
+                  Option.exists clause.header ~f:(fun h ->
+                      String.equal h.S.hd_name.pid_str name))
+            with
+            | None -> callback
+            | Some (_, _, application) ->
+                let application = pass application in
+                {
+                  callback with
+                  callback_contract =
+                    {
+                      clause with
+                      requires = application :: clause.requires;
+                      ensures = application :: clause.ensures;
+                    };
+                });
+    }
 
 (** [pty] with its type variables replaced by [bindings]. *)
 let rec substitute_type bindings (pty : S.pty) : S.pty =
@@ -445,6 +620,51 @@ let carried_parameters choices (clause : S.contract) =
     captured variables [captured] first. *)
 let lifted_contract ~name ~captured ~parameters ~given ~bindings
     ~(choices : S.callback_choices) (clause : S.contract) =
+  (* The function's parameters that the clause names are renamed apart from the captured
+     variables, which may have their names. *)
+  let clause =
+    let clashing =
+      List.filter (value_implicits (Some clause)) ~f:(fun x ->
+          List.mem captured x ~equal:String.equal)
+    in
+    if List.is_empty clashing then clause
+    else
+      let renamed x = x ^ "_outer" in
+      let rename =
+        S.map_term (fun (t : S.term) ->
+            match t.term_desc with
+            | Tvar (Qid x) when List.mem clashing x.pid_str ~equal:String.equal ->
+                { t with term_desc = Tvar (Qid { x with pid_str = renamed x.pid_str }) }
+            | _ -> t)
+      in
+      let terms = List.map ~f:rename in
+      {
+        clause with
+        header =
+          Option.map clause.header ~f:(fun h ->
+              {
+                h with
+                S.hd_implicit =
+                  List.map h.S.hd_implicit ~f:(fun p ->
+                      if List.mem clashing p.S.implicit_name.pid_str ~equal:String.equal
+                      then
+                        {
+                          p with
+                          S.implicit_name =
+                            {
+                              p.implicit_name with
+                              pid_str = renamed p.implicit_name.pid_str;
+                            };
+                        }
+                      else p);
+              });
+        requires = terms clause.requires;
+        ensures = terms clause.ensures;
+        atomic_requires = terms clause.atomic_requires;
+        atomic_ensures = terms clause.atomic_ensures;
+        raises = List.map clause.raises ~f:(fun (p, t) -> (p, Option.map t ~f:rename));
+      }
+  in
   let implicit = implicit_declarations ~parameters ~given ~bindings clause in
   (* The clause's types, as the call instantiates the callee's type variables. *)
   let instantiate =

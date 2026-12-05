@@ -2464,7 +2464,7 @@ let proc ~given ~past_structures ~proc_name ~pure ?declaration_name ?pure_name (
                    Some
                      ( qualified_name ~loc:l
                          (Polymorphic_functions.callback_mask worker callback),
-                       (var raven :: carried) @ execution.arguments )
+                       (var raven :: carried) @ List.take execution.arguments 1 )
                | _ -> None)))
   in
   if f.trusted then begin
@@ -2939,7 +2939,14 @@ let library_contracts (library : Library_modules.t) =
           contract_after ~scope:site.scope site.annotations ~item_loc:site.item_loc
             ~next:site.next
         in
-        Ok (Option.map contract ~f:(fun contract -> (name, (contract, site.item_loc)))))
+        let argument_types =
+          Callback_lifting.arrow_arguments value.declaration.val_desc.ctyp_type
+        in
+        Ok
+          (Option.map contract ~f:(fun contract ->
+               ( name,
+                 (Callback_lifting.with_agreements ~argument_types contract, site.item_loc)
+               ))))
   in
   Ok (List.filter_opt contracts)
 

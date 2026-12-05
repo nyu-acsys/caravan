@@ -2134,8 +2134,10 @@ and closure_application ctx (e : Typedtree.expression) path
   in
   let* choices =
     State.of_result
-      (Callback_lifting.choices_with_defaults ctx.given.annotations ~at
-         ~given:worker.given_predicates)
+      (Callback_lifting.choices_with_defaults
+         ~arguments:
+           (Callback_lifting.argument_variables ~names:worker.parameter_names args)
+         ctx.given.annotations ~at ~given:worker.given_predicates)
   in
   (* Inside a worker, the choices' applications of its own given predicates take its
      environments, as its contract's do. *)
