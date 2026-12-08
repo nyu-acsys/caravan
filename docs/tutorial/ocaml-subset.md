@@ -1,4 +1,4 @@
-# 5. OCaml coverage
+# 6. OCaml coverage
 
 Caravan uses OCaml's typed program, but accepts a subset of OCaml rather than
 every type-correct program. Unsupported constructs normally produce a source
@@ -430,7 +430,7 @@ The same expression in a specification denotes mathematical length even when
 that bound does not hold.
 
 For the list functions, choose the invariant `inv` of their contracts at the call in
-the companion proof:
+the companion proof, as in [higher-order functions](./higher-order):
 `at (List.fold_left callback initial values) given inv accumulator seen remaining = proposition`,
 where `seen` and `remaining` split the list. `List.map`'s invariant also takes the
 results so far, `inv seen mapped remaining`. `List.fold_right` folds from the end, so

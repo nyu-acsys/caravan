@@ -1,4 +1,4 @@
-# 6. Semantics and verification limits
+# 7. Semantics and verification limits
 
 A proof establishes properties of Caravan's runtime model under the function's
 precondition and its dependency contracts. The following distinctions matter when

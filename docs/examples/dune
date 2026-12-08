@@ -10,7 +10,10 @@
   owned_job
   frozen_job
   relaxed_job
-  raw_result))
+  raw_result
+  tally
+  tally_stop
+  bounded_tally))
 
 (cram
  (deps

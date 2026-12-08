@@ -1,0 +1,14 @@
+proof count_list values =
+  at (List.iter (fun _ -> total := !total + 1) values)
+    given inv seen remaining =
+      own total.contents (List.length values - List.length remaining)
+      && List.length values <= max_int
+
+proof count_until_negative values =
+  at (List.iter (fun x -> if x < 0 then raise Negative else total := !total + 1) values)
+    given inv seen remaining =
+      own total.contents (List.length values - List.length remaining)
+      && List.length remaining <= List.length values && List.length values <= max_int
+    given abort e =
+      e = Negative
+      && exists n : int. own total.contents n && 0 <= n && n <= List.length values

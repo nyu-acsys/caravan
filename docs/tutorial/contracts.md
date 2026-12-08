@@ -103,7 +103,8 @@ The `.mli` and `.mlp` are optional. When an interface exists, Caravan uses
 OCaml's signature-inclusion checker to check the implementation against it.
 Private functions are also verified unless explicitly marked `trusted`.
 
-Outlines can also select an access with `at (expression)`, as in the next chapter.
+Outlines can also select an access with `at (expression)`, as in
+[concurrent proofs](./concurrent-proofs).
 Matching ignores formatting and parentheses; ambiguous matches are rejected.
 Outlines for local helpers nest inside the enclosing function's outline, and
 source modules have corresponding `module ... = struct ... end` proof blocks.
@@ -232,4 +233,4 @@ frame-preserving updates. The
 techniques; the [segment queue proof](https://github.com/nyu-acsys/caravan/tree/main/test/saturn/michael_scott_queue_lseg)
 shows their Caravan syntax in a complete example.
 
-Continue with [concurrent proofs](./concurrent-proofs).
+Continue with [higher-order functions](./higher-order).

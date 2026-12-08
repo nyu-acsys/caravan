@@ -1,4 +1,4 @@
-# 4. Weak memory
+# 5. Weak memory
 
 OCaml's ordinary mutable fields are not sequentially consistent atomics: when two
 domains access the same field without synchronization, a read may return an older

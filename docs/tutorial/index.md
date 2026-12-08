@@ -116,7 +116,8 @@ Use a Raven revision compatible with the one in `RAVEN_REVISION`. The full
 [extension setup guide](https://github.com/nyu-acsys/caravan/blob/main/vs-code/MARKETPLACE.md)
 cover further configuration.
 
-Continue with [contracts and ownership](./contracts), then compare
+Continue with [contracts and ownership](./contracts) and
+[higher-order functions](./higher-order), then compare
 [automatic and manual concurrent proofs](./concurrent-proofs). Continue with
 [weak memory](./weak-memory) for advanced shared-field disciplines and
 release/acquire proofs. The remaining chapters describe

@@ -1,0 +1,170 @@
+# 3. Higher-order functions
+
+A function that takes another function as an argument is verified once, against a
+contract for the calls it makes to that argument. Its callers then show that what
+they pass meets that contract. This chapter follows a **tally**: a reference that
+counts the elements of a list, incremented by a function passed to an iterator.
+The examples are in [`tally.ml`](../examples/tally.ml) and
+[`tally.mlp`](../examples/tally.mlp), with exceptions and the standard library in
+[`tally_stop.ml`](../examples/tally_stop.ml) and a bounded variant in
+[`bounded_tally.ml`](../examples/bounded_tally.ml).
+
+## Callback contracts {#sec:callback-contracts}
+
+Start with an iterator over a list:
+
+```caravan
+<!--@include: ../examples/tally.ml{1,13}-->
+```
+
+The `callback` clause is the contract of the call `f x` in `iter`'s body: each such
+call must establish its precondition, and may assume its postcondition afterwards.
+Inside the clause, `x` is the call's argument and `()` its result, while `xs` and
+`seen` take their values at that call.
+
+`iter` cannot know what `f` does to the heap, so its contract is parametric in a
+`given` predicate `inv`. Each caller chooses `inv`, and `iter` is verified once for
+every choice. `inv seen remaining` describes the state after `f` has processed
+the elements `seen`, with `remaining` still to come. The implicit parameter `seen`
+defaults to `[]`, so callers start with `inv [] xs` and end with `inv xs []`.
+
+`iter`'s proof supplies `seen` for the recursive call with `with { ... }` and
+reassociates the lists with two library lemmas:
+
+```proof
+<!--@include: ../examples/tally.mlp{1,7}-->
+```
+
+## Choosing the invariant at the call {#sec:choosing-the-invariant-at-the-call}
+
+A client counts the elements by passing a lambda that increments a reference:
+
+```caravan
+<!--@include: ../examples/tally.ml{15,21}-->
+```
+
+Its proof chooses `iter`'s invariant at the call:
+
+```proof
+<!--@include: ../examples/tally.mlp{9,13}-->
+```
+
+The choice may name the caller's variables, here `total` and `values`. Caravan
+checks the call against `iter`'s contract with this `inv`, and verifies the lambda
+against the callback clause with the same `inv`. In the lambda, `remaining` is not
+empty, so the count stays below `max_int`, and the increment establishes the
+invariant for the rest of the list.
+
+## Proof steps inside a lambda {#sec:proof-steps-inside-a-lambda}
+
+An invariant can describe the count through `seen` instead:
+
+```proof
+<!--@include: ../examples/tally.mlp{15,21}-->
+```
+
+The lambda must then show that `List.length (seen @ [x])` is one more than
+`List.length seen`. `at (fun ...) on return` attaches a proof step to the lambda's
+return, as `on return` does for a function. The step names the clause's `seen` and
+`x`. Other steps can select accesses inside the lambda with `at (expression)`,
+as in function outlines.
+
+## Named functions and partial applications {#sec:named-functions-and-partial-applications}
+
+The callback can also be a named function, or a partial application of one:
+
+```caravan
+<!--@include: ../examples/tally.ml{31,42}-->
+```
+
+`bump total` supplies the reference; the iterator passes each element. Its proof
+chooses the same invariant as the lambda's:
+
+```proof
+<!--@include: ../examples/tally.mlp{23,27}-->
+```
+
+A named function is verified against its own contract, as any other function.
+At the call, Caravan checks that `bump`'s contract, with `total` supplied, meets
+the callback clause under the chosen invariant.
+
+## Passing a callback on {#sec:passing-a-callback-on}
+
+A function can pass its own callback parameter to another higher-order function:
+
+```caravan
+<!--@include: ../examples/tally.ml{44,51}-->
+```
+
+`each`'s header has no list split of its own, so its clause declares `seen` and
+`remaining` as implicit parameters of the callback: values that vary from one call
+of `f` to the next. Its proof chooses `iter`'s invariant in terms of its own
+`given` predicate `step`:
+
+```proof
+<!--@include: ../examples/tally.mlp{29,31}-->
+```
+
+With this choice, `iter`'s callback clause becomes `each`'s, so `f` meets it.
+`each`'s clients choose `step` exactly as `iter`'s choose `inv`:
+
+```proof
+<!--@include: ../examples/tally.mlp{33,37}-->
+```
+
+## Exceptions and the standard library {#sec:exceptions-and-the-standard-library}
+
+The bundled standard library gives `List.iter` the same contract, with an invariant
+`inv seen remaining`:
+
+```caravan
+<!--@include: ../examples/tally_stop.ml{1,9}-->
+```
+
+```proof
+<!--@include: ../examples/tally_stop.mlp{1,5}-->
+```
+
+A callback may raise an exception, which `List.iter` passes on. The `given`
+predicate `abort e` describes the state when the callback raises `e`:
+
+```caravan
+<!--@include: ../examples/tally_stop.ml{11,18}-->
+```
+
+```proof
+<!--@include: ../examples/tally_stop.mlp{7,14}-->
+```
+
+When the lambda raises `Negative`, it knows only the invariant, which therefore
+also bounds the length of `remaining`. The handler then resumes with `abort
+Negative`, whose count is within the list's length. The
+[bundled contracts](./ocaml-subset#sec:libraries-and-dependency-discovery) list the predicates that each
+library function takes.
+
+## Pinning a callee's ghost values {#sec:pinning-a-callees-ghost-values}
+
+A callback clause can name a ghost value that only the callee's precondition
+determines. In this bounded tally, `update` applies `f` to a reference's value,
+which stays between `0` and a bound `k`:
+
+```caravan
+<!--@include: ../examples/bounded_tally.ml{1,15}-->
+```
+
+```proof
+<!--@include: ../examples/bounded_tally.mlp{1,10}-->
+```
+
+`k` is an implicit parameter of the predicate `bounded`, so `update` learns it from
+the caller's resource `bounded r 10`. The lambda, though, is verified for every
+call of `f`, and nothing in the clause alone says that `k` is `10`. The `given`
+predicate `key` carries that information: the clause requires and returns
+`key k`, and the caller chooses `key k = k = 10`. Choosing `key k = true` instead
+fails, because the lambda's result `x + 1` cannot be shown to stay below an
+arbitrary bound.
+
+The same pattern pins the invariant of a lock or a functor parameter that a
+callback works under.
+
+Continue with [concurrent proofs](./concurrent-proofs).

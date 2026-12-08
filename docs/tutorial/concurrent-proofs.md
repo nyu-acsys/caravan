@@ -1,4 +1,4 @@
-# 3. Concurrent proofs
+# 4. Concurrent proofs
 
 A logically atomic contract describes an operation as one abstract step between
 invocation and completion. It supports modular linearizability proofs even when

@@ -1,0 +1,37 @@
+proof iter f xs =
+  at (f x) (fun step ->
+    Stdlib_model.List.append_assoc seen [x] rest;
+    let result = step () in
+    result);
+  at (iter f rest) with { seen = seen @ [x] };
+  on return Stdlib_model.List.append_empty seen
+
+proof count values =
+  at (iter (fun _ -> total := !total + 1) values)
+    given inv seen remaining =
+      own total.contents (List.length values - List.length remaining)
+      && List.length values <= max_int
+
+proof count_seen values =
+  at (iter (fun _ -> total := !total + 1) values)
+    given inv seen remaining =
+      own total.contents (List.length seen)
+      && List.length seen + List.length remaining <= max_int;
+  at (fun _ -> total := !total + 1) on return
+    Stdlib_model.List.length_append seen [x]
+
+proof count_named values =
+  at (iter (bump total) values)
+    given inv seen remaining =
+      own total.contents (List.length values - List.length remaining)
+      && List.length values <= max_int
+
+proof each f values =
+  at (iter f values)
+    given inv seen remaining = step seen remaining
+
+proof count_each values =
+  at (each (fun _ -> total := !total + 1) values)
+    given step seen remaining =
+      own total.contents (List.length values - List.length remaining)
+      && List.length values <= max_int
