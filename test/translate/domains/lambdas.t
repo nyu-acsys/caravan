@@ -48,3 +48,13 @@ Spawned lambdas in modules and functors.
 
   $ caravan --shh lambda_modules.ml
   Verification successful.
+
+Spawned functions of another module need no facade either.
+
+  $ caravan --shh qualified_spawn.ml
+  Verification successful.
+
+A task chosen at run time is not supported.
+
+  $ caravan --shh dynamic_spawn.ml 2>&1 | grep 'Error:'
+  Unsupported Error: A dynamically selected domain task is not supported yet.

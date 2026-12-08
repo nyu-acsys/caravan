@@ -2731,7 +2731,10 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
     |> Result.map ~f:List.concat
   in
   let* domain_plans =
-    if List.is_empty decls.tasks then Ok []
+    if
+      List.is_empty decls.tasks
+      && not (List.exists funcs ~f:(fun f -> Domain_calls.uses_domain f.body))
+    then Ok []
     else
       let tasks = List.map decls.tasks ~f:(Task_facades.signature ~types:decls.types) in
       let* functions =

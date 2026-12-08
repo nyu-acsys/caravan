@@ -105,20 +105,29 @@ let called_function (thunk : Typedtree.expression) =
     | _ -> false
   in
   match thunk.exp_desc with
-  | Texp_ident (path, _, _) -> Some path
+  | Texp_ident (_, name, _) -> Some name.txt
   | Texp_function ([ _ ], Tfunction_body body) ->
       begin match body.exp_desc with
-      | Texp_apply ({ exp_desc = Texp_ident (path, _, _); _ }, arguments)
+      | Texp_apply ({ exp_desc = Texp_ident (_, name, _); _ }, arguments)
         when List.for_all arguments ~f:(function _, Arg e -> simple e | _ -> false) ->
-          Some path
+          Some name.txt
       | _ -> None
       end
   | _ -> None
 
-let rec has_task name (declarations : S.proof_decl list) =
+let rec qualid_text = function
+  | S.Qid id -> id.pid_str
+  | Qdot (q, id) -> qualid_text q ^ "." ^ id.pid_str
+
+let final = function S.Qid id | Qdot (_, id) -> id.pid_str
+
+(** Whether a facade may name [operation]: one names a function of the same name, which
+    module aliases and functor applications can make the same function. *)
+let rec has_task operation (declarations : S.proof_decl list) =
   List.exists declarations ~f:(function
-    | S.Proof_task { task_operation = Qid id; _ } -> String.equal id.pid_str name
-    | Proof_module { module_declarations; _ } -> has_task name module_declarations
+    | S.Proof_task { task_operation; _ } ->
+        String.equal (final task_operation) (final operation)
+    | Proof_module { module_declarations; _ } -> has_task operation module_declarations
     | _ -> false)
 
 (** Where a spawn's choices are written: a step of a proof outline, or a comment after the
@@ -517,25 +526,38 @@ let lift_all ~env ~text ~proof_text ~comments (structure : Parsetree.structure)
                in
                Ok (spawn, chosen)))
       in
+      (* A spawned function without a facade gets one, in the spawn's proof module. *)
       let facades =
         List.filter_map decided ~f:(fun (spawn, chosen) ->
-            match (chosen, called_function spawn.thunk) with
-            | None, Some (Pident id)
-              when not (has_task (Ident.name id) proof.declarations) ->
-                Some (spawn.modules, Ident.name id, spawn.call.exp_loc)
+            match
+              (chosen, Option.bind (called_function spawn.thunk) ~f:qualid_of_longident)
+            with
+            | None, Some operation when not (has_task operation proof.declarations) ->
+                Some (spawn.modules, operation, spawn.call.exp_loc)
             | _ -> None)
-        |> List.dedup_and_sort ~compare:(fun (_, a, _) (_, b, _) -> String.compare a b)
+        |> List.dedup_and_sort ~compare:(fun (m, a, _) (n, b, _) ->
+            let key modules q =
+              List.map modules ~f:(fun m -> m.module_name) @ [ qualid_text q ]
+            in
+            List.compare String.compare (key m a) (key n b))
         |> List.map ~f:(fun (modules, operation, loc) ->
+            let name =
+              String.map (qualid_text operation) ~f:(function '.' -> '_' | c -> c)
+            in
             ( modules,
               S.Proof_task
-                {
-                  task_name = S.mk_id ~loc ("Task_" ^ operation);
-                  task_operation = Qid (S.mk_id ~loc operation);
-                } ))
+                { task_name = S.mk_id ~loc ("Task_" ^ name); task_operation = operation }
+            ))
+      in
+      (* Lambdas other than a call of a function with simple arguments, or with choices,
+         are lifted; other closures are left to the spawn's translation. *)
+      let lambda (spawn : spawn) =
+        match spawn.thunk.exp_desc with Texp_function _ -> true | _ -> false
       in
       let to_lift =
         List.filter decided ~f:(fun (spawn, chosen) ->
-            Option.is_some chosen || Option.is_none (called_function spawn.thunk))
+            lambda spawn
+            && (Option.is_some chosen || Option.is_none (called_function spawn.thunk)))
       in
       let* lifted =
         Result.all
