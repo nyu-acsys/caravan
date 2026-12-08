@@ -2134,9 +2134,17 @@ let proc ~given ~past_structures ~proc_name ~pure ?declaration_name ?pure_name (
         if List.mem values x ~equal:String.equal then State.note_domain ctx.given.types t
         else State.return ())
   in
-  (* A ghost parameter of an OCaml type is a value of it, as a runtime one. *)
+  (* A ghost parameter of an abstract type is a value of it, as a runtime one; other
+     ghosts, such as integers, stay mathematical. *)
+  let abstract_ghosts =
+    List.filter ghosts ~f:(fun (_, _, t) ->
+        Option.is_some (Datatypes.abstract_value_constraint ctx.given.types t))
+  in
+  let* () =
+    State.iter abstract_ghosts ~f:(fun (_, _, t) -> State.note_domain ctx.given.types t)
+  in
   let ghost_in_range =
-    List.filter_map ghosts ~f:(fun (_, raven, t) ->
+    List.filter_map abstract_ghosts ~f:(fun (_, raven, t) ->
         Option.map
           (Datatypes.admissible ~loc:l ctx.given.types t
              (R.Expr.var ~loc:l (name ~loc:l raven)))
