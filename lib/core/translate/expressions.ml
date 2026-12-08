@@ -2336,7 +2336,7 @@ and closure_application ctx (e : Typedtree.expression) path
                 State.of_result
                   (Report.expect ~at:argument.exp_loc "The lifted callback"
                      (Path_bindings.find ctx.given.functions
-                        (Callback_lifting.lambda_path argument.exp_loc)))
+                        (Callback_lifting.lambda_path argument)))
               in
               let _, captured, _ =
                 Option.value

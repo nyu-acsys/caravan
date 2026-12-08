@@ -1542,6 +1542,11 @@ let generic_modules ?(universal = []) (source : Source.t) ~types ~functions inve
              && (not explicit_proofs)
              && (record_parameters group.representative
                 || not (List.exists parameter_contracts ~f:field_contract))
+             && (not
+                   (List.exists group.representative.parameters ~f:(fun instance ->
+                        List.exists
+                          instance.Module_inventory.argument.expected.signature_values
+                          ~f:(fun (_, signature) -> higher_order signature))))
              && List.for_all (List.concat modes) ~f:Fn.id)
              group))
   in

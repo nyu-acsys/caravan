@@ -1,0 +1,6 @@
+module G (A : S) = struct
+  proof v = client () =
+    at (A.apply (fun () -> r := 2))
+      given pre = own r.contents 0
+      given post = own r.contents 3
+end

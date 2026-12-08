@@ -58,3 +58,10 @@
                                                   ^
   Type Error: This specification has type Cell.t, but int is required.
   [1]
+
+  $ caravan --shh field_parameter_unapplied_fail.ml
+  [Error] File "field_parameter_unapplied_fail.ml", line 8, column 2 to line 11, column 6:
+  8 |   let client () =
+        ^^^^^^^^^^^^^^^
+  Unsupported Error: An unapplied functor whose body uses its parameter outside a generic translation is not supported yet.
+  [1]

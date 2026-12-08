@@ -1,0 +1,5 @@
+module G (A : S) = struct
+  proof v = client xs =
+    at (List.iter (fun _ -> ()) xs)
+      given inv seen remaining = own r.contents 1
+end

@@ -698,7 +698,7 @@ let lift_lambda ~source ~(outer : func) ~outer_bound annotations
     {
       id;
       namespace = outer.namespace;
-      paths = [ Path.Pident id; Callback_lifting.lambda_path lambda.exp_loc ];
+      paths = [ Path.Pident id; Callback_lifting.lambda_path lambda ];
       environment = Source.annotation_env source ~at:lambda.exp_loc lambda.exp_env;
       signature_sites = [];
       scheme_type = lambda.exp_type;
@@ -2193,6 +2193,19 @@ let checked_raw_types ?(dependencies = []) types binding =
             Datatypes.declares data (Subst.type_path binding.parameter_substitution path))
       in
       Datatypes.with_paths data (paths @ dependencies))
+
+(** Whether [signature] takes a function: a functor argument provides it directly, under
+    the module type's contract. *)
+let higher_order (signature : Module_inventory.signature_value) =
+  let rec is_arrow typ =
+    match Types.get_desc typ with
+    | Types.Tarrow _ -> true
+    | Tpoly (typ, []) -> is_arrow typ
+    | _ -> false
+  in
+  List.exists
+    (Callback_lifting.arrow_arguments signature.declaration.val_val.val_type)
+    ~f:is_arrow
 
 let signature_contract (signature : Module_inventory.signature_value) =
   let site = signature.site in

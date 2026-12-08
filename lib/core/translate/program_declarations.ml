@@ -879,7 +879,9 @@ let run ?(family_plan = Generic_family_plan.empty) (scopes : Program_scopes.t) :
   let* checked_operations =
     all checked_modules ~f:(fun view ->
         let binding = view.Checked_modules.binding in
-        all binding.Module_inventory.expected.signature_values
+        all
+          (List.filter binding.Module_inventory.expected.signature_values
+             ~f:(fun (_, signature) -> not (higher_order signature)))
           ~f:(fun (member, signature) ->
             let* contract = signature_contract signature in
             let* () =

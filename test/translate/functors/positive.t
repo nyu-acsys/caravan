@@ -43,3 +43,9 @@
 
   $ caravan --shh curried.ml
   Verification successful.
+
+  $ caravan --shh field_parameter.ml
+  Verification successful.
+
+  $ caravan --shh lambda_copies.ml
+  Verification successful.

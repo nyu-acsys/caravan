@@ -28,6 +28,7 @@ All notable changes to this project will be documented in this file.
 ### Fixed
 
 - Quantifiers in interface contracts can range over the interface's type variables.
+- Functor bodies calling parameter operations whose contracts own fields are verified in their applications, instead of failing on an undefined procedure.
 
 ## [0.2.0]
 

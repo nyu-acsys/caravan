@@ -757,7 +757,8 @@ and implicit_vars env (f : func) =
         (x, raven, t, typ, loc at))
   in
   (* A lifted lambda takes all the implicit arguments that its closure passes. *)
-  let lifted = List.exists f.paths ~f:(Path.same (Callback_lifting.lambda_path f.loc)) in
+  let lambda_key = List.find f.paths ~f:Callback_lifting.is_lambda_path in
+  let lifted = Option.is_some lambda_key in
   (* Its leading names, the caller's ghost names and the carried names it uses, have the
      types they have at its call, which is translated before it, unless annotated. *)
   let* leading =
@@ -765,7 +766,7 @@ and implicit_vars env (f : func) =
     else
       let+ (s : State.state) = State.get in
       let procedure =
-        Path_bindings.find env.ctx.given.functions (Callback_lifting.lambda_path f.loc)
+        Option.bind lambda_key ~f:(Path_bindings.find env.ctx.given.functions)
       in
       List.find_map s.tables.closure_requests ~f:(fun request ->
           List.find_map request.closure_lambdas ~f:(fun lambda ->

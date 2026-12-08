@@ -6,13 +6,23 @@ module S = Caravan_spec.Spec_ast
 
 let ( let* ) = Result.( >>= )
 let ( let+ ) result f = Result.map result ~f
+let lambda_prefix = "caravan$lambda$"
 
-(** The path of the function lifted from the lambda at [at], by which its call site finds
-    it. *)
-let lambda_path (at : Location.t) =
+(** The path of the function lifted from [lambda], by which its call site finds it: its
+    place, and its parameter, which tells the copies of a functor body apart. *)
+let lambda_path (lambda : Typedtree.expression) =
+  let at = lambda.exp_loc in
+  let parameter =
+    match lambda.exp_desc with
+    | Texp_function (first :: _, _) -> Ident.unique_name first.fp_param
+    | _ -> ""
+  in
   Path.Pident
     (Ident.create_persistent
-       (Printf.sprintf "caravan$lambda$%s$%d" at.loc_start.pos_fname at.loc_start.pos_cnum))
+       (Printf.sprintf "%s%s$%d$%s" lambda_prefix at.loc_start.pos_fname
+          at.loc_start.pos_cnum parameter))
+
+let is_lambda_path path = String.is_prefix (Path.name path) ~prefix:lambda_prefix
 
 (** [choice] with a name for each parameter: one that destructures, as [(acc, marker)],
     names its argument and matches it in the body. *)

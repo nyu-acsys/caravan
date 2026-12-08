@@ -314,6 +314,59 @@ let run (source : Source.t) : (t, error) Result.t =
       List.iter lib.Library_modules.signature.signature_types ~f:(fun (name, _) ->
           Fresh_names.reserve [ lib.library_name ^ "_" ^ name ]));
   let* types, funcs = items ~libraries source inventory in
+  (* A functor argument's higher-order operation is its own function, called directly:
+     the module type's contract must be the function's. *)
+  let contract_text (annotation : Annotation.t) =
+    String.split_on_chars annotation.text ~on:[ ' '; '\n'; '\t'; '\r' ]
+    |> List.filter ~f:(Fn.non String.is_empty)
+    |> String.concat ~sep:" "
+  in
+  let* funcs =
+    List.fold_result inventory.bindings ~init:funcs ~f:(fun funcs binding ->
+        if
+          Module_inventory.formal_binding inventory binding
+          || Module_inventory.symbolic_binding inventory binding
+        then Ok funcs
+        else
+          List.fold_result binding.expected.signature_values ~init:funcs
+            ~f:(fun funcs (member, signature) ->
+              if not (higher_order signature) then Ok funcs
+              else
+                let site = signature.site in
+                let actual = Path.Pdot (binding.actual_path, member) in
+                match
+                  List.find funcs ~f:(fun f -> List.mem f.paths actual ~equal:Path.same)
+                with
+                | None ->
+                    unsupported site.item_loc
+                      "A higher-order operation of a functor argument defined outside \
+                       the program"
+                | Some target ->
+                    let* expected =
+                      contract_with_origin_after ~scope:site.scope site.annotations
+                        ~item_loc:site.item_loc ~next:site.next
+                    in
+                    let same =
+                      match (expected, target.contract_origin) with
+                      | Some (_, expected), Some actual ->
+                          String.equal (contract_text expected) (contract_text actual)
+                      | None, None -> true
+                      | Some _, None | None, Some _ -> false
+                    in
+                    if not same then
+                      unsupported site.item_loc
+                        "A higher-order operation of a functor argument whose contract \
+                         differs from the parameter's"
+                    else
+                      let aliases =
+                        List.map binding.paths ~f:(fun path -> Path.Pdot (path, member))
+                      in
+                      Ok
+                        (List.map funcs ~f:(fun f ->
+                             if phys_equal f target then
+                               { f with paths = f.paths @ aliases }
+                             else f))))
+  in
   let* callees =
     Result.map (library_callees source.env libraries) ~f:(fun library ->
         List.map funcs ~f:callee_of_func @ library)
@@ -681,6 +734,53 @@ let run (source : Source.t) : (t, error) Result.t =
             unsupported data.Datatypes.at
               "A functor proof without a supported generic runtime body"
         | Some _ | None -> Ok ())
+  in
+  (* A functor body without a generic translation is verified in its applications: its
+     functions that use the parameter's operations, which only a generic translation can
+     reach, are left to them. *)
+  let uses_parameter (definition : Module_inventory.specialization) (f : Procedures.func)
+      =
+    let parameters = List.map definition.parameters ~f:(fun p -> p.parameter) in
+    let found = ref false in
+    let expr iterator (e : Typedtree.expression) =
+      begin match e.exp_desc with
+      | Texp_ident ((Pdot _ as path), _, _)
+        when List.mem parameters (Path.head path) ~equal:Ident.same ->
+          found := true
+      | _ -> ()
+      end;
+      Tast_iterator.default_iterator.expr iterator e
+    in
+    let iterator = { Tast_iterator.default_iterator with expr } in
+    iterator.expr iterator f.body;
+    !found
+  in
+  let same (left : Module_inventory.specialization)
+      (right : Module_inventory.specialization) =
+    Generic_modules.same_template left.template right.template
+  in
+  let ungeneric =
+    List.filter inventory.definitions ~f:(fun definition ->
+        not
+          (List.exists generics ~f:(fun group ->
+               Option.is_some group.Generic_modules.definition
+               && same group.representative definition)))
+  in
+  let* funcs =
+    all funcs ~f:(fun f ->
+        match
+          List.find ungeneric ~f:(fun definition ->
+              List.exists definition.body_members ~f:(fun (_, id) -> Ident.same id f.id)
+              && uses_parameter definition f)
+        with
+        | None -> Ok (Some f)
+        | Some definition ->
+            if List.exists inventory.specializations ~f:(same definition) then Ok None
+            else
+              unsupported f.loc
+                "An unapplied functor whose body uses its parameter outside a generic \
+                 translation")
+    |> Result.map ~f:List.filter_opt
   in
   let* applications =
     Generic_proofs.applications source inventory unapplied_proofs generic_proofs

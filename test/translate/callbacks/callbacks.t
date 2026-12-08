@@ -228,3 +228,19 @@ A call that names an implicit argument names those before it too.
                                                                            ^^^^^^^^^
   Type Error: Name the implicit argument seen too, which precedes those this call names.
   [1]
+
+A functor parameter's higher-order operation is the argument's own function, which
+the module type's contract must state.
+
+  $ caravan --shh functor_parameter.ml
+  Verification successful.
+
+  $ caravan --shh functor_parameter_choice.ml 2>&1 | grep 'Error:'
+  Verification Error: A postcondition may not hold at this return point.
+  Verification Error: A postcondition may not hold at this return point.
+
+  $ caravan --shh functor_parameter_mismatch.ml 2>&1 | grep 'Error:'
+  Unsupported Error: A higher-order operation of a functor argument whose contract differs from the parameter's is not supported yet.
+
+  $ caravan --shh functor_parameter_unapplied.ml 2>&1 | grep 'Error:'
+  Unsupported Error: An unapplied functor whose body uses its parameter outside a generic translation is not supported yet.
