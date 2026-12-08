@@ -1239,11 +1239,15 @@ let run ?(family_plan = Generic_family_plan.empty) (scopes : Program_scopes.t)
               };
           }
         in
+        (* The contract names its given predicates, as the function's procedure has them. *)
+        let* given = State.of_result (with_given_predicates ctx.given f) in
+        let ctx = { ctx with given } in
         State.in_procedure
         @@ State.bind
              (State.bind (formals ctx f) ~f:(fun formals ->
                   contract_env ctx ~spec_funcs f formals ~result:"result"))
              ~f:(fun (_, _, implicit, _) ->
+               let passed = Callback_lifting.passed_implicits f.contract in
                let au_inputs =
                  List.filter_map f.params ~f:(fun p ->
                      match p.fp_kind with
@@ -1275,7 +1279,11 @@ let run ?(family_plan = Generic_family_plan.empty) (scopes : Program_scopes.t)
                    ghost_outputs =
                      List.map signature.procedure_outputs ~f:(fun (_, ty) ->
                          source_type ty);
-                   implicit = List.map implicit ~f:(fun (_, _, ty, _) -> source_type ty);
+                   implicit =
+                     List.filter_map implicit ~f:(fun (x, _, ty, _) ->
+                         Option.some_if
+                           (not (List.mem passed x ~equal:String.equal))
+                           (source_type ty));
                  }
                in
                let key =
@@ -1361,6 +1369,9 @@ let run ?(family_plan = Generic_family_plan.empty) (scopes : Program_scopes.t)
                                }));
                      au_ghost_outputs = shape.ghost_outputs;
                      au_implicit = shape.implicit;
+                     au_passed =
+                       List.filter_map implicit ~f:(fun (x, _, _, _) ->
+                           Option.some_if (List.mem passed x ~equal:String.equal) x);
                    }
                    ~f:project
                in

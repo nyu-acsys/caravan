@@ -828,6 +828,9 @@ type atomic_signature = {
   au_universal : atomic_universal option;
   au_ghost_outputs : Types.type_expr list;
   au_implicit : Types.type_expr list;
+  au_passed : string list;
+      (** The procedure's ghost parameters that its callers pass, which the update's
+          operations take from the procedure's own after its explicit arguments. *)
 }
 
 let atomic_source_types (au : Source.proof_au) =
@@ -2640,8 +2643,22 @@ let atomic_inputs signature method_ =
           [ Predef.type_bool ] )
   | _ -> None
 
+(** The values in [env] of the ghost parameters that [signature]'s procedure is passed,
+    which only the procedure itself has. *)
+let passed_arguments env ~at signature =
+  let l = loc at in
+  all signature.au_passed ~f:(fun x ->
+      match List.Assoc.find env.vars x ~equal:String.equal with
+      | Some (Raven raven) -> Ok (R.Expr.var ~loc:l (name ~loc:l raven))
+      | Some (Value value) -> Ok value
+      | Some (State _) | None ->
+          unsupported at
+            "An operation on the atomic update of a function taking callbacks outside \
+             the function's own proof")
+
 (** Raven takes the concrete inputs and outputs as tuples, including empty ones. *)
-let atomic_arguments ~loc:l ?raising ?raised_result signature method_ values =
+let atomic_arguments ~loc:l ?raising ?raised_result ?(passed = []) signature method_
+    values =
   match values with
   | [] -> []
   | token :: rest ->
@@ -2649,7 +2666,7 @@ let atomic_arguments ~loc:l ?raising ?raised_result signature method_ values =
       let token, context =
         Execution_contract.token_context ~loc:l signature.au_context token
       in
-      let inputs = R.Expr.tuple ~loc:l (inputs @ context) in
+      let inputs = R.Expr.tuple ~loc:l (inputs @ context @ passed) in
       if
         List.mem
           [ "commit"; "committed"; "commit_raise"; "raised" ]
@@ -2873,9 +2890,17 @@ let owned_location (t : S.term) =
   match spine t [] with
   | ( { term_desc = Tvar (Qid { pid_str = "own"; _ }); _ },
       [ location; { term_desc = Tvar (Qid { pid_str = v; _ }); _ } ] ) ->
-      begin match location.term_desc with
-      | Tfield ({ term_desc = Tvar (Qid { pid_str = x; _ }); _ }, Qid label) ->
-          Some (x, label.pid_str, v)
+      (* A location may be cast to its type, as a callee's parameter in a lifted lambda's
+         contract is. *)
+      let rec bare (t : S.term) =
+        match t.term_desc with Tcast (t, _) | Tattr (_, t) -> bare t | _ -> t
+      in
+      begin match (bare location).term_desc with
+      | Tfield (owner, Qid label) ->
+          begin match (bare owner).term_desc with
+          | Tvar (Qid { pid_str = x; _ }) -> Some (x, label.pid_str, v)
+          | _ -> None
+          end
       | Tvar (Qid { pid_str = x; _ }) -> Some (x, "", v)
       | _ -> None
       end

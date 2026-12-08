@@ -724,6 +724,7 @@ and implicit_type_variables env (f : func) =
     field has that field's type. *)
 and implicit_vars env (f : func) =
   let open State.Syntax in
+  let passed = Callback_lifting.passed_implicits f.contract in
   let requires, ensures =
     Option.value_map f.contract ~default:([], []) ~f:(fun c ->
         (c.requires @ c.atomic_requires, c.ensures @ c.atomic_ensures))
@@ -851,7 +852,8 @@ and implicit_vars env (f : func) =
       | None, Some _ -> 1
       | None, None -> String.compare x y)
   |> List.map ~f:(fun (x, raven, t, typ, l) ->
-      (x, raven, t, R.Var.make ~loc:l ~ghost:true ~implicit:true (ident ~loc:l raven) typ))
+      let implicit = not (List.mem passed x ~equal:String.equal) in
+      (x, raven, t, R.Var.make ~loc:l ~ghost:true ~implicit (ident ~loc:l raven) typ))
   |> State.return
 
 (** Translates each contract channel, quantifying its postcondition-only names. *)
@@ -1835,18 +1837,6 @@ let prepare_proc ~given ~past_structures ~proc_name (f : func) =
     ghosts;
   }
 
-(** Inspect the exact implicit signature without changing translation state or names. *)
-let procedure_implicit_names ~given ~past_structures ~proc_name f state =
-  let saved = Fresh_names.save () in
-  let preparation =
-    let open State.Syntax in
-    let+ prepared = prepare_proc ~given ~past_structures ~proc_name f in
-    List.map prepared.implicit ~f:(fun (name, _, _, _) -> name)
-  in
-  let result, _ = State.in_procedure preparation state in
-  Fresh_names.restore saved;
-  (result, state)
-
 (** A snapshot and a position witnessing each fact about an earlier state. *)
 let history_witness_facts ?(ghost = true) ctx env ~at ~requires pasts =
   let open State.Syntax in
@@ -1960,6 +1950,19 @@ let with_contract_given_predicates ?(variables = []) (given : inputs)
 let with_given_predicates (given : inputs) (f : func) =
   with_contract_given_predicates given f.contract ~environment:f.environment
     ~variables:(declared_type_variables ~types:given.types ~parameters:[] f)
+
+(** Inspect the exact implicit signature without changing translation state or names. *)
+let procedure_implicit_names ~given ~past_structures ~proc_name f state =
+  let saved = Fresh_names.save () in
+  let preparation =
+    let open State.Syntax in
+    let* given = State.of_result (with_given_predicates given f) in
+    let+ prepared = prepare_proc ~given ~past_structures ~proc_name f in
+    List.map prepared.implicit ~f:(fun (name, _, _, _) -> name)
+  in
+  let result, _ = State.in_procedure preparation state in
+  Fresh_names.restore saved;
+  (result, state)
 
 (** Implicit ghost results are the procedure's last returns, which a call leaves for Raven
     to bind. *)
@@ -2355,7 +2358,12 @@ let proc ~given ~past_structures ~proc_name ~pure ?declaration_name ?pure_name (
           ~raising:(Option.map raising ~f:snd)
           ~raised_posts:
             (Option.value_map f.contract ~default:[] ~f:(fun c -> c.atomic_raises))
-          implicit_decls ~pres:atomic_pres ~posts:atomic_posts
+          (List.filter implicit_decls ~f:(fun (x, _, _, _) ->
+               not
+                 (List.mem
+                    (Callback_lifting.passed_implicits f.contract)
+                    x ~equal:String.equal)))
+          ~pres:atomic_pres ~posts:atomic_posts
           ~past_results:
             (List.map past_results ~f:(fun ((p, st, _, d, w), _) -> (p, st, d, w)))
       in

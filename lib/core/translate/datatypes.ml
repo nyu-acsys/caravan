@@ -1166,13 +1166,30 @@ let find_variable (types : t list) variable =
               Int.equal (Types.get_id (expand types bound)) (Types.get_id variable)))
   | _ -> None
 
+(** The environment type of the callback type [typ]: the one bound to this very type, or
+    else the one environment type bound to equal types, as a copy of a signature has. *)
 let find_callback (types : t list) typ =
   let typ = expand types typ in
   match Types.get_desc typ with
-  | Tarrow _ ->
-      List.find types ~f:(fun data ->
-          Option.exists data.callback ~f:(fun bound ->
-              Int.equal (Types.get_id (expand types bound)) (Types.get_id typ)))
+  | Tarrow _ -> begin
+      let callbacks = List.filter types ~f:(fun data -> Option.is_some data.callback) in
+      let bound_to equal =
+        List.filter callbacks ~f:(fun data ->
+            Option.exists data.callback ~f:(fun bound -> equal (expand types bound)))
+      in
+      match bound_to (fun bound -> Int.equal (Types.get_id bound) (Types.get_id typ)) with
+      | data :: _ -> Some data
+      | [] ->
+          begin match
+            bound_to (fun bound -> Ctype.is_equal Env.empty false [ bound ] [ typ ])
+          with
+          | data :: rest
+            when List.for_all rest ~f:(fun other ->
+                     Option.equal Poly.equal other.backend_type data.backend_type) ->
+              Some data
+          | _ -> None
+          end
+    end
   | _ -> None
 
 (** The [ocaml] of the constructor [cstr] of [d]: its name, or for an exception, the key

@@ -2220,6 +2220,9 @@ type prepared_callable = {
   prepared_execution : Execution_context.boundary;
   prepared_execution_aliases : (string * Mutex_execution.witness) list;
   prepared_implicit : (string * string * Types.type_expr * R.Type.t * R.Loc.t) list;
+  prepared_passed : string list;
+      (** The implicit parameters that callers pass, explicit ones in an atomic contract.
+      *)
   prepared_roles : (bool * bool) list;
   prepared_returns : R.Var.t list;
   prepared_returns_value : bool;
@@ -2240,6 +2243,7 @@ let prepare_callable ?(validate = false) ?raising ctx ~(at : Location.t) ~args ~
   let l = loc at in
   let header = Option.bind contract ~f:(fun c -> c.header) in
   let raw = Raw_contract.of_header header in
+  let passed = Callback_lifting.passed_implicits contract in
   let ctx =
     {
       ctx with
@@ -2513,8 +2517,10 @@ let prepare_callable ?(validate = false) ?raising ctx ~(at : Location.t) ~args ~
     prepared_formals =
       List.map params ~f:(fun (_, _, _, _, v) -> v)
       @ execution.formals
-      @ List.map implicit ~f:(fun (_, raven, _, typ, _) ->
-          R.Var.make ~loc:l ~ghost:true ~implicit:true (ident ~loc:l raven) typ);
+      @ List.map implicit ~f:(fun (source, raven, _, typ, _) ->
+          let implicit = not (List.mem passed source ~equal:String.equal) in
+          R.Var.make ~loc:l ~ghost:true ~implicit (ident ~loc:l raven) typ);
+    prepared_passed = passed;
     prepared_args =
       List.map params ~f:(fun (_, raven, _, _, _) ->
           R.Expr.var ~loc:l (name ~loc:l raven));
@@ -2556,16 +2562,27 @@ let forwarding_body ?actual ?(leading = []) ?targets ~at ~self ~target ~result ~
   let open State.Syntax in
   let l = loc at in
   let var x = R.Expr.var ~loc:l (name ~loc:l x) in
+  (* The update binds the implicit parameters, other than those passed. *)
+  let is_passed source = List.mem prepared.prepared_passed source ~equal:String.equal in
   let* opened =
     if not atomic then State.return []
     else
-      State.all prepared.prepared_implicit ~f:(fun (_, _, _, typ, _) ->
+      State.all
+        (List.filter prepared.prepared_implicit ~f:(fun (source, _, _, _, _) ->
+             not (is_passed source)))
+        ~f:(fun (_, _, _, typ, _) ->
           let+ x = State.fresh "opened" in
           (R.Stmt.local ~loc:l ~ghost:true ~typ (ident ~loc:l x), var x))
   in
   let implicit_args =
-    if atomic then List.map opened ~f:snd
-    else List.map prepared.prepared_implicit ~f:(fun (_, x, _, _, _) -> var x)
+    if not atomic then
+      List.map prepared.prepared_implicit ~f:(fun (_, x, _, _, _) -> var x)
+    else
+      List.folding_map prepared.prepared_implicit ~init:(List.map opened ~f:snd)
+        ~f:(fun values (source, x, _, _, _) ->
+          match values with
+          | value :: rest when not (is_passed source) -> (rest, value)
+          | _ -> (values, var x))
   in
   let actual = Option.value actual ~default:prepared in
   let* execution_stmts, execution_args =
@@ -3417,7 +3434,8 @@ let closure_module ~(given : inputs) (request : closure_request) =
             (* The lifted lambda takes the carried names as its first implicit ones. *)
             let+ body =
               forwarding_body ~leading:carried ~targets ~at ~self:name
-                ~target:lambda.lambda_procedure ~result ~atomic:false forwarded
+                ~target:lambda.lambda_procedure ~result ~atomic:(S.is_atomic contract)
+                forwarded
             in
             body @ outcome
           else

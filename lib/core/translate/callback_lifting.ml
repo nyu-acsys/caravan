@@ -363,17 +363,38 @@ let with_agreements ~(argument_types : Types.type_expr list) (contract : S.contr
             | _ -> None))
     in
     let found = ref [] in
+    let outer (x : S.id) =
+      (not (List.mem bound x.pid_str ~equal:String.equal))
+      && not (List.mem callbacks x.pid_str ~equal:String.equal)
+    in
+    let rec spine (t : S.term) arguments =
+      match t.term_desc with
+      | Tapply (f, a) -> spine f (a :: arguments)
+      | _ -> (t, arguments)
+    in
+    let rec bare (t : S.term) =
+      match t.term_desc with Tcast (t, _) | Tattr (_, t) -> bare t | _ -> t
+    in
     let visit (t : S.term) =
       (match t.term_desc with
-      | Tfield ({ term_desc = Tvar (Qid x); _ }, _)
-        when (not (List.mem bound x.pid_str ~equal:String.equal))
-             && not (List.mem callbacks x.pid_str ~equal:String.equal) ->
+      | Tfield ({ term_desc = Tvar (Qid x); _ }, _) when outer x ->
           found := x.pid_str :: !found
+      | Tapply _ ->
+          (* An atomic location, owned as a whole. *)
+          begin match spine t [] with
+          | { term_desc = Tvar (Qid { pid_str = "own"; _ }); _ }, location :: _ ->
+              begin match (bare location).term_desc with
+              | Tvar (Qid x) when outer x -> found := x.pid_str :: !found
+              | _ -> ()
+              end
+          | _ -> ()
+          end
       | _ -> ());
       t
     in
     List.iter
-      (clause.requires @ clause.ensures @ List.filter_map clause.raises ~f:snd)
+      (clause.requires @ clause.ensures @ clause.atomic_requires @ clause.atomic_ensures
+      @ List.filter_map clause.raises ~f:snd)
       ~f:(fun t -> ignore (S.map_term visit t));
     List.filter typed ~f:(fun ((id : S.id), _) ->
         List.mem !found id.pid_str ~equal:String.equal)
@@ -469,6 +490,31 @@ let value_implicits (contract : S.contract option) =
             (List.mem p.S.implicit_name.pid_attrs value_attribute ~equal:String.equal)
             p.implicit_name.pid_str))
 
+(** The attribute of an implicit parameter whose value the caller passes, fixed for the
+    call. *)
+let passed_attribute = "passed"
+
+(** The implicit parameters of [contract] that its callers pass: in an atomic contract
+    they are explicit ghost parameters, which its atomic update does not bind. *)
+let passed_implicits (contract : S.contract option) =
+  match contract with
+  | Some c when S.is_atomic c ->
+      S.carried_name
+      :: Option.value_map c.header ~default:[] ~f:(fun h ->
+          List.filter_map h.S.hd_implicit ~f:(fun p ->
+              Option.some_if
+                (List.mem p.S.implicit_name.pid_attrs passed_attribute ~equal:String.equal)
+                p.implicit_name.pid_str))
+  | _ -> []
+
+(** [p], marked as passed by the caller. *)
+let passed (p : S.implicit_param) =
+  {
+    p with
+    implicit_name =
+      { p.implicit_name with pid_attrs = passed_attribute :: p.implicit_name.pid_attrs };
+  }
+
 (** The parameters of [params] that are variables, with their types and locations. *)
 let named_parameters (params : Typedtree.function_param list) =
   List.filter_map params ~f:(fun p ->
@@ -519,13 +565,14 @@ let outer_names ~(contract : S.contract option)
            | `Parameter (typ, at) ->
                Ok
                  {
-                   S.implicit_name = S.mk_id ~attrs:[ value_attribute ] ~loc:at x;
+                   S.implicit_name =
+                     S.mk_id ~attrs:[ value_attribute; passed_attribute ] ~loc:at x;
                    implicit_type = Some (pty_of_type ~at typ);
                    implicit_default = None;
                  }
            | `Implicit (p : S.implicit_param) -> (
                match p.implicit_type with
-               | Some _ -> Ok { p with implicit_default = None }
+               | Some _ -> Ok (passed { p with implicit_default = None })
                | None ->
                    Error
                      (Report.error Type p.implicit_name.pid_loc
@@ -827,10 +874,11 @@ let lifted_contract ~name ~captured ?(outer_implicit = []) ~parameters ~given ~b
           (* The outer names and the carried names come first: the closure passes them
              before the interface's implicit arguments. *)
           hd_implicit =
-            outer_implicit
+            List.map outer_implicit ~f:passed
             @ List.map (carried_parameters choices clause) ~f:(fun (x, pty) ->
                 {
-                  S.implicit_name = x;
+                  S.implicit_name =
+                    { x with pid_attrs = passed_attribute :: x.S.pid_attrs };
                   implicit_type = Option.map pty ~f:(substitute_type bindings);
                   implicit_default = None;
                 })
@@ -849,6 +897,8 @@ let lifted_contract ~name ~captured ?(outer_implicit = []) ~parameters ~given ~b
     {
       clause with
       header;
+      (* A clause with atomic specifications makes the lambda an atomic function. *)
+      atomic = clause.atomic || S.is_atomic clause;
       requires = terms clause.requires;
       ensures = terms clause.ensures;
       atomic_requires = terms clause.atomic_requires;

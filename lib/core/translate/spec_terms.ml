@@ -1998,8 +1998,10 @@ and application env (t : S.term) =
           let* values, raised_result =
             atomic_completion env ~at signature method_ args values
           in
+          let* passed = State.of_result (passed_arguments env ~at signature) in
           let values =
-            atomic_arguments ~loc:l ?raising ?raised_result signature method_ values
+            atomic_arguments ~loc:l ?raising ?raised_result ~passed signature method_
+              values
           in
           let procedure = qualified_name ~loc:l signature.au_procedure in
           let result =

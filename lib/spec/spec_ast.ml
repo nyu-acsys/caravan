@@ -235,6 +235,9 @@ let callback_parameters c =
     (fun cb -> Option.map (fun h -> h.hd_name) cb.callback_contract.header)
     c.callbacks
 
+(** Whether [c] is an atomic contract. *)
+let is_atomic c = c.atomic_requires <> [] || c.atomic_ensures <> []
+
 (** The ghost value that a call creating closures carries into their given predicates. *)
 let carried_name = "carried$"
 

@@ -244,3 +244,15 @@ the module type's contract must state.
 
   $ caravan --shh functor_parameter_unapplied.ml 2>&1 | grep 'Error:'
   Unsupported Error: An unapplied functor whose body uses its parameter outside a generic translation is not supported yet.
+
+An atomic callback runs at the step where its caller commits; the outer values its
+clause names are fixed for the call, and its update binds only its own.
+
+  $ caravan --shh atomic.ml
+  Verification successful.
+
+  $ caravan --shh atomic_fail.ml 2>&1 | grep 'Error:'
+  Verification Error: The atomic postcondition may not hold after this step, which linearizes the function.
+  Verification Error: A postcondition may not hold at this return point.
+  Verification Error: An atomic postcondition may not hold at this commit point.
+  Verification Error: A postcondition may not hold at this return point.

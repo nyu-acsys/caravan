@@ -14,6 +14,12 @@ type t = {
   explicit : int;
 }
 
+let rec is_function typ =
+  match Types.get_desc typ with
+  | Tarrow _ -> true
+  | Tpoly (body, []) -> is_function body
+  | _ -> false
+
 let aggregate = function
   | [] -> Predef.type_unit
   | [ typ ] -> typ
@@ -21,8 +27,10 @@ let aggregate = function
 
 let discover ?(expand = Fn.id) ?(project = Polymorphic_functions.source_arguments) ~key
     ~name ~at ~explicit parameters =
+  (* The parameters as a function's, so that callbacks among them are accepted. *)
   let* scheme =
-    Polymorphic_functions.discover ~expand ~project ~at (aggregate parameters)
+    Polymorphic_functions.discover ~expand ~project ~at ~additional:parameters
+      Predef.type_unit
   in
   Ok
     {
@@ -117,13 +125,17 @@ let instantiate ?environment ?(opaque = fun _ -> false)
     | _ -> typ
   in
   let expand typ = canonical (expand (canonical typ)) in
-  if List.length actuals > List.length predicate.parameters then
+  if List.is_empty predicate.variables then Ok []
+  else if List.length actuals > List.length predicate.parameters then
     Report.unsupported at "This polymorphic predicate arity"
   else
     let pairs =
       List.filter_map
         (List.zip_exn (List.take predicate.parameters (List.length actuals)) actuals)
-        ~f:(fun (formal, actual) -> Option.map actual ~f:(fun actual -> (formal, actual)))
+        ~f:(fun (formal, actual) ->
+          (* A callback's arguments infer nothing that the others do not. *)
+          if is_function (expand formal) then None
+          else Option.map actual ~f:(fun actual -> (formal, actual)))
     in
     let formal, actual = List.unzip pairs in
     let declaration = aggregate formal and occurrence = aggregate actual in

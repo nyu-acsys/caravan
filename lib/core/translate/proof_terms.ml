@@ -721,9 +721,14 @@ let proof_call ?expected env t =
       let* values, raised_result =
         atomic_completion env ~at:t.term_loc signature method_ args values
       in
+      let* passed =
+        if String.equal method_ "bind" then State.return []
+        else State.of_result (passed_arguments env ~at:t.term_loc signature)
+      in
       let values =
         if String.equal method_ "bind" then []
-        else atomic_arguments ~loc:l ?raising ?raised_result signature method_ values
+        else
+          atomic_arguments ~loc:l ?raising ?raised_result ~passed signature method_ values
       in
       let method_ =
         match method_ with
