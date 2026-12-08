@@ -549,6 +549,7 @@ let synthesized ?(prefix = "") ?outline ~proof_text ~(origin : Location.t) posit
           loc = origin;
         };
     outline;
+    parsed = None;
   }
 
 (** The loop whose first executed expression is [code]. *)
@@ -779,6 +780,7 @@ let rec outline_annotations ~proof_text definitions (outline : S.outline) =
           loc = at_position after;
           origin = None;
           outline = None;
+          parsed = None;
         };
       ]
     else []

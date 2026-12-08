@@ -15,6 +15,7 @@ All notable changes to this project will be documented in this file.
 - `Mutex.protect` runs its function on the unfolded protected resource and refolds it before unlocking.
 - Quantifier binders marked `[@ghost]` range over all logical values, not only OCaml ones.
 - Proof files can define spec functors over module types, which clients in other files apply.
+- `Domain.spawn` takes lambdas with any body, specified by `given pre`, `post` and `abort` choices at the spawn, and needs no facade within one function.
 
 ### Changed
 

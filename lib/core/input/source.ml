@@ -957,6 +957,13 @@ let load ?(include_dirs = []) ?(discover_dependencies = true) ?(origin = Disk)
     let proof_file_contents =
       { proof_file_contents with declarations = functor_proofs @ declarations }
     in
+    let* parsed, proof_file_contents, spawn_contracts, spawn_choices =
+      Spawn_lifting.lift_all ~env ~text ~proof_text ~comments parsed proof_file_contents
+    in
+    let comments =
+      List.filter comments ~f:(fun (_, at) ->
+          not (List.exists spawn_choices ~f:(Declaration_scope.same_place at)))
+    in
     let interface_env = env in
     let typed, signature, _, _, env = Typemod.type_structure env parsed in
     let runtime_env = env in
@@ -1037,7 +1044,9 @@ let load ?(include_dirs = []) ?(discover_dependencies = true) ?(origin = Disk)
                 proof_file_contents
         in
         let outline_annotations =
-          outline_annotations @ Spec_functors.signature_annotations ~proof_text proof
+          outline_annotations
+          @ Spec_functors.signature_annotations ~proof_text proof
+          @ spawn_contracts
         in
         let* () =
           Spec_functors.check_typed_parameters ~contracts:spec_contracts

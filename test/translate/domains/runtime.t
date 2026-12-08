@@ -29,14 +29,16 @@ The parent cannot access resources owned by a running task.
   $ grep 'Verification Error:' early.out
   Verification Error: A precondition may not hold for this call.
 
-Closure computations must stay in a separately verified task.
+A closure that computes its task's arguments is a task of its own, which starts from
+nothing without choices at the spawn.
 
   $ sed 's/fun () -> work cell/fun () -> work (if true then cell else cell)/' runtime.ml > computed.ml
   $ cp runtime.mlp computed.mlp
   $ caravan --shh computed.ml > computed.out 2>&1
   [1]
-  $ grep 'Unsupported Error:' computed.out
-  Unsupported Error: A domain task argument computed inside its closure; move the computation into the verified task is not supported yet.
+  $ grep 'Verification Error:' computed.out
+  Verification Error: A precondition may not hold for this call.
+  Verification Error: A postcondition may not hold at this return point.
 
 Join exceptions must be handled or declared by the caller.
 

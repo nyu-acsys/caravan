@@ -53,6 +53,7 @@ let signature_annotations ~proof_text (declarations : S.proof_decl list) =
                   loc;
                   origin = Some { position = loc.loc_start; loc };
                   outline = None;
+                  parsed = None;
                 }
           | Signature_type _ -> None)
     | _ -> [])
@@ -89,6 +90,7 @@ let outline_header ~proof_text (outline : S.outline) =
           loc;
           origin = Some { position = loc.loc_start; loc };
           outline = None;
+          parsed = None;
         }
       in
       Result.map (Annotation.contract annotation) ~f:(fun contract -> contract.header)

@@ -701,3 +701,24 @@ let past_membership term =
       | _ -> None
       end
   | _ -> None
+
+(** The names that [t] uses without binding them. *)
+let rec term_names (t : term) : string list =
+  let without bound names = List.filter (fun x -> not (List.mem x bound)) names in
+  match t.term_desc with
+  | Ttrue | Tfalse | Tconst _ | Tvar (Qdot _) -> []
+  | Tvar (Qid id) -> [ id.pid_str ]
+  | Tapply (a, b) | Tinfix (a, _, b) -> term_names a @ term_names b
+  | Tif (a, b, c) -> term_names a @ term_names b @ term_names c
+  | Tquant (_, binders, triggers, body) ->
+      without
+        (List.map (fun (id, _) -> id.pid_str) binders)
+        (List.concat_map term_names (body :: List.concat triggers))
+  | Tcomprehension ((id, _), body) -> without [ id.pid_str ] (term_names body)
+  | Tlet (p, a, b) -> term_names a @ without (pat_names p) (term_names b)
+  | Tmatch (t, cases) ->
+      term_names t
+      @ List.concat_map (fun (p, body) -> without (pat_names p) (term_names body)) cases
+  | Ttuple ts -> List.concat_map term_names ts
+  | Trecord (base, fields) -> List.concat_map term_names (record_terms base fields)
+  | Tattr (_, t) | Tcast (t, _) | Told t | Tfield (t, _) -> term_names t

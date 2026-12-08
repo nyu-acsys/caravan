@@ -2906,28 +2906,7 @@ let ctor_args ~at arity (args : 'a list) ~(tuple : 'a -> 'a list option) =
 let pat_names = S.pat_names
 
 (** The names that the contract term [t] uses free. *)
-let rec term_names (t : S.term) : string list =
-  let without bound names =
-    List.filter names ~f:(fun x -> not (List.mem bound x ~equal:String.equal))
-  in
-  match t.term_desc with
-  | Ttrue | Tfalse | Tconst _ | Tvar (Qdot _) -> []
-  | Tvar (Qid id) -> [ id.pid_str ]
-  | Tapply (a, b) | Tinfix (a, _, b) -> term_names a @ term_names b
-  | Tif (a, b, c) -> term_names a @ term_names b @ term_names c
-  | Tquant (_, binders, triggers, body) ->
-      without
-        (List.map binders ~f:(fun (id, _) -> id.S.pid_str))
-        (List.concat_map (body :: List.concat triggers) ~f:term_names)
-  | Tcomprehension ((id, _), body) -> without [ id.pid_str ] (term_names body)
-  | Tlet (p, a, b) -> term_names a @ without (pat_names p) (term_names b)
-  | Tmatch (t, cases) ->
-      term_names t
-      @ List.concat_map cases ~f:(fun (p, body) ->
-          without (pat_names p) (term_names body))
-  | Ttuple ts -> List.concat_map ts ~f:term_names
-  | Trecord (base, fields) -> List.concat_map (S.record_terms base fields) ~f:term_names
-  | Tattr (_, t) | Tcast (t, _) | Told t | Tfield (t, _) -> term_names t
+let term_names = S.term_names
 
 (** The direct subterms of [t]. *)
 let subterms (t : S.term) =
@@ -3307,7 +3286,7 @@ let pending_point ~loc =
     that a contract does not name has the postcondition [false]: any exception, which only
     verification can rule out, is returned if the function may raise, and else checked not
     to occur. *)
-let propagate ~(at : Location.t) ~certain ~typ outcome set =
+let propagate ?procedure ~(at : Location.t) ~certain ~typ outcome set =
   let open State.Syntax in
   let l = loc at in
   let* (carried : State.carried) = State.gets (fun (s : State.state) -> s.carried) in
@@ -3327,10 +3306,16 @@ let propagate ~(at : Location.t) ~certain ~typ outcome set =
       let undeclared () =
         State.of_result
           (error at
-             (Printf.sprintf
-                "This may raise %s, which the contract of the function does not declare: \
-                 add a raises clause"
-                (raise_set_names set)))
+             (if Option.exists procedure ~f:Spawn_lifting.is_lifted then
+                Printf.sprintf
+                  "This may raise %s, which the spawn's choices do not allow: choose \
+                   given abort e at the spawn"
+                  (raise_set_names set)
+              else
+                Printf.sprintf
+                  "This may raise %s, which the contract of the function does not \
+                   declare: add a raises clause"
+                  (raise_set_names set)))
       in
       match carried.exit with
       | None when Poly.equal set Raises_any ->

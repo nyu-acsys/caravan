@@ -209,13 +209,20 @@ let items ?(libraries = []) (source : Source.t) (inventory : Module_inventory.t)
                  contract;
                  contract_origin;
                  next =
-                   Some
-                     (Option.value site.next
+                   (let next =
+                      Option.value site.next
                         ~default:
                           {
                             site.scope.location with
                             loc_start = site.scope.location.loc_end;
-                          });
+                          }
+                    in
+                    (* A lifted spawned lambda's body lies in a later item: its return
+                       annotations are those at the body's end. *)
+                    let body_end = body.exp_loc.loc_end in
+                    if next.loc_start.pos_cnum < body_end.pos_cnum then
+                      Some { next with loc_start = body_end; loc_end = body_end }
+                    else Some next);
                  prefix = [];
                  prefix_count = 0;
                  captured = [];

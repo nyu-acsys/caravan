@@ -619,7 +619,9 @@ and expr_body ~tail ~keep_scope ~raw (ctx : context) (e : Typedtree.expression) 
         | _ -> State.return []
       in
       let* leave =
-        propagate ~at ~certain:true ~typ:outcome (raised_exception ~loc:l outcome v) set
+        propagate ?procedure:ctx.given.current_procedure ~at ~certain:true ~typ:outcome
+          (raised_exception ~loc:l outcome v)
+          set
       in
       let leave = commit @ leave in
       (* The raise's value, which no code after it reads. *)
@@ -791,7 +793,8 @@ and expr_body ~tail ~keep_scope ~raw (ctx : context) (e : Typedtree.expression) 
         match raising with
         | None -> State.return []
         | Some (_, outcome, typ, _, _) ->
-            propagate ~at ~certain:false ~typ outcome reaching
+            propagate ?procedure:ctx.given.current_procedure ~at ~certain:false ~typ
+              outcome reaching
       in
       let+ () = export_loop_witnesses ?annotation ~at witnessed in
       if List.is_empty c_stmts then
@@ -864,7 +867,8 @@ and expr_body ~tail ~keep_scope ~raw (ctx : context) (e : Typedtree.expression) 
         match raising with
         | None -> State.return []
         | Some (_, outcome, typ, _, _) ->
-            propagate ~at ~certain:false ~typ outcome reaching
+            propagate ?procedure:ctx.given.current_procedure ~at ~certain:false ~typ
+              outcome reaching
       in
       let+ () = export_loop_witnesses ?annotation ~at witnessed in
       let test = Option.value_map guard ~default:test ~f:(bin And test) in
@@ -1312,7 +1316,8 @@ and domain_call ctx (e : Typedtree.expression) domain =
                         contract")
               | _ -> State.return ()
             in
-            propagate ~at ~certain:false ~typ:outcome_type outcome task.domain_raises
+            propagate ?procedure:ctx.given.current_procedure ~at ~certain:false
+              ~typ:outcome_type outcome task.domain_raises
         in
         let public =
           List.mapi task.domain_ghost_outputs ~f:(fun index _ ->
@@ -2898,7 +2903,10 @@ and call_prepared ?actual_target ?universal ?(trailing = []) ?(callback = false)
         let* typ = State.typ ctx ~at:e.exp_loc outcome_type in
         let* x = State.fresh "raised" in
         let v = R.Expr.var ~loc:l (name ~loc:l x) in
-        let+ leave = propagate ~at:e.exp_loc ~certain:false ~typ v set in
+        let+ leave =
+          propagate ?procedure:ctx.given.current_procedure ~at:e.exp_loc ~certain:false
+            ~typ v set
+        in
         Some (R.Stmt.local ~loc:l ~typ (ident ~loc:l x), v, leave)
   in
   let ghost_decls =
@@ -3528,7 +3536,9 @@ and handled ?(cleanup = State.return []) ctx ~at ~tail (e : Typedtree.expression
         let* otherwise =
           match unhandled reaching ~handled ~catch_all with
           | Raises [] -> State.return []
-          | set -> propagate ~at ~certain:true ~typ outcome set
+          | set ->
+              propagate ?procedure:ctx.given.current_procedure ~at ~certain:true ~typ
+                outcome set
         in
         let* handling =
           match_cases ~otherwise ~tail ctx ~at
