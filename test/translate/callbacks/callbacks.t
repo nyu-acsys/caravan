@@ -17,6 +17,12 @@ function's given predicate, which the client's choice pins to a bound.
   $ caravan --shh forward_lambda.ml
   Verification successful.
 
+A partial application's choice names a caller variable that the closure does not
+capture, which travels in the closure's carried value.
+
+  $ caravan --shh partial_choice.ml
+  Verification successful.
+
 A callback clause names the outer function's whole list through a defaulted
 accumulator; the client's lambda bounds its count with a proof step.
 

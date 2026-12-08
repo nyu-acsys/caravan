@@ -20,6 +20,20 @@ let mentions_ident id (e : Typedtree.expression) =
   iterator.expr iterator e;
   !found
 
+(** Whether [e] reads a variable named [name]. *)
+let mentions_name name (e : Typedtree.expression) =
+  let found = ref false in
+  let expr iterator (e : Typedtree.expression) =
+    begin match e.exp_desc with
+    | Texp_ident (Pident x, _, _) when String.equal (Ident.name x) name -> found := true
+    | _ -> ()
+    end;
+    Tast_iterator.default_iterator.expr iterator e
+  in
+  let iterator = { Tast_iterator.default_iterator with expr } in
+  iterator.expr iterator e;
+  !found
+
 let captured_arguments ~at ~values names captured =
   all captured ~f:(fun id ->
       match List.Assoc.find values (Ident.unique_name id) ~equal:String.equal with
@@ -2253,6 +2267,16 @@ and closure_application ctx (e : Typedtree.expression) path
           Option.is_none (Source.value_path e.exp_env (S.Qid (S.mk_id ~loc:at x))))
       |> List.stable_dedup ~compare:String.compare
     in
+    (* A lambda captures the caller's runtime variables that the choices name; without
+       one, those the callback arguments do not pass travel in the carried value. *)
+    let lambda_argument =
+      List.exists args ~f:(fun (a : Typedtree.expression) ->
+          match a.exp_desc with Texp_function _ -> true | _ -> false)
+    in
+    let passed x =
+      List.exists worker.callbacks ~f:(fun c ->
+          Option.exists (List.nth args c.callback_position) ~f:(mentions_name x))
+    in
     let candidates =
       outer
       @ (Callback_lifting.choice_names choices @ List.concat steps
@@ -2266,7 +2290,9 @@ and closure_application ctx (e : Typedtree.expression) path
                    (Callback_lifting.clause_bound choices
                       (List.map worker.callbacks ~f:(fun c -> c.callback_contract)))
                    x ~equal:String.equal))
-             && Option.is_none (Source.value_path e.exp_env (S.Qid (S.mk_id ~loc:at x))))
+             && ((not (lambda_argument || passed x))
+                || Option.is_none
+                     (Source.value_path e.exp_env (S.Qid (S.mk_id ~loc:at x)))))
     in
     State.return
       (List.filter_map candidates ~f:(fun x ->
