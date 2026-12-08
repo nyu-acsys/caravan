@@ -6,6 +6,20 @@ open Proof_terms
 open Atomic_proofs
 open State.Syntax
 
+(** Whether [e] names the variable [id]. *)
+let mentions_ident id (e : Typedtree.expression) =
+  let found = ref false in
+  let expr iterator (e : Typedtree.expression) =
+    begin match e.exp_desc with
+    | Texp_ident (Pident x, _, _) when Ident.same x id -> found := true
+    | _ -> ()
+    end;
+    Tast_iterator.default_iterator.expr iterator e
+  in
+  let iterator = { Tast_iterator.default_iterator with expr } in
+  iterator.expr iterator e;
+  !found
+
 let captured_arguments ~at ~values names captured =
   all captured ~f:(fun id ->
       match List.Assoc.find values (Ident.unique_name id) ~equal:String.equal with
@@ -2123,6 +2137,16 @@ and closure_application ctx (e : Typedtree.expression) path
     (args : Typedtree.expression list) =
   let at = e.exp_loc in
   let l = loc at in
+  (* A member of a functor application has its contracts' types at the application. *)
+  let worker =
+    match path with
+    | Path.Pdot (instance, _) ->
+        Option.value_map
+          (List.find ctx.given.instances ~f:(fun (result, _) -> Path.same result instance))
+          ~default:worker
+          ~f:(fun (_, bindings) -> Callback_lifting.instance_worker bindings worker)
+    | _ -> worker
+  in
   let* () =
     match Types.get_desc (Ctype.expand_head e.exp_env e.exp_type) with
     | Tarrow _ ->
@@ -2203,20 +2227,40 @@ and closure_application ctx (e : Typedtree.expression) path
           | Texp_ident (Path.Pident id, _, _) -> Ident.same id c.callback_parameter
           | _ -> false)
     in
-    (* A forwarded callback is the closure's environment, not a carried copy. *)
+    let captured (c : Polymorphic_functions.callback) =
+      List.exists args ~f:(fun (a : Typedtree.expression) ->
+          match a.exp_desc with
+          | Texp_function _ -> mentions_ident c.callback_parameter a
+          | _ -> false)
+    in
+    (* A forwarded callback, or one a lambda captures, is in the closure's environment,
+       not a carried copy. *)
     let own =
       Option.value_map ctx.given.current_polymorphic ~default:[] ~f:(fun current ->
           (S.carried_name, current.carried)
           :: List.filter_map current.callbacks ~f:(fun c ->
               Option.some_if
-                (not (forwarded c))
+                (not (forwarded c || captured c))
                 (Ident.name c.callback_parameter, c.callback_type)))
     in
+    (* The ghost names of the worker's callback clauses that a lambda calling those
+       callbacks takes first, as its lifted contract declares them. *)
+    let outer =
+      Option.value_map ctx.given.current_polymorphic ~default:[] ~f:(fun current ->
+          List.concat_map current.callbacks ~f:(fun c ->
+              if captured c then c.callback_outer else []))
+      |> List.filter ~f:(fun x ->
+          Option.is_none (Source.value_path e.exp_env (S.Qid (S.mk_id ~loc:at x))))
+      |> List.stable_dedup ~compare:String.compare
+    in
     let candidates =
-      Callback_lifting.choice_names choices @ List.concat steps
+      outer
+      @ (Callback_lifting.choice_names choices @ List.concat steps
+        |> List.filter ~f:(fun x -> not (List.mem outer x ~equal:String.equal)))
       |> List.stable_dedup ~compare:String.compare
       |> List.filter ~f:(fun x ->
-          List.Assoc.mem own x ~equal:String.equal
+          List.mem outer x ~equal:String.equal
+          || List.Assoc.mem own x ~equal:String.equal
           || (not
                 (List.mem
                    (Callback_lifting.clause_bound choices
@@ -2552,6 +2596,18 @@ and call ?actual_target ?type_instance ?universal ?(supplied = []) ?(trailing = 
                 State.return (Some (map_procedure_types signature ~f:substitute))
             end
         end
+  in
+  (* A member of a functor application: its contract's types at the application. *)
+  let signature =
+    let head = match e.exp_desc with Texp_apply (head, _) -> head | _ -> e in
+    match (head.exp_desc, signature) with
+    | Texp_ident (Pdot (instance, _), _, _), Some procedure ->
+        Option.first_some
+          (List.find_map ctx.given.instances ~f:(fun (result, bindings) ->
+               Option.some_if (Path.same result instance)
+                 (map_procedure_types procedure ~f:(instance_type bindings))))
+          signature
+    | _ -> signature
   in
   let raw =
     Option.value_map signature ~default:(Raw_contract.of_header None) ~f:(fun signature ->

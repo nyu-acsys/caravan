@@ -745,6 +745,35 @@ type procedure_signature = {
   procedure_execution : bool;
 }
 
+(** [typ], of a member of a functor application whose parameters [bindings] give: its
+    parameters' types at their arguments. A parameter is known by its name, which shadows
+    any other module in the functor's body, as the member's own copies of it differ. *)
+let rec instance_type bindings typ =
+  let argument path =
+    match Path.head path with
+    | head when Ident.global head -> None
+    | head ->
+        List.find_map bindings ~f:(fun (parameter, argument) ->
+            Option.some_if
+              (String.equal (Ident.name parameter) (Ident.name head))
+              argument)
+  in
+  let rec rebase argument = function
+    | Path.Pident _ -> argument
+    | Pdot (parent, name) -> Path.Pdot (rebase argument parent, name)
+    | (Papply _ | Pextra_ty _) as path -> path
+  in
+  match Types.get_desc typ with
+  | Tconstr (path, arguments, _) ->
+      let path =
+        Option.value_map (argument path) ~default:path ~f:(fun a -> rebase a path)
+      in
+      Btype.newgenty
+        (Tconstr (path, List.map arguments ~f:(instance_type bindings), ref Types.Mnil))
+  | Tvar _ | Tunivar _ -> typ
+  | description ->
+      Btype.newgenty (Compiler_types.map_desc (instance_type bindings) description)
+
 let map_procedure_types signature ~f =
   let open Source_type_map.Group in
   let named (name, value) =
@@ -1326,6 +1355,9 @@ type inputs = {
   linearizations : ((int * int) * Annotation.t) list;
       (** The annotations on atomic operations and unit commits, by source expression. *)
   shared : shared;
+  instances : (Path.t * (Ident.t * Path.t) list) list;
+      (** The functor applications, by their results' paths, with the arguments of their
+          parameters. *)
 }
 (** What a context is given when it is made: the same throughout its translation. *)
 
@@ -1387,6 +1419,7 @@ let declaration_inputs types ~shared ~env ~preds ~spec_funcs ~proof_support
     contracted_values = Path_bindings.empty;
     local_calls = [];
     domain_calls = [];
+    instances = [];
   }
 
 let value_spec ctx ~loc typ variable =

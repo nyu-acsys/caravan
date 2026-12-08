@@ -123,6 +123,18 @@ let rec application (e : Parsetree.expression) =
       (f, inner @ args)
   | _ -> (e, [])
 
+(** The attribute of an identifier that a spec functor's instance qualifies, which anchors
+    match as written: [make] for [P.make]. *)
+let instance_attribute = "caravan.instance"
+
+let instance_name (e : Parsetree.expression) =
+  match e.pexp_desc with
+  | Pexp_ident { txt = Ldot (_, name); _ }
+    when List.exists e.pexp_attributes ~f:(fun attribute ->
+             String.equal attribute.attr_name.txt instance_attribute) ->
+      Some name.txt
+  | _ -> None
+
 (** Whether the code [e] is what the anchor [a] writes, modulo formatting, parentheses and
     [@@] and [|>]. *)
 let rec matches (a : Parsetree.expression) (e : Parsetree.expression) =
@@ -135,6 +147,9 @@ let rec matches (a : Parsetree.expression) (e : Parsetree.expression) =
         Poly.equal la le && matches a e)
   else
     match (a.pexp_desc, e.pexp_desc) with
+    | Pexp_ident { txt = Lident written; _ }, Pexp_ident _
+      when Option.exists (instance_name e) ~f:(String.equal written) ->
+        true
     | Pexp_ident a, Pexp_ident e ->
         Poly.equal (Longident.flatten a.txt) (Longident.flatten e.txt)
     | Pexp_constant a, Pexp_constant e -> Poly.equal a.pconst_desc e.pconst_desc

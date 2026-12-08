@@ -225,8 +225,10 @@ let items ?(libraries = []) (source : Source.t) (inventory : Module_inventory.t)
                    manual_after ~scope:site.scope site.annotations ~item_loc:site.item_loc
                      ~next:site.next;
                  trusted =
-                   trusted_after ~scope:site.scope site.annotations
-                     ~item_loc:site.item_loc ~next:site.next;
+                   Library_functors.is_stub vb
+                   || trusted_after ~scope:site.scope site.annotations
+                        ~item_loc:site.item_loc ~next:site.next;
+                 stub = Library_functors.is_stub vb;
                }
               :: functions)
         | Tpat_var _, None when function_type entry ->
@@ -392,6 +394,40 @@ let captured_parameters ?(also = []) ~(outer : func) ~outer_bound ~own ~excluded
   in
   Ok (captured, parameters)
 
+(** The declarations of the ghost names of [outer] that its callback clauses for the
+    callbacks among [captured] use, which a lifted lambda calling them takes as its first
+    implicit parameters. *)
+let outer_callback_names (outer : func) captured =
+  let captured = List.map captured ~f:Ident.name in
+  let clauses =
+    List.filter
+      (Option.value_map outer.contract ~default:[] ~f:(fun c -> c.S.callbacks))
+      ~f:(fun clause ->
+        Option.exists clause.S.callback_contract.header ~f:(fun h ->
+            List.mem captured h.S.hd_name.pid_str ~equal:String.equal))
+  in
+  let parameters = Callback_lifting.named_parameters outer.params in
+  let* declarations =
+    all clauses ~f:(fun clause ->
+        let* names, lifted =
+          Callback_lifting.outer_names ~contract:outer.contract ~parameters
+            clause.S.callback_contract
+        in
+        let declared =
+          Option.value_map lifted.header ~default:[] ~f:(fun h ->
+              List.take h.S.hd_implicit (List.length names))
+        in
+        Ok
+          (List.filter declared ~f:(fun p ->
+               not
+                 (List.mem p.S.implicit_name.pid_attrs Callback_lifting.value_attribute
+                    ~equal:String.equal))))
+  in
+  Ok
+    (List.concat declarations
+    |> List.stable_dedup ~compare:(fun (p : S.implicit_param) q ->
+        String.compare p.implicit_name.pid_str q.implicit_name.pid_str))
+
 type callee = {
   callee_paths : Path.t list;
   callee_contract : S.contract option;
@@ -517,6 +553,30 @@ let lift_lambda ~source ~(outer : func) ~outer_bound annotations
     | None -> error lambda.exp_loc "A callback other than a function"
   in
   let* params, body = Optional_parameters.lower params body in
+  (* A member of a functor application has its contract's types at the application. *)
+  let callee, clause =
+    let head = match e.exp_desc with Texp_apply (head, _) -> head | _ -> e in
+    match head.exp_desc with
+    | Texp_ident (Pdot (instance, _), _, _) -> (
+        match
+          List.find source.Source.proof_applications ~f:(fun application ->
+              Path.same application.Functor_context.result instance)
+        with
+        | Some { bindings; _ } ->
+            ( {
+                callee with
+                callee_contract =
+                  Option.map callee.callee_contract
+                    ~f:(Callback_lifting.instance_contract bindings);
+              },
+              {
+                clause with
+                S.callback_contract =
+                  Callback_lifting.instance_contract bindings clause.S.callback_contract;
+              } )
+        | None -> (callee, clause))
+    | _ -> (callee, clause)
+  in
   let* choices =
     let arguments =
       match e.exp_desc with
@@ -544,6 +604,25 @@ let lift_lambda ~source ~(outer : func) ~outer_bound annotations
         let key = g.given_name.pid_str in
         error e.exp_loc
           (Printf.sprintf "This call needs a choice of %s, as given %s ... = t" key key)
+  in
+  (* The choices' applications of [outer]'s own given predicates take its environments, as
+     at the closure's creation. *)
+  let choices =
+    match outer.contract with
+    | Some ({ S.given = _ :: _; _ } as contract) ->
+        let pass =
+          S.map_term
+            (S.environments_passed
+               ~given:(List.map contract.given ~f:(fun g -> g.S.given_name.pid_str))
+               ~parameters:(S.callback_parameters contract))
+        in
+        {
+          choices with
+          choices =
+            List.map choices.choices ~f:(fun c ->
+                { c with S.choice_body = pass c.S.choice_body });
+        }
+    | Some _ | None -> choices
   in
   (* The caller's variables that only the choices or the proof steps in the lambda name
      are captured too, unless the carried value's pattern binds them. *)
@@ -600,10 +679,11 @@ let lift_lambda ~source ~(outer : func) ~outer_bound annotations
     Callback_lifting.outer_names ~contract:callee.callee_contract
       ~parameters:callee.callee_parameters clause.callback_contract
   in
+  let* outer_implicit = outer_callback_names outer captured in
   let contract =
     Callback_lifting.lifted_contract ~name:(Ident.name id)
       ~captured:(List.map captured ~f:Ident.name)
-      ~parameters
+      ~outer_implicit ~parameters
       ~given:(Option.value_map callee.callee_contract ~default:[] ~f:(fun c -> c.S.given))
       ~bindings ~choices clause_contract
   in
@@ -630,6 +710,7 @@ let lift_lambda ~source ~(outer : func) ~outer_bound annotations
       captured;
       manual = outer.manual;
       trusted = false;
+      stub = false;
       role = None;
       universal = None;
     }
@@ -731,6 +812,7 @@ let local_functions ?(callees : callee list = []) ~source (outer : func)
                      names outer.params oc.header @ captured_names @ names params c.header;
                    hd_implicit =
                      Option.value_map c.header ~default:[] ~f:(fun h -> h.hd_implicit);
+                   hd_arg_types = [];
                  }
                in
                Some
@@ -781,6 +863,7 @@ let local_functions ?(callees : callee list = []) ~source (outer : func)
                || manual_after annotations ~item_loc:vb.vb_loc ~next:(Some rest.exp_loc);
              trusted =
                trusted_after annotations ~item_loc:vb.vb_loc ~next:(Some rest.exp_loc);
+             stub = false;
              role = Option.map continues ~f:(fun _ -> outer.id);
              universal = None;
            })
@@ -1124,8 +1207,9 @@ let recursive (funcs : func list) (f : func) =
   reaches [ f ] [ f ]
 
 (** How a predicate is defined: by a body; as a direct invariant; as an invariant in terms
-    of its state's fields; or as a view of an invariant's state. *)
+    of its state's fields; as a view of an invariant's state; or not at all. *)
 type definition =
+  | Abstract
   | Body of S.term
   | Direct_invariant of S.term
   | Invariant of {
@@ -2926,6 +3010,7 @@ let callback_interface ~(given : inputs) ~(contract : S.contract option)
                 hd_ret;
                 hd_args = S.Lvar h.hd_name :: h.hd_args;
                 hd_implicit = h.hd_implicit;
+                hd_arg_types = h.hd_arg_types;
               })
         in
         let args = callback.callback_type :: args in
@@ -3205,6 +3290,7 @@ let closure_module ~(given : inputs) (request : closure_request) =
                 hd_ret;
                 hd_args = S.Lvar h.hd_name :: h.hd_args;
                 hd_implicit = h.hd_implicit;
+                hd_arg_types = h.hd_arg_types;
               })
         in
         let* declared =

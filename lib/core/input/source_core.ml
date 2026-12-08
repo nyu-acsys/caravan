@@ -158,6 +158,9 @@ type t = {
   project_dependencies : string list;
   spec_bindings : Types.signature;
   proof_file : string option;  (** The companion proof file, if there is one. *)
+  separate_inputs : string list;
+      (** The files other than the source's own whose locations its items have: the
+          companion proof file and the interfaces of library functors. *)
 }
 
 (** The start of [file], for diagnostics about the file as a whole. *)

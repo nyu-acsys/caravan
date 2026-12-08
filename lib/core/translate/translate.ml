@@ -413,10 +413,15 @@ let program_with_diagnostics ?(history = History.default) ?scopes (source : Sour
     if f.trusted then R.Member.free (R.Member.callable member)
     else R.Member.callable member
   in
+  (* An abstract predicate is free, as a library's. *)
   let predicate_members =
-    List.zip_exn
-      (List.map predicates ~f:(fun (_, p, _, _) -> p.S.pred_name.pid_str))
-      pred_members
+    List.map2_exn predicates pred_members ~f:(fun (_, p, definition, _) (member, parts) ->
+        let member =
+          match definition with
+          | Program_items.Abstract -> R.Member.free (R.Member.callable member)
+          | Body _ | Direct_invariant _ | Invariant _ | View _ -> R.Member.callable member
+        in
+        (p.S.pred_name.pid_str, (member, List.map parts ~f:R.Member.callable)))
   in
   let emitted_predicates destination =
     List.concat_map predicate_members ~f:(fun (key, (member, parts)) ->
@@ -447,7 +452,7 @@ let program_with_diagnostics ?(history = History.default) ?scopes (source : Sour
   in
   let proof_members =
     List.concat_map predicate_members ~f:(fun (name, (member, parts)) ->
-        List.map (member :: parts) ~f:(fun member -> (name, R.Member.callable member)))
+        List.map (member :: parts) ~f:(fun member -> (name, member)))
     @ proof_lemma_members @ logical_members
   in
   (* A proof member's callables: a predicate's come with its parts'. *)
@@ -1601,7 +1606,7 @@ let program_with_diagnostics ?(history = History.default) ?scopes (source : Sour
       | `Late_members -> late_members
       | `Primitives -> primitive_members
       | `Predicates -> (
-          List.map (emitted_predicates destination) ~f:R.Member.callable
+          emitted_predicates destination
           @
           match destination with
           | Module_context.Proof_worker _ -> imported_worker_members namespace

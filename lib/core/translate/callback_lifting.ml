@@ -210,6 +210,114 @@ let rec pty_of_type ~at (typ : Types.type_expr) : S.pty =
   | Tpoly (typ, []) -> pty_of_type ~at typ
   | _ -> PTtyany
 
+(** [contract], of a member of a functor application whose parameters [bindings] give, at
+    the application: a type whose path starts at a parameter, by name as in
+    [Translate_context.instance_type], starts at its argument. *)
+let rec instance_contract bindings (contract : S.contract) =
+  let argument (q : S.qualid) =
+    let rec head : S.qualid -> string = function
+      | Qid x -> x.pid_str
+      | Qdot (q, _) -> head q
+    in
+    List.find_map bindings ~f:(fun (parameter, argument) ->
+        Option.some_if (String.equal (Ident.name parameter) (head q)) argument)
+  in
+  let rec rebase at (path : Path.t) : S.qualid -> S.qualid = function
+    | Qid _ -> (
+        match String.split (Path.name path) ~on:'.' with
+        | [] -> S.Qid (S.mk_id ~loc:at (Path.name path))
+        | first :: rest ->
+            List.fold rest
+              ~init:(S.Qid (S.mk_id ~loc:at first))
+              ~f:(fun q name -> S.Qdot (q, S.mk_id ~loc:at name)))
+    | Qdot (q, x) -> Qdot (rebase at path q, x)
+  in
+  let rec pty : S.pty -> S.pty = function
+    | PTtyapp (q, arguments) ->
+        let q =
+          Option.value_map (argument q) ~default:q ~f:(fun a ->
+              rebase (S.qualid_loc q) a q)
+        in
+        PTtyapp (q, List.map arguments ~f:pty)
+    | PTtuple components -> PTtuple (List.map components ~f:pty)
+    | PTarrow (a, b) -> PTarrow (pty a, pty b)
+    | (PTtyany | PTtyvar _ | PTvariant _) as t -> t
+  in
+  let term =
+    S.map_term (fun (t : S.term) ->
+        match t.term_desc with
+        | Tquant (q, binders, triggers, body) ->
+            {
+              t with
+              term_desc =
+                Tquant
+                  ( q,
+                    List.map binders ~f:(fun (x, ty) -> (x, Option.map ty ~f:pty)),
+                    triggers,
+                    body );
+            }
+        | Tcast (inner, ty) -> { t with term_desc = Tcast (inner, pty ty) }
+        | Tvar (Qdot _ as q) -> (
+            match argument q with
+            | Some a -> { t with term_desc = Tvar (rebase (S.qualid_loc q) a q) }
+            | None -> t)
+        | _ -> t)
+  in
+  let terms = List.map ~f:term in
+  {
+    contract with
+    header =
+      Option.map contract.header ~f:(fun h ->
+          {
+            h with
+            S.hd_args =
+              List.map h.S.hd_args ~f:(function
+                | S.Lghost (x, ty) -> S.Lghost (x, pty ty)
+                | arg -> arg);
+            hd_implicit =
+              List.map h.hd_implicit ~f:(fun p ->
+                  { p with S.implicit_type = Option.map p.S.implicit_type ~f:pty });
+          });
+    requires = terms contract.requires;
+    ensures = terms contract.ensures;
+    atomic_requires = terms contract.atomic_requires;
+    atomic_ensures = terms contract.atomic_ensures;
+    raises = List.map contract.raises ~f:(fun (p, t) -> (p, Option.map t ~f:term));
+    atomic_raises = List.map contract.atomic_raises ~f:(fun (p, t) -> (p, term t));
+    given =
+      List.map contract.given ~f:(fun g ->
+          {
+            g with
+            S.given_params = List.map g.S.given_params ~f:(fun (x, ty) -> (x, pty ty));
+          });
+    callbacks =
+      List.map contract.callbacks ~f:(fun c ->
+          {
+            c with
+            S.callback_contract = instance_contract bindings c.S.callback_contract;
+          });
+  }
+
+(** [worker], of a member of a functor application whose parameters [bindings] give, with
+    its contracts at the application, as [instance_contract]. *)
+let instance_worker bindings (worker : Polymorphic_functions.t) =
+  if List.is_empty bindings then worker
+  else
+    {
+      worker with
+      given_predicates =
+        (instance_contract bindings
+           { S.empty_contract with given = worker.given_predicates })
+          .given;
+      callbacks =
+        List.map worker.callbacks ~f:(fun c ->
+            {
+              c with
+              callback_type = Translate_context.instance_type bindings c.callback_type;
+              callback_contract = instance_contract bindings c.callback_contract;
+            });
+    }
+
 (** The argument types of the function type [typ]. *)
 let rec arrow_arguments (typ : Types.type_expr) =
   match Types.get_desc typ with
@@ -618,14 +726,24 @@ let carried_parameters choices (clause : S.contract) =
 
 (** The contract of the lambda lifted to [name] for the callback clause [clause], its
     captured variables [captured] first. *)
-let lifted_contract ~name ~captured ~parameters ~given ~bindings
+let lifted_contract ~name ~captured ?(outer_implicit = []) ~parameters ~given ~bindings
     ~(choices : S.callback_choices) (clause : S.contract) =
+  let outer_names =
+    List.map outer_implicit ~f:(fun (p : S.implicit_param) -> p.implicit_name.pid_str)
+  in
   (* The function's parameters that the clause names are renamed apart from the captured
-     variables, which may have their names. *)
+     variables and the outer names, which may have their names. *)
   let clause =
+    let implicit_names =
+      Option.value_map clause.header ~default:[] ~f:(fun h ->
+          List.map h.S.hd_implicit ~f:(fun p -> p.S.implicit_name.pid_str))
+    in
     let clashing =
       List.filter (value_implicits (Some clause)) ~f:(fun x ->
           List.mem captured x ~equal:String.equal)
+      @ List.filter implicit_names ~f:(fun x ->
+          List.mem outer_names x ~equal:String.equal)
+      |> List.dedup_and_sort ~compare:String.compare
     in
     if List.is_empty clashing then clause
     else
@@ -696,10 +814,11 @@ let lifted_contract ~name ~captured ~parameters ~given ~bindings
           hd_args =
             List.map captured ~f:(fun x -> S.Lvar (S.mk_id ~loc:h.hd_name.pid_loc x))
             @ h.hd_args;
-          (* The carried names come first: the closure passes them before the
-             interface's implicit arguments. *)
+          (* The outer names and the carried names come first: the closure passes them
+             before the interface's implicit arguments. *)
           hd_implicit =
-            List.map (carried_parameters choices clause) ~f:(fun (x, pty) ->
+            outer_implicit
+            @ List.map (carried_parameters choices clause) ~f:(fun (x, pty) ->
                 {
                   S.implicit_name = x;
                   implicit_type = Option.map pty ~f:(substitute_type bindings);
@@ -713,6 +832,7 @@ let lifted_contract ~name ~captured ~parameters ~given ~bindings
                 })
             @ List.map implicit ~f:(fun (x, pty) ->
                 { S.implicit_name = x; implicit_type = Some pty; implicit_default = None });
+          hd_arg_types = h.hd_arg_types;
         })
   in
   S.declare_implicit

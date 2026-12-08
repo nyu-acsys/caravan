@@ -46,6 +46,7 @@ type func = {
   trusted : bool;
       (** Whether the function is trusted, as [(*@ trusted *)] after it says: its contract
           assumed, its body not translated. *)
+  stub : bool;  (** Whether the function is a trusted stub of a library functor's. *)
   role : Ident.t option;  (** The function whose atomic update it continues. *)
   universal : universal option;
       (** For a function over a GADT witness whose calls wait to be helped: its witness,
@@ -1910,14 +1911,21 @@ let given_predicate_name ~closure name = closure ^ ".given_" ^ name
 let execution_environment (given : inputs) ~at =
   Result.map (Source.ghost_type given.env ~at) ~f:List.return
 
-(** Adds the given predicates of [contract], read in [environment], members of its
-    worker's closure module, which take the callback environments and the carried value
-    before their declared parameters. *)
+(** Adds the given predicates of [contract], or else of its worker, as a lambda lifted
+    into the worker has them, read in [environment]: members of the worker's closure
+    module, which take the callback environments and the carried value before their
+    declared parameters. *)
 let with_contract_given_predicates ?(variables = []) (given : inputs)
     (contract : S.contract option) ~environment =
-  match (given.current_polymorphic, contract) with
-  | Some worker, Some contract
-    when (not (List.is_empty worker.callbacks)) && not (List.is_empty contract.S.given) ->
+  let declarations (worker : Polymorphic_functions.t) =
+    match contract with
+    | Some { S.given = _ :: _ as declarations; _ } -> declarations
+    | Some _ | None -> worker.given_predicates
+  in
+  match given.current_polymorphic with
+  | Some worker
+    when (not (List.is_empty worker.callbacks))
+         && not (List.is_empty (declarations worker)) ->
       let named =
         List.filter_map worker.scheme.variables ~f:(fun typ ->
             match Types.get_desc typ with
@@ -1943,7 +1951,7 @@ let with_contract_given_predicates ?(variables = []) (given : inputs)
                 environments @ parameters ) ))
       in
       Result.map
-        (Result.all (List.map contract.given ~f:predicate))
+        (Result.all (List.map (declarations worker) ~f:predicate))
         ~f:(fun preds -> { given with preds = preds @ given.preds })
   | _ -> Ok given
 
@@ -2126,8 +2134,17 @@ let proc ~given ~past_structures ~proc_name ~pure ?declaration_name ?pure_name (
         if List.mem values x ~equal:String.equal then State.note_domain ctx.given.types t
         else State.return ())
   in
+  (* A ghost parameter of an OCaml type is a value of it, as a runtime one. *)
+  let ghost_in_range =
+    List.filter_map ghosts ~f:(fun (_, raven, t) ->
+        Option.map
+          (Datatypes.admissible ~loc:l ctx.given.types t
+             (R.Expr.var ~loc:l (name ~loc:l raven)))
+          ~f:R.Spec.make)
+  in
   let in_range =
     List.filter_map formals ~f:(fun (_, range, _) -> range)
+    @ ghost_in_range
     @ List.filter_map implicit_decls ~f:(fun (x, raven, t, _) ->
         if not (List.mem values x ~equal:String.equal) then None
         else
@@ -2457,9 +2474,19 @@ let proc ~given ~past_structures ~proc_name ~pure ?declaration_name ?pure_name (
           List.filter_map implicit_decls ~f:(fun (x, raven, _, _) ->
               Option.some_if (String.equal x S.carried_name) (var raven))
         in
+        (* A lambda lifted into the worker has the callbacks it captures by name. *)
+        let formal (callback : Polymorphic_functions.callback) =
+          if Ident.same worker.id f.id then List.nth formals callback.callback_position
+          else
+            List.find formals ~f:(function
+              | Some (x, _), _, _ ->
+                  List.mem f.captured callback.callback_parameter ~equal:Ident.same
+                  && String.equal x (Ident.name callback.callback_parameter)
+              | None, _, _ -> false)
+        in
         add_opens ~l opens
           (List.filter_map worker.callbacks ~f:(fun callback ->
-               match List.nth formals callback.callback_position with
+               match formal callback with
                | Some (Some (_, raven), _, _) ->
                    Some
                      ( qualified_name ~loc:l
@@ -2470,15 +2497,17 @@ let proc ~given ~past_structures ~proc_name ~pure ?declaration_name ?pure_name (
   if f.trusted then begin
     (* Its contract, assumed: the body is not translated. *)
     let* () =
-      State.modify (fun (state : State.state) ->
-          {
-            state with
-            warnings =
-              Report.warning f.loc
-                (Printf.sprintf "%s is trusted: its contract is assumed, not verified"
-                   (Ident.name f.id))
-              :: state.warnings;
-          })
+      if f.stub then State.return ()
+      else
+        State.modify (fun (state : State.state) ->
+            {
+              state with
+              warnings =
+                Report.warning f.loc
+                  (Printf.sprintf "%s is trusted: its contract is assumed, not verified"
+                     (Ident.name f.id))
+                :: state.warnings;
+            })
     in
     State.return
       (R.Callable.proc ~loc:l
@@ -2797,6 +2826,7 @@ let inherit_contracts (funcs : func list) =
               hd_args = wrapper_names @ own_names;
               hd_implicit =
                 Option.value_map contract.header ~default:[] ~f:(fun h -> h.hd_implicit);
+              hd_arg_types = [];
             }
           in
           {

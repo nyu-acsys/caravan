@@ -14,6 +14,7 @@ All notable changes to this project will be documented in this file.
 - Recursive `pure` functions whose proofs use ghost code can be checked with a `variant`.
 - `Mutex.protect` runs its function on the unfolded protected resource and refolds it before unlocking.
 - Quantifier binders marked `[@ghost]` range over all logical values, not only OCaml ones.
+- Proof files can define spec functors over module types, which clients in other files apply.
 
 ### Changed
 

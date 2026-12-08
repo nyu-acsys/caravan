@@ -78,7 +78,7 @@ let view_owners ~scope_of ~environment predicates (view, value, view_types) =
                  &&
                  match definition with
                  | Invariant { state; _ } -> String.equal state id.pid_str
-                 | Body _ | Direct_invariant _ | View _ -> false))
+                 | Abstract | Body _ | Direct_invariant _ | View _ -> false))
             id.pid_str
       | Qid _ | Qdot _ -> None)
   in
@@ -91,7 +91,7 @@ let view_owners ~scope_of ~environment predicates (view, value, view_types) =
              && (List.is_empty state_names
                 || List.mem state_names state ~equal:String.equal) ->
           Some predicate.S.pred_name.pid_str
-      | Body _ | Direct_invariant _ | Invariant _ | View _ -> None)
+      | Abstract | Body _ | Direct_invariant _ | Invariant _ | View _ -> None)
 
 let asset_worker ~(asset_context : Path.t option -> Module_context.t) owner =
   (asset_context owner).worker
@@ -227,12 +227,22 @@ let callbacks_of_parameters types ~name ~(contract : S.contract option) ~environ
 
 (** The function-valued parameters of [f], each with the callback clause of its contract
     that its name heads. *)
-let callbacks_of types (f : func) =
+let callbacks_of ?outer types (f : func) =
+  (* A lifted lambda calls the callbacks of [outer] it captures as [outer]'s own. *)
+  let outer_callback id =
+    List.mem f.captured id ~equal:Ident.same
+    && Option.exists outer ~f:(fun (outer : func) ->
+        Option.exists outer.contract ~f:(fun c ->
+            List.exists c.S.callbacks ~f:(fun clause ->
+                Option.exists clause.S.callback_contract.header ~f:(fun h ->
+                    String.equal h.S.hd_name.pid_str (Ident.name id)))))
+  in
   callbacks_of_parameters types ~name:(Ident.name f.id) ~contract:f.contract
     ~environment:f.environment
     (List.filter_mapi f.params ~f:(fun position parameter ->
          match parameter.Typedtree.fp_kind with
-         | Tparam_pat { pat_desc = Tpat_var (id, name, _); pat_type; pat_loc; _ } ->
+         | Tparam_pat { pat_desc = Tpat_var (id, name, _); pat_type; pat_loc; _ }
+           when not (outer_callback id) ->
              Some (position, id, name.txt, pat_type, pat_loc)
          | Tparam_pat _ | Tparam_optional_default _ -> None))
 
@@ -1001,13 +1011,11 @@ let run ?(family_plan = Generic_family_plan.empty) (scopes : Program_scopes.t) :
             | Some (_, false) -> false
             | Some (_, true) | None -> true
           in
-          let excluded =
-            Option.to_list
-              (Option.bind f.lexical_owner ~f:(fun id ->
-                   Option.map
-                     (List.find funcs ~f:(fun outer -> Ident.same outer.id id))
-                     ~f:(fun outer -> outer.scheme_type)))
+          let outer =
+            Option.bind f.lexical_owner ~f:(fun id ->
+                List.find funcs ~f:(fun outer -> Ident.same outer.id id))
           in
+          let excluded = Option.to_list (Option.map outer ~f:(fun o -> o.scheme_type)) in
           let* scheme =
             Polymorphic_functions.discover ~excluded ~expand:(Datatypes.expand types)
               ~project:(Datatypes.representation_arguments types)
@@ -1016,7 +1024,7 @@ let run ?(family_plan = Generic_family_plan.empty) (scopes : Program_scopes.t) :
           let share_parent =
             List.is_empty scheme.variables && Option.is_some f.source_scheme
           in
-          let* callbacks = callbacks_of types f in
+          let* callbacks = callbacks_of ?outer types f in
           if
             (not representative)
             || List.is_empty scheme.variables
@@ -1953,11 +1961,14 @@ let run ?(family_plan = Generic_family_plan.empty) (scopes : Program_scopes.t) :
         if List.is_empty worker.variables then Ok None
         else
           match definition with
-          | Body body ->
+          | (Body _ | Abstract) as definition ->
+              let body = match definition with Body body -> Some body | _ -> None in
               let environment = Source.annotation_env source context.scope.environment in
               let* () =
                 if
-                  List.exists (term_references [] body) ~f:(fun q ->
+                  List.exists
+                    (Option.value_map body ~default:[] ~f:(term_references []))
+                    ~f:(fun q ->
                       Option.exists (Source.value_path environment q) ~f:(fun path ->
                           List.exists polymorphic_functions ~f:(fun function_ ->
                               List.exists function_.paths ~f:(Path.same path))))
@@ -1990,7 +2001,7 @@ let run ?(family_plan = Generic_family_plan.empty) (scopes : Program_scopes.t) :
                       unsupported at
                         "A state type parameter not determined by the invariant \
                          parameters"
-                | Body _ | Direct_invariant _ | View _ -> Ok ()
+                | Abstract | Body _ | Direct_invariant _ | View _ -> Ok ()
               in
               let name =
                 String.concat ~sep:"."
@@ -2097,7 +2108,7 @@ let run ?(family_plan = Generic_family_plan.empty) (scopes : Program_scopes.t) :
                   "Several stateful invariants match this view: use distinct state \
                    binders"
             end
-        | Body _ | Direct_invariant _ | Invariant _ -> Ok (declaration, None))
+        | Abstract | Body _ | Direct_invariant _ | Invariant _ -> Ok (declaration, None))
     |> Result.all |> Result.map ~f:List.unzip
   in
   let generic_predicates = generic_predicates @ List.filter_opt generic_views in

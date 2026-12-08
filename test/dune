@@ -22,6 +22,9 @@
   ; examples/module_stack_drain
   (alias examples/module_stack_drain/module_stack_drain)
   (alias examples/module_stack_drain/module_stack_drain_fail)
+  ; moonpool/lock
+  (alias moonpool/lock/lock)
+  (alias moonpool/lock/lock_fail)
   ; moonpool/parker
   (alias moonpool/parker/parker)
   (alias moonpool/parker/parker_fail)
@@ -289,6 +292,12 @@
   ; translate/signature_includes
   (alias translate/signature_includes/negative)
   (alias translate/signature_includes/view)
+  ; translate/spec_functors
+  (alias translate/spec_functors/spec_functors)
+  ; translate/library_functors
+  (alias translate/library_functors/library_functors)
+  ; translate/module_views
+  (alias translate/module_views/module_views)
   ; translate/unit_functors
   (alias translate/unit_functors/negative)
   (alias translate/unit_functors/positive)

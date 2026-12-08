@@ -1,0 +1,11 @@
+(library
+ (name caravan_moonpool_lock)
+ (wrapped false)
+ (modules lock_))
+
+(cram
+ (deps
+  %{bin:caravan}
+  (glob_files *.ml)
+  (glob_files *.mli)
+  (glob_files *.mlp)))

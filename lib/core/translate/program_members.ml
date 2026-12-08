@@ -2068,7 +2068,7 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
                   project_type = Fn.id;
                 } )
         | Body _ | Direct_invariant _ -> None
-        | Invariant _ | View _ -> None)
+        | Abstract | Invariant _ | View _ -> None)
     @ List.filter_map scoped_proofs.bindings ~f:(fun binding ->
         match binding.kind with
         | Predicate (predicate, Plain body)
@@ -2999,6 +2999,10 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
         contracted_values;
         local_calls;
         shared_exceptions = shared_exceptions_of f;
+        instances =
+          List.map scopes.source.proof_applications
+            ~f:(fun (application : Functor_context.application) ->
+              (application.result, application.bindings));
         universal_result = Option.map f.universal ~f:(fun u -> u.result);
         specialized_calls;
         annotations;

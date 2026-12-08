@@ -105,6 +105,7 @@ let declaration_shape declaration =
   match declaration with
   | S.Proof_module { module_loc; _ } | Proof_definition { module_loc; _ } ->
       ("proof_module", true, [ module_loc ])
+  | Proof_module_type { module_type_loc; _ } -> ("module_type", false, [ module_type_loc ])
   | Proof_predicate p ->
       ("predicate", false, List.map (Option.to_list p.pred_body) ~f:term)
   | Proof_lemma

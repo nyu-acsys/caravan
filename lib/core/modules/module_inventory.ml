@@ -456,12 +456,11 @@ let merge_signature view included =
 let add_path paths path =
   if List.mem paths path ~equal:Path.same then paths else paths @ [ path ]
 
-let annotations_in scope children annotations =
+let annotations_in ~separate scope children annotations =
+  let contains = Declaration_scope.contains_in_source ~separate in
   List.filter annotations ~f:(fun (annotation : Annotation.t) ->
-      Declaration_scope.contains_in_input scope.Declaration_scope.location annotation.loc
-      && not
-           (List.exists children ~f:(fun child ->
-                Declaration_scope.contains_in_input child annotation.loc)))
+      contains scope.Declaration_scope.location annotation.loc
+      && not (List.exists children ~f:(fun child -> contains child annotation.loc)))
 
 let scope location : Declaration_scope.t = { location }
 
@@ -738,7 +737,10 @@ let build (source : Source.t) (structure : Typedtree.structure) :
           | Tsig_include declaration -> Some declaration.incl_loc
           | _ -> None)
     in
-    let annotations = annotations_in declaration_scope children annotations in
+    let annotations =
+      annotations_in ~separate:source.separate_inputs declaration_scope children
+        annotations
+    in
     let* () =
       List.fold_result annotations ~init:() ~f:(fun () annotation ->
           match Annotation.kind annotation with
@@ -2029,7 +2031,10 @@ let build (source : Source.t) (structure : Typedtree.structure) :
           | Tstr_modtype declaration -> Some declaration.mtd_loc
           | _ -> None)
     in
-    let annotations = annotations_in declaration_scope children annotations in
+    let annotations =
+      annotations_in ~separate:source.separate_inputs declaration_scope children
+        annotations
+    in
     let* () =
       List.fold_result annotations ~init:() ~f:(fun () annotation ->
           match Annotation.kind annotation with

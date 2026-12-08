@@ -13,6 +13,15 @@ let contains_in_input (outer : Location.t) (inner : Location.t) =
   outer.loc_start.pos_cnum <= inner.loc_start.pos_cnum
   && inner.loc_end.pos_cnum <= outer.loc_end.pos_cnum
 
+(** Whether [inner] lies within [outer], both in one source, where each of the files
+    [separate] is an input of its own, as the companion proof file and interfaces whose
+    items the source synthesizes. *)
+let contains_in_source ~separate (outer : Location.t) (inner : Location.t) =
+  let input (loc : Location.t) =
+    List.find separate ~f:(String.equal loc.loc_start.pos_fname)
+  in
+  Option.equal String.equal (input outer) (input inner) && contains_in_input outer inner
+
 (** Whether [a] and [b] are the same place, both in one input. *)
 let same_in_input (a : Location.t) (b : Location.t) =
   a.loc_start.pos_cnum = b.loc_start.pos_cnum && a.loc_end.pos_cnum = b.loc_end.pos_cnum

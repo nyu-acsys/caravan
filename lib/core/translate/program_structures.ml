@@ -136,7 +136,7 @@ let run ~(history : History.encoding) (scopes : Program_scopes.t)
     List.filter_map predicates ~f:(fun (_, p, def, types) ->
         match def with
         | View { value } -> Some (p, value, types)
-        | Body _ | Direct_invariant _ | Invariant _ -> None)
+        | Abstract | Body _ | Direct_invariant _ | Invariant _ -> None)
   in
   let* view_fields =
     all views ~f:(fun ((p : S.predicate), _, param_types) ->
@@ -257,7 +257,7 @@ let run ~(history : History.encoding) (scopes : Program_scopes.t)
                    param_types,
                    field_environment,
                    field_scope )
-           | Body _ | Direct_invariant _ | View _ -> None))
+           | Abstract | Body _ | Direct_invariant _ | View _ -> None))
       ~f:(fun
           ( at,
             (p : S.predicate),
@@ -805,7 +805,7 @@ let run ~(history : History.encoding) (scopes : Program_scopes.t)
               (if Option.is_none (generic key) then []
                else
                  [ (key, at); (Module_context.member (declaration_context key) key, at) ])
-          | Body _ | Direct_invariant _ | Invariant _ | View _ -> [])
+          | Abstract | Body _ | Direct_invariant _ | Invariant _ | View _ -> [])
     in
     let selected_views =
       List.filter views ~f:(fun (p, _, _) -> visible_state group p.S.pred_name.pid_str)

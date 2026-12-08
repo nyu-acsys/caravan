@@ -17,14 +17,6 @@ contract for manual proofs.
   1 | let unowned (cell : int Atomic.t) = Atomic.get cell
                                           ^^^^^^^^^^^^^^^
   Verification Error: Could not assert sufficient permissions to access this field.
-  [Error] File "manual_permissions_fail.ml", line 1, columns 51-51:
-  1 | let unowned (cell : int Atomic.t) = Atomic.get cell
-                                                         ^
-  Verification Error: A postcondition may not hold at this return point.
-  File "manual_permissions_fail.ml", line 1, columns 0-51:
-  1 | let unowned (cell : int Atomic.t) = Atomic.get cell
-      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  Related Location: This assertion may not hold.
   [1]
 
   $ caravan --shh manual_restoration_fail.ml

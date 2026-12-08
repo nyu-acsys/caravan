@@ -1,0 +1,14 @@
+predicate bounded (r : int ref) (k [@implicit] : int) =
+  exists v : int. own r.contents v && 0 <= v && v <= k
+
+proof apply r f =
+  at (!r) (fun step -> unfold bounded r k; let result = step () in result);
+  at (r := f v) (fun step -> let result = step () in fold bounded r k; result)
+
+proof twice r g =
+  at (apply r (fun x -> g (g x)))
+    given key k' = pin k'
+
+proof client r =
+  at (twice r (fun x -> if x < 10 then x + 1 else x))
+    given pin k = k = 10

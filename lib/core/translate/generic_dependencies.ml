@@ -84,8 +84,9 @@ let declaration_references = function
           Translate_context.term_references
             (Option.value_map contents ~default:[] ~f:Translate_context.pat_names)
             result)
-  | Proof_module _ | Proof_definition _ | Proof_type _ | Proof_resource _ | Proof_au _
-  | Proof_task _ | Proof_field _ | Proof_state _ | Proof_access_field _ ->
+  | Proof_module _ | Proof_module_type _ | Proof_definition _ | Proof_type _
+  | Proof_resource _ | Proof_au _ | Proof_task _ | Proof_field _ | Proof_state _
+  | Proof_access_field _ ->
       []
 
 let annotation_references (annotation : Annotation.t) =
@@ -397,7 +398,7 @@ let create (scopes : Program_scopes.t) (decls : Program_declarations.t)
                         (Source.value_path field_environment
                            (S.Qid (S.mk_id ~loc:field.sf_name.pid_loc operation)))
                         ~f:runtime_path))
-          | Invariant _ | Body _ | Direct_invariant _ | View _ -> [])
+          | Invariant _ | Abstract | Body _ | Direct_invariant _ | View _ -> [])
     in
     let tasks =
       List.concat_map decls.tasks ~f:(fun task ->

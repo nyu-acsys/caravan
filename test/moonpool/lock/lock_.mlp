@@ -1,0 +1,114 @@
+module type INV = sig
+  type elt
+  type key
+  predicate inv (k : key) (x : elt)
+end
+
+module Spec (I : INV) = struct
+  let key_value : (I.elt t, I.key) Ghost.field = Ghost.field ()
+
+  module Resource : Ghost.MutexResource with type t = I.elt t = struct
+    type nonrec t = I.elt t
+    predicate resource (l : t) =
+      exists k : I.key. exists v : I.elt.
+        own ~fraction:Permission.half (Ghost.at key_value l) k &&
+        own l.content v && I.inv k v
+  end
+
+  module Guard = Ghost.Mutex (Resource)
+
+  predicate [@inline] lock (l : I.elt t) (k [@implicit] : I.key) (m [@implicit] : Mutex.t) =
+    own l.mutex m && Guard.is_mutex m l &&
+    own ~fraction:Permission.half (Ghost.at key_value l) k
+
+  proof r = create (content : I.elt) [k : I.key]
+    requires (Ghost.Mutex.context owner held && I.inv k content)
+    ensures (lock r k m && Ghost.Mutex.context owner held && not (Finset.mem m held)) =
+    let mutex = at (Mutex.create ()) (fun step -> let result = step () in (result, result)) in
+    at ({ mutex = Mutex.create (); content }) initializes [Ghost.init key_value k];
+    on return begin
+      fold Resource.resource r;
+      Guard.initialize mutex r
+    end
+
+  proof r = get (l : I.elt t)
+    requires (lock l k m && Ghost.Mutex.context owner held && not (Finset.mem m held))
+    ensures (lock l k m && Ghost.Mutex.context owner held) =
+    at (Mutex.lock l.mutex) (fun step ->
+      let result = step () in
+      unfold Resource.resource l;
+      result);
+    at (Mutex.unlock l.mutex) (fun step ->
+      fold Resource.resource l;
+      let result = step () in
+      result)
+
+  proof set (l : I.elt t) x
+    requires (lock l k m && Ghost.Mutex.context owner held && not (Finset.mem m held) &&
+      I.inv k x)
+    ensures (lock l k m && Ghost.Mutex.context owner held) =
+    at (Mutex.lock l.mutex) (fun step ->
+      let result = step () in
+      unfold Resource.resource l;
+      result);
+    at (Mutex.unlock l.mutex) (fun step ->
+      fold Resource.resource l;
+      let result = step () in
+      result)
+
+  proof r = mutex (self : I.elt t)
+    requires (lock self k m)
+    ensures (lock self k m && r === m) = ()
+
+  proof r = with_ (self : I.elt t) f
+    given key (k : I.key)
+    requires (lock self k m && key k && Ghost.Mutex.context owner held &&
+              not (Finset.mem m held))
+    ensures (lock self k m && key k && Ghost.Mutex.context owner held)
+    raises _ -> (lock self k m && key k && Ghost.Mutex.context owner held)
+    callback r = f x
+      requires (key k && own self.content x && I.inv k x)
+      ensures (key k && exists y : I.elt. own self.content y && I.inv k y)
+      raises _ -> (key k && exists y : I.elt. own self.content y && I.inv k y) =
+    at (Mutex.lock self.mutex) (fun step ->
+      let result = step () in
+      unfold Resource.resource self;
+      result);
+    at ((Mutex.unlock self.mutex)[@occurrence 1]) (fun step ->
+      fold Resource.resource self;
+      let result = step () in
+      result);
+    at (Mutex.unlock self.mutex) (fun step ->
+      fold Resource.resource self;
+      let result = step () in
+      result)
+
+  proof update (self : I.elt t) f
+    given key (k : I.key)
+    requires (lock self k m && key k && Ghost.Mutex.context owner held &&
+              not (Finset.mem m held))
+    ensures (lock self k m && key k && Ghost.Mutex.context owner held)
+    raises _ -> (lock self k m && key k && Ghost.Mutex.context owner held)
+    callback y = f x
+      requires (key k && I.inv k x)
+      ensures (key k && I.inv k y)
+      raises _ -> (key k && I.inv k x) =
+    at (with_ self (fun x -> self.content <- f x))
+      given key k' = key k'
+
+  proof r = update_map (l : I.elt t) f
+    given key (k : I.key)
+    requires (lock l k m && key k && Ghost.Mutex.context owner held &&
+              not (Finset.mem m held))
+    ensures (lock l k m && key k && Ghost.Mutex.context owner held)
+    raises _ -> (lock l k m && key k && Ghost.Mutex.context owner held)
+    callback p = f x
+      requires (key k && I.inv k x)
+      ensures (key k && let (y, _) = p in I.inv k y)
+      raises _ -> (key k && I.inv k x) =
+    at (with_ l (fun x ->
+      let x', y = f x in
+      l.content <- x';
+      y))
+      given key k' = key k'
+end

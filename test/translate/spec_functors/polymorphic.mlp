@@ -1,0 +1,26 @@
+module type INV = sig
+  type elt
+  predicate inv (x : elt)
+end
+
+module Spec (I : INV) = struct
+  predicate cell (c : I.elt t) = exists v : I.elt. own c.value v && I.inv v
+  proof r = make (v : I.elt)
+    requires I.inv v
+    ensures cell r = on return fold cell r
+  proof set (c : I.elt t) (v : I.elt)
+    requires cell c && I.inv v
+    ensures cell c =
+    at (c.value <- v) (fun step -> unfold cell c; let r = step () in fold cell c; r)
+end
+
+module Natural = struct
+  type elt = int
+  predicate inv (x : elt) = 0 <= x
+end
+
+module P = Spec (Natural)
+
+proof client () ensures (true) =
+  at (make 0) (fun step -> fold Natural.inv 0; let r = step () in r);
+  at (set c 5) (fun step -> fold Natural.inv 5; let r = step () in r)

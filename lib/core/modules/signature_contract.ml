@@ -58,7 +58,36 @@ let terms ?expected ?(logical_types = []) ?(restricted = false) ?(proof_ids = []
              Option.map typ ~f:(fun typ -> (name, normalize typ))))
       term
   in
-  let instantiate_predicate ~at parameters actuals =
+  (* A callback's environment, of the callback's function type, is not generic. *)
+  let rec instantiate_predicate ~at parameters actuals =
+    let is_function typ =
+      match Types.get_desc (Datatypes.expand logical_types typ) with
+      | Tarrow _ -> true
+      | _ -> false
+    in
+    if
+      List.exists parameters ~f:is_function
+      && List.length actuals = List.length parameters
+    then
+      let paired = List.zip_exn parameters actuals in
+      let* instantiated =
+        instantiate_values ~at
+          (List.filter_map paired ~f:(fun (p, _) ->
+               Option.some_if (not (is_function p)) p))
+          (List.filter_map paired ~f:(fun (p, a) ->
+               Option.some_if (not (is_function p)) a))
+      in
+      let rec merge paired instantiated =
+        match (paired, instantiated) with
+        | [], _ -> []
+        | (p, a) :: rest, _ when is_function p ->
+            Option.value a ~default:p :: merge rest instantiated
+        | _ :: rest, i :: instantiated -> i :: merge rest instantiated
+        | (p, _) :: rest, [] -> p :: merge rest []
+      in
+      Ok (merge paired instantiated)
+    else instantiate_values ~at parameters actuals
+  and instantiate_values ~at parameters actuals =
     let expand = Datatypes.expand logical_types in
     let* predicate =
       Generic_parameters.discover ~expand

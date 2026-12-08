@@ -78,6 +78,7 @@
         "returning", RETURNING;
         "returns", RETURNS;
         "struct", STRUCT;
+        "sig", SIG;
         "then", THEN;
         "type", TYPE;
         "nonrec", NONREC;

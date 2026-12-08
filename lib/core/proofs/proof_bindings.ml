@@ -17,6 +17,7 @@ type predicate_definition =
       state_scope : Proof_scopes.scope;
     }
   | View of S.term
+  | Abstract  (** Declared without a body: only trusted contracts establish it. *)
 
 type kind =
   | Predicate of S.predicate * predicate_definition
@@ -530,9 +531,7 @@ let supported (source : Source.t) (inventory : Module_inventory.t) entry =
   | S.Proof_predicate predicate ->
       begin match predicate.pred_body with
       | Some body -> Ok (Predicate (predicate, Plain body), predicate.pred_params)
-      | None ->
-          Report.unsupported entry.name.pid_loc
-            "A declaration-only predicate in a module proof"
+      | None -> Ok (Predicate (predicate, Abstract), predicate.pred_params)
       end
   | Proof_invariant
       { inv_name; inv_params; inv_state = state, state_type; inv_body; inv_ancestry } ->
@@ -681,7 +680,7 @@ let supported (source : Source.t) (inventory : Module_inventory.t) entry =
       | None ->
           Error (Report.error Type entry.name.pid_loc "Missing elaborated AU facade")
       end
-  | Proof_module _ | Proof_type _ | Proof_access_field _ ->
+  | Proof_module _ | Proof_module_type _ | Proof_type _ | Proof_access_field _ ->
       Report.unsupported entry.name.pid_loc
         (Printf.sprintf "A %s declaration in a module proof"
            (match entry.declaration with
@@ -697,6 +696,7 @@ let supported (source : Source.t) (inventory : Module_inventory.t) entry =
            | Proof_view _ -> "view"
            | Proof_action _ -> "action"
            | Proof_module _ -> "module"
+           | Proof_module_type _ -> "module type"
            | Proof_predicate _ | Proof_invariant _ | Proof_lemma _ -> "proof"))
 
 let declaration_namespace = function

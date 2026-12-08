@@ -88,6 +88,10 @@
     List.rev (List.rev current :: groups)
   let mk_proof d l = { proof_desc = d; proof_loc = mk_loc l }
 
+  let header_args args = List.filter_map (fun (arg, _, _) -> arg) args
+  let header_implicit args = List.filter_map (fun (_, implicit, _) -> implicit) args
+  let header_arg_types args = List.filter_map (fun (_, _, typed) -> typed) args
+
   let implicit_parameter kind (x, attribute, at, ty) =
     let x = match attribute with
       | None -> x
@@ -147,8 +151,9 @@
         raise (Syntax_error (at, "Duplicate [@atomic] contract name attribute"));
       add_attr x "atomic") x attributes
 
+  (* Arguments that only the contract's header states: raw or typed ones. *)
   let raw_arguments = List.exists (function
-    | Lvar id -> List.mem "raw" id.pid_attrs
+    | Lvar id -> List.mem "raw" id.pid_attrs || List.mem "typed" id.pid_attrs
     | Lunit _ | Lwild | Lghost _ -> false)
 
   let proof_value t = { proof_desc = Proof_value t; proof_loc = t.term_loc }
@@ -319,7 +324,7 @@
 %token ATOMIC_REQUIRES ATOMIC_ENSURES ATOMIC_RAISES RAISES COMMIT RETURNING TYPE VIEW LEFTBRC RIGHTBRC
 %token ACTION INITIALLY PERFORMS CONSUMES LINEARIZES LEADSTO CONTINUES WAIT ON HELPS AS PROOF AT
 %token LIST_SEGMENT GIVEN CALLBACK
-%token LEMMA RETURNS OF BEGIN END MODULE STRUCT FUN SET_OF_PREDICATE FRACTION WRITER RELEASE
+%token LEMMA RETURNS OF BEGIN END MODULE STRUCT SIG FUN SET_OF_PREDICATE FRACTION WRITER RELEASE
 
 (* Keywords *)
 
@@ -593,6 +598,10 @@ outline_body(steps):
 (* A proof clause leaves bare [=] for the following proof body. *)
 outline_clause:
 | CONTINUES lident {}
+| CALLBACK ret_name EQUAL boption(ATOMIC) header_app {}
+| CALLBACK header_initial header_arg+ {}
+| CALLBACK ATOMIC header_app {}
+| GIVEN lident pred_param* {}
 | REQUIRES proof_clause_term {}
 | ENSURES proof_clause_term {}
 | ATOMIC_REQUIRES proof_clause_term {}
@@ -672,7 +681,7 @@ anchor_nonident_token:
 | RAISES | COMMIT | RETURNING | TYPE | VIEW | ACTION | INITIALLY
 | PERFORMS | CONSUMES | LINEARIZES | LEADSTO | CONTINUES | WAIT | ON
 | HELPS | AS | PROOF | AT | LEMMA | RETURNS | OF
-| BEGIN | END | MODULE | STRUCT | FUN | SET_OF_PREDICATE | FRACTION | WRITER | RELEASE
+| BEGIN | END | MODULE | STRUCT | SIG | FUN | SET_OF_PREDICATE | FRACTION | WRITER | RELEASE
 | GIVEN | CALLBACK
 | ELSE | EXISTS | FALSE | FORALL | IF | IN | LET
 | REC | NONREC | MATCH | NOT | OLD | THEN | TRUE | WITH
@@ -722,6 +731,9 @@ proof_module_argument:
 
 proof_decl:
 | p = predicate_decl { Proof_predicate p }
+| MODULE TYPE n = uident EQUAL SIG items = proof_signature_item* END
+    { Proof_module_type { module_type_name = n; module_type_items = items;
+        module_type_loc = mk_loc $loc } }
 | MODULE n = uident EQUAL ds = proof_module_body
     { let ds, os = ds in
       Proof_module { module_name = n; module_parameters = [];
@@ -852,6 +864,15 @@ proof_decl:
 
 proof_module_body:
 | STRUCT items = proof_item* END { split_items items }
+;
+
+(* A member of a proof module type: an abstract type or a predicate, usually without a
+   body. *)
+proof_signature_item:
+| TYPE ps = loption(type_parameters) n = lident
+    { Signature_type { signature_type_name = n; signature_type_params = ps } }
+| p = predicate_decl
+    { Signature_predicate { signature_predicate = p; signature_predicate_loc = mk_loc $loc } }
 ;
 
 shared_field_owner:
@@ -1180,10 +1201,10 @@ header_app:
 | initial = header_initial nm=op_symbol arg2=plain_fun_arg
     { let id, attributes = initial in
       let nm = mk_id ~loc:(mk_loc $loc(nm)) nm in
-      nm, [(Some (Lvar (raw_binder id attributes)), None); (Some arg2, None)] }
+      nm, [(Some (Lvar (raw_binder id attributes)), None, None); (Some arg2, None, None)] }
 | arg1=header_nonvariable_arg nm=op_symbol arg2=plain_fun_arg
     { let nm = mk_id ~loc:(mk_loc $loc(nm)) nm in
-        nm, [(Some arg1, None); (Some arg2, None)] }
+        nm, [(Some arg1, None, None); (Some arg2, None, None)] }
 ;
 
 header_initial:
@@ -1201,13 +1222,16 @@ header_nonvariable_arg:
 header:
 | ret=ret_name EQUAL atomic=boption(ATOMIC) app = header_app
   { let nm, args = app in
-    atomic, { hd_name = nm; hd_ret = ret; hd_args = List.filter_map fst args; hd_implicit = List.filter_map snd args } }
+    atomic, { hd_name = nm; hd_ret = ret; hd_args = header_args args; hd_implicit = header_implicit args;
+      hd_arg_types = header_arg_types args } }
 | app = header_app
   { let nm, args = app in
-    false, { hd_name = nm; hd_ret = [ Lwild ]; hd_args = List.filter_map fst args; hd_implicit = List.filter_map snd args } }
+    false, { hd_name = nm; hd_ret = [ Lwild ]; hd_args = header_args args; hd_implicit = header_implicit args;
+      hd_arg_types = header_arg_types args } }
 | ATOMIC app = header_app
   { let nm, args = app in
-    true, { hd_name = nm; hd_ret = [ Lwild ]; hd_args = List.filter_map fst args; hd_implicit = List.filter_map snd args } }
+    true, { hd_name = nm; hd_ret = [ Lwild ]; hd_args = header_args args; hd_implicit = header_implicit args;
+      hd_arg_types = header_arg_types args } }
 ;
 
 binder_attribute:
@@ -1226,18 +1250,24 @@ fun_arg:
 | arg = plain_fun_arg { arg }
 | LEFTPAR id = lident attributes = binder_attribute+ RIGHTPAR
   { Lvar (raw_binder id attributes) }
+| LEFTPAR id = lident COLON typ RIGHTPAR
+  { Lvar (add_attr id "typed") }
 ;
 
 (* A header's argument: an explicit ghost one is [[x : t]], an implicit one
    [[x [@implicit] : t = e]] with an optional type and default. *)
 header_arg:
-| LEFTPAR RIGHTPAR { (Some (Lunit (mk_loc $loc)), None) }
-| id = lident attributes = binder_attribute* { (Some (Lvar (raw_binder id attributes)), None) }
+| LEFTPAR RIGHTPAR { (Some (Lunit (mk_loc $loc)), None, None) }
+| id = lident attributes = binder_attribute*
+  { (Some (Lvar (raw_binder id attributes)), None, None) }
 | LEFTPAR id = lident attributes = binder_attribute+ RIGHTPAR
-  { (Some (Lvar (raw_binder id attributes)), None) }
+  { (Some (Lvar (raw_binder id attributes)), None, None) }
+| LEFTPAR id = lident COLON ty = typ RIGHTPAR
+  { (Some (Lvar id), None, Some (id.pid_str, ty)) }
 | LEFTSQ id = lident attributes = binder_attribute* ty = preceded(COLON, typ)?
     default = preceded(EQUAL, term)? RIGHTSQ
-  { header_ghost id attributes ty default (mk_loc $loc) }
+  { let arg, implicit = header_ghost id attributes ty default (mk_loc $loc) in
+    (arg, implicit, None) }
 ;
 
 plain_fun_arg:
@@ -1246,7 +1276,10 @@ plain_fun_arg:
 | id = lident attributes = binder_attribute*
   { Lvar (raw_binder id attributes) }
 | LEFTSQ id=lident attributes = binder_attribute* COLON ty=typ RIGHTSQ
-  { Lghost (ghost_binder id attributes, ty) }
+  { (* An implicit parameter is the contract's, which declares it. *)
+    match attributes with
+    | [ ("implicit", _) ] -> Lwild
+    | _ -> Lghost (ghost_binder id attributes, ty) }
 ;
 
 ret_value:

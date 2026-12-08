@@ -11,6 +11,12 @@ the outer callback, and its choice names the outer function's given predicate.
   $ caravan --shh forward.ml
   Verification successful.
 
+A lambda calls the outer function's callback, and its choice names the outer
+function's given predicate, which the client's choice pins to a bound.
+
+  $ caravan --shh forward_lambda.ml
+  Verification successful.
+
 A callback clause names the outer function's whole list through a defaulted
 accumulator; the client's lambda bounds its count with a proof step.
 

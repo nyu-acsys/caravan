@@ -493,6 +493,13 @@ let predicate types ~shared ~ocaml_env ~preds ~spec_funcs ~proof_support ?declar
   let vars = List.map ~f:(fun (_, _, _, v) -> v) in
   let name = ident ~loc:l (Option.value declaration_name ~default:p.pred_name.pid_str) in
   match def with
+  | Abstract ->
+      let+ implicit = State.of_result (implicit_parameters p) in
+      let explicit, implicit = List.split_n params (List.length params - implicit) in
+      ( R.Callable.func ~loc:l
+          ~kind:(if p.pred_persistent then Inv else Pred)
+          ~formals:(vars explicit) ~returns:(vars implicit) name None,
+        [] )
   | Direct_invariant body ->
       let* body = quantified env body in
       let+ implicit = State.of_result (implicit_parameters p) in
@@ -965,9 +972,9 @@ let predicates (source : Source.t) inventory =
     all source.proof ~f:(function
       | S.Proof_predicate p ->
           Ok (Some (p.pred_name.pid_loc, p, Option.map p.pred_body ~f:(fun b -> Body b)))
-      | Proof_module _ | Proof_definition _ | Proof_state _ | Proof_action _
-      | Proof_lemma _ | Proof_type _ | Proof_resource _ | Proof_field _ | Proof_function _
-      | Proof_au _ | Proof_task _ | Proof_access_field _ ->
+      | Proof_module _ | Proof_module_type _ | Proof_definition _ | Proof_state _
+      | Proof_action _ | Proof_lemma _ | Proof_type _ | Proof_resource _ | Proof_field _
+      | Proof_function _ | Proof_au _ | Proof_task _ | Proof_access_field _ ->
           Ok None
       | Proof_invariant
           { inv_name; inv_params; inv_state = state, state_type; inv_body; inv_ancestry }
@@ -1069,7 +1076,7 @@ let predicates (source : Source.t) inventory =
                      (name p))
           | None -> error at "A view without an interface declaration"
           end
-      | Some (Body _ | Direct_invariant _) | None ->
+      | Some (Abstract | Body _ | Direct_invariant _) | None ->
           Source.ocaml_types source.env ~at (List.map p.pred_params ~f:snd)
     in
     let* _ = implicit_parameters p in
@@ -1096,7 +1103,7 @@ let predicates (source : Source.t) inventory =
   in
   let is_invariant = function
     | Direct_invariant _ | Invariant _ -> true
-    | Body _ | View _ -> false
+    | Abstract | Body _ | View _ -> false
   in
   let public x = List.exists declared ~f:(fun (_, p, _, _) -> String.equal (name p) x) in
   let intermediate x =
@@ -1478,13 +1485,12 @@ let generic_modules ?(universal = []) (source : Source.t) ~types ~functions inve
         let body = body_location group.representative.template in
         let explicit_proofs =
           List.exists annotations ~f:(fun annotation ->
-              let at = annotation.Annotation.loc in
-              at.loc_start.pos_cnum >= body.loc_start.pos_cnum
-              && at.loc_end.pos_cnum <= body.loc_end.pos_cnum
+              Declaration_scope.contains_in_source ~separate:source.separate_inputs body
+                annotation.Annotation.loc
               &&
               match Annotation.kind annotation with
-              | Contract | Loop | Manual | Scope | Ghost | Returns | Proof | Initially
-              | Initializes | Linearization ->
+              | Contract | Loop | Choices | Manual | Scope | Ghost | Returns | Proof
+              | Initially | Initializes | Linearization | Trusted ->
                   false
               | _ -> true)
         in
@@ -1577,6 +1583,7 @@ let scoped_predicate (binding : Proof_bindings.binding) =
                 field_scope = Some state_scope;
               }
         | View value -> View { value }
+        | Abstract -> Abstract
       in
       Some (p.pred_name.pid_loc, p, definition, binding.private_types)
   | Lemma _ | Function _ | Resource _ | Field _ | Atomic _ | Task _ | State _ | Action _

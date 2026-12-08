@@ -526,6 +526,46 @@ let library_files ~include_dirs file =
   |> List.stable_dedup ~compare:(fun f g ->
       String.compare Stdlib.Filename.(basename f) Stdlib.Filename.(basename g))
 
+(** The modules with a proof and no interface in [file]'s directory, then in
+    [include_dirs]: their implementations, not [file]'s own. *)
+let view_files ~include_dirs file =
+  let own = Stdlib.Filename.(remove_extension (basename file)) in
+  let in_dir dir =
+    List.filter_map
+      (List.sort (Array.to_list (Stdlib.Sys.readdir dir)) ~compare:String.compare)
+      ~f:(fun f ->
+        let base = Stdlib.Filename.remove_extension f in
+        let exists ext =
+          Stdlib.Sys.file_exists (Stdlib.Filename.concat dir (base ^ ext))
+        in
+        Option.some_if
+          (Stdlib.Filename.check_suffix f ".ml"
+          && (not (String.equal base own))
+          && exists proof_extension
+          && not (exists ".mli"))
+          (Stdlib.Filename.concat dir f))
+  in
+  List.concat_map (Stdlib.Filename.dirname file :: include_dirs) ~f:in_dir
+
+(** The view of the module [name] in [file], if it has spec functors. *)
+let load_view ~env ~name file =
+  let lexbuf = Lexing.from_string (Stdio.In_channel.read_all file) in
+  Location.init lexbuf file;
+  Location.input_name := file;
+  Lexer.init ();
+  let parsed = Includes.rewrite (Parse.implementation lexbuf) in
+  let* proof = companion_proof ~read:disk file in
+  match proof with
+  | None -> Ok None
+  | Some ((proof_file, proof_text) as proof) ->
+      let* contents = load_proof proof in
+      let* interface =
+        Module_views.view ~env ~proof_file ~proof_text parsed contents.declarations
+      in
+      Ok
+        (Option.map interface ~f:(fun interface ->
+             { Library_functors.name; file = proof_file; interface }))
+
 (** Imported mathematical declarations extend annotation environments only. *)
 let library_proof_scopes ~runtime_env env libraries =
   let* env, model_id, model_declaration =
@@ -820,11 +860,53 @@ let load ?(include_dirs = []) ?(discover_dependencies = true) ?(origin = Disk)
                  (Stdlib.Filename.basename left)
                  (Stdlib.Filename.basename right)))
         ~f:(fun file ->
-          ( String.capitalize Stdlib.Filename.(remove_extension (basename file)),
-            load_interface file ))
+          {
+            Library_functors.name =
+              String.capitalize Stdlib.Filename.(remove_extension (basename file));
+            file;
+            interface = load_interface file;
+          })
     in
+    let* text =
+      match read file with
+      | Some text -> Ok text
+      | None -> Error (Report.error Type (file_start file) ("No such file: " ^ file))
+    in
+    let lexbuf = Lexing.from_string text in
+    Location.init lexbuf file;
+    Location.input_name := file;
+    Lexer.init ();
+    let parsed = Includes.rewrite (Parse.implementation lexbuf) in
+    let scope = Declaration_scope.of_lexbuf ~file lexbuf in
+    let comments = Lexer.comments () in
+    let* views =
+      let used = List.map (Library_functors.used parsed) ~f:fst in
+      Result.all
+        (List.filter_map
+           (if on_disk then view_files ~include_dirs file else [])
+           ~f:(fun view ->
+             let name =
+               String.capitalize Stdlib.Filename.(remove_extension (basename view))
+             in
+             Option.some_if
+               (List.mem used name ~equal:String.equal
+               && not
+                    (List.exists libraries ~f:(fun library ->
+                         String.equal library.Library_functors.name name)))
+               (load_view ~env ~name view)))
+    in
+    Location.input_name := file;
+    let libraries = libraries @ List.filter_opt views in
+    let* libraries, parsed, functor_proofs, functor_comments, functor_inputs =
+      Library_functors.synthesize libraries parsed
+    in
+    let own_comments = comments in
+    let comments = comments @ functor_comments in
     let* libraries =
-      Interface_dependencies.order libraries ~name:fst
+      Interface_dependencies.order
+        (List.map libraries ~f:(fun library ->
+             (library.Library_functors.name, library.interface)))
+        ~name:fst
         ~signature:(fun (_, interface) -> interface.signature)
         ~at:(fun (_, interface) -> interface.scope.location)
     in
@@ -856,21 +938,25 @@ let load ?(include_dirs = []) ?(discover_dependencies = true) ?(origin = Disk)
             { library_name; library_id; library; library_proof = None } :: libraries ))
     in
     let libraries = standard_libraries @ List.rev libraries in
-    let* text =
-      match read file with
-      | Some text -> Ok text
-      | None -> Error (Report.error Type (file_start file) ("No such file: " ^ file))
-    in
-    let lexbuf = Lexing.from_string text in
-    Location.init lexbuf file;
-    Location.input_name := file;
-    Lexer.init ();
-    let parsed = Includes.rewrite (Parse.implementation lexbuf) in
-    let scope = Declaration_scope.of_lexbuf ~file lexbuf in
-    let comments = Lexer.comments () in
     Env.set_current_unit
       (Unit_info.make ~check_modname:false ~source_file:file Impl
          (Stdlib.Filename.remove_extension file));
+    let* proof_file = companion_proof ~read file in
+    let* proof_file_contents =
+      Option.value_map proof_file
+        ~default:(Ok { S.declarations = []; outlines = [] })
+        ~f:load_proof
+    in
+    let proof_text = Option.value_map proof_file ~default:"" ~f:snd in
+    let spec_contracts =
+      Spec_functors.spec_contracts parsed proof_file_contents.declarations
+    in
+    let* parsed, declarations =
+      Spec_functors.synthesize ~env ~proof_text parsed proof_file_contents.declarations
+    in
+    let proof_file_contents =
+      { proof_file_contents with declarations = functor_proofs @ declarations }
+    in
     let interface_env = env in
     let typed, signature, _, _, env = Typemod.type_structure env parsed in
     let runtime_env = env in
@@ -940,13 +1026,8 @@ let load ?(include_dirs = []) ?(discover_dependencies = true) ?(origin = Disk)
           interface.interface_comments)
       @ List.concat_map libraries ~f:(fun library -> library.library.interface_comments)
     in
-    let* proof_file = companion_proof ~read file in
-    let proof =
-      Option.value_map proof_file
-        ~default:(Ok { S.declarations = []; outlines = [] })
-        ~f:load_proof
-    in
-    Result.bind proof ~f:(fun ({ S.declarations = proof; _ } as proof_file_contents) ->
+    Result.bind (Ok proof_file_contents)
+      ~f:(fun ({ S.declarations = proof; _ } as proof_file_contents) ->
         let* outline_annotations =
           match proof_file with
           | None -> Ok []
@@ -954,6 +1035,13 @@ let load ?(include_dirs = []) ?(discover_dependencies = true) ?(origin = Disk)
               Outline.annotations ~proof_text:(snd proof_file) ~structure:parsed
                 ~annotations:(Annotation.of_comments comments)
                 proof_file_contents
+        in
+        let outline_annotations =
+          outline_annotations @ Spec_functors.signature_annotations ~proof_text proof
+        in
+        let* () =
+          Spec_functors.check_typed_parameters ~contracts:spec_contracts
+            (Annotation.of_comments own_comments @ outline_annotations)
         in
         let* env, _, _, _, _, _ = Proof_types.elaborate_proof_types env interface [] in
         let* signature_resources =
@@ -1432,6 +1520,8 @@ let load ?(include_dirs = []) ?(discover_dependencies = true) ?(origin = Disk)
                 libraries;
                 project_dependencies = project.dependencies;
                 proof_file = Option.map proof_file ~f:fst;
+                separate_inputs =
+                  Option.to_list (Option.map proof_file ~f:fst) @ functor_inputs;
                 spec_bindings = specification_bindings runtime_env env;
               }))
   with exn -> (

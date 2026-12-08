@@ -103,6 +103,9 @@ type header = {
   hd_args : labelled_arg list;
   hd_implicit : implicit_param list;
       (** The declared implicit ghost parameters: [[seen [@implicit] : t = e]]. *)
+  hd_arg_types : (string * pty) list;
+      (** The declared types of explicit parameters, [(l : I.elt t)], which a spec
+          functor's proof gives to instantiate the function's type variables. *)
 }
 
 and implicit_param = {
@@ -521,7 +524,22 @@ type helped_result = {
 }
 (** The result with which an action commits the calls it helps. *)
 
+(** A member of a proof module type. *)
+type proof_signature_item =
+  | Signature_type of { signature_type_name : id; signature_type_params : id list }
+  | Signature_predicate of {
+      signature_predicate : predicate;
+      signature_predicate_loc : Location.t;
+    }
+
 type proof_decl =
+  | Proof_module_type of {
+      module_type_name : id;
+      module_type_items : proof_signature_item list;
+      module_type_loc : Location.t;
+    }
+      (** The signature of a spec functor's parameter,
+          [module type INV = sig type key predicate inv (k : key) (x : int) end]. *)
   | Proof_module of {
       module_name : id;
       module_parameters : proof_module_parameter list;
