@@ -584,6 +584,7 @@ let predicate types ~shared ~ocaml_env ~preds ~spec_funcs ~proof_support ?declar
                   (var j)))
         in
         let position = R.Expr.index ~loc:l index (var c) in
+        let entry = R.Expr.index ~loc:l entries position in
         let entry_env =
           {
             (bind state_env i.S.pid_str (Value position)) with
@@ -604,9 +605,8 @@ let predicate types ~shared ~ocaml_env ~preds ~spec_funcs ~proof_support ?declar
           | None -> State.of_result (error at "Entries owned by index are atomics")
         in
         let owned =
-          (* No trigger: one on the index map loops with the positions' trigger, through
-             the next entry that an entry's value names. *)
-          R.Expr.forall ~loc:l
+          (* A membership lookup anchors the chunk at its own entry. *)
+          R.Expr.forall ~loc:l ~triggers:[ [ entry ] ]
             [ R.Var.make ~loc:l (ident ~loc:l c) elt_typ ]
             (bin Impl
                (bin And
@@ -614,7 +614,7 @@ let predicate types ~shared ~ocaml_env ~preds ~spec_funcs ~proof_support ?declar
                      (bin And
                         (bin Leq (R.Expr.int ~loc:l 0) position)
                         (bin Lt position (length entries)))
-                     (bin Eq (R.Expr.index ~loc:l entries position) (var c)))
+                     (bin Eq entry (var c)))
                   guard)
                (R.Expr.own ~loc:l
                   [ R.Expr.field ~loc:l (var c) (qualified_name ~loc:l field); value ]))
