@@ -38,8 +38,14 @@ let collect ~family_plan ~operation_types ~procedure_name ~given ~resolve ~conte
         | Some operation -> Ok operation
         | None -> unsupported at "A task facade for an imported or unavailable operation"
       in
+      (* A facade made for a spawn: the spawn's choices are the alternative. *)
+      let made = Spawn_lifting.is_made_task task.task_name in
       let* () =
         match operation.contract with
+        | None when made ->
+            error at
+              "The spawned function has no contract: give it one, or choose given pre \
+               and given post r at the spawn"
         | None -> error at "A task facade requires an explicit operation contract"
         | Some contract
           when contract.atomic
@@ -47,7 +53,11 @@ let collect ~family_plan ~operation_types ~procedure_name ~given ~resolve ~conte
                     (List.is_empty contract.atomic_requires
                     && List.is_empty contract.atomic_ensures
                     && List.is_empty contract.atomic_raises) ->
-            unsupported at "A task facade for a logically atomic contract"
+            if made then
+              unsupported at
+                "A spawned function with a logically atomic contract, without choices at \
+                 the spawn"
+            else unsupported at "A task facade for a logically atomic contract"
         | Some _ -> Ok ()
       in
       let* () =

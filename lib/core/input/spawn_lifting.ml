@@ -16,6 +16,11 @@ let prefix = "caravan_spawn_"
 (** Whether [procedure], a Raven procedure's name, is a lifted spawned lambda. *)
 let is_lifted procedure = String.is_substring procedure ~substring:prefix
 
+(** The prefix of the facades made for spawned functions without one. *)
+let task_prefix = "Caravan_task_"
+
+let is_made_task name = String.is_prefix name ~prefix:task_prefix
+
 type enclosing = { module_name : string; parameters : S.proof_module_parameter list }
 (** A source module enclosing a spawn: its name, and its parameters as a proof module's.
 *)
@@ -546,8 +551,10 @@ let lift_all ~env ~text ~proof_text ~comments (structure : Parsetree.structure)
             in
             ( modules,
               S.Proof_task
-                { task_name = S.mk_id ~loc ("Task_" ^ name); task_operation = operation }
-            ))
+                {
+                  task_name = S.mk_id ~loc (task_prefix ^ name);
+                  task_operation = operation;
+                } ))
       in
       (* Lambdas other than a call of a function with simple arguments, or with choices,
          are lifted; other closures are left to the spawn's translation. *)

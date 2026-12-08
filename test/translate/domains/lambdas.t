@@ -58,3 +58,11 @@ A task chosen at run time is not supported.
 
   $ caravan --shh dynamic_spawn.ml 2>&1 | grep 'Error:'
   Unsupported Error: A dynamically selected domain task is not supported yet.
+
+A spawned function without a contract needs one, or choices at the spawn.
+
+  $ caravan --shh uncontracted_spawn.ml 2>&1 | grep 'Error:'
+  Type Error: The spawned function has no contract: give it one, or choose given pre and given post r at the spawn.
+
+  $ caravan --shh uncontracted_chosen.ml
+  Verification successful.
