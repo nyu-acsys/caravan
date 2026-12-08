@@ -23,8 +23,6 @@ proof result = workload job
   ensures Total.visible Ghost.self job total && result === total =
   at (job.total) Ghost.frozen_scope (fun read -> let result = read () in result)
 
-module Reader = Ghost.Task (struct let operation = workload end)
-
 proof result = client total ensures result === total = ()
 
 proof channel, [published : Ghost.t set] = publish [total : int] job

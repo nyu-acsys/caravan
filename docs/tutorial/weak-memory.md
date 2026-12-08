@@ -66,9 +66,9 @@ The contracts state which ownership each function needs and returns:
 
 <<< ../examples/owned_job.mlp{proof}
 
-`Ghost.Task` attaches a contract to the function that the worker runs, here
-`inspect`. `Domain.spawn` transfers the resources that this contract requires to
-the worker, and `Domain.join` returns what it ensures. Until the join, the parent
+The worker runs `inspect`, so its contract is the task's. `Domain.spawn`
+transfers the resources that this contract requires to the worker, and
+`Domain.join` returns what it ensures. Until the join, the parent
 no longer owns `job.work`, so it can neither read nor change it. If several
 domains only need to read a field, they can instead share fractions of its
 ownership. None of this needs any weak-memory annotation.

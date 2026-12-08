@@ -107,7 +107,6 @@ proof produce [mutex : Mutex.t] [condition : Condition.t] stack
     Atomic_stack.contents stack [42; 17]) =
   at (Atomic_stack.push stack 17) (fun invoke -> let result = invoke (mutex, condition) in result);
   at (Atomic_stack.push stack 42) (fun invoke -> let result = invoke (mutex, condition) in result)
-module Producer = Ghost.Task(struct let operation = produce end)
 
 proof result = handoff () ensures (result === (42, 17)) =
   let handles = at (let stack = Atomic_stack.make ()) (fun invoke ->

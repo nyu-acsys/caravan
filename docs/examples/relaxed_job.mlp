@@ -67,8 +67,6 @@ proof finish job
   ensures Total.visible Ghost.self job limit && progress job limit =
   at (set_completed job total) (fun store -> let result = store limit in result)
 
-module Worker = Ghost.Task (struct let operation = finish end)
-
 proof result = client total
   opens {Total.frozen; progress}
   requires total >= 0

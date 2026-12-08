@@ -112,18 +112,40 @@ embedded in a proposition.
 
 ## Domain tasks {#sec:domain-tasks}
 
-Declare a facade in the companion `.mlp` file for each operation to run in a
-domain:
+A domain runs the task that `Domain.spawn` receives. `Domain.join domain` returns
+its result with what its contract ensures, or propagates an exception it raises
+with its exceptional postcondition.
+
+When the task calls a function with a contract, as `Domain.spawn (fun () -> work cell)`
+or `Domain.spawn work` do, that contract is the task's: the spawn transfers the
+resources its precondition requires. Any other lambda gets its contract from choices
+at the spawn, written in the companion proof or in a comment after the call:
+
+```proof
+proof client () =
+  at (Domain.spawn (fun () -> cell := !cell + 1; !cell * 2))
+    given pre = own cell.contents 7
+    given post r = own cell.contents 8 && r = 16
+```
+
+`pre` is what the task starts from, and `post r` what it ends with, with its result
+`r`. `given abort e` states what holds when it raises `e`; without that choice, the
+task may not raise. The choices can name the caller's variables, and its ghost values
+when `pre`'s resources determine them, as `n` in `own cell.contents n`. Proof steps can
+select code inside the lambda, and `at (fun () -> ...) on return` adds one at its end.
+
+A handle that crosses a function boundary needs a name for its task. Declare a facade
+for the operation in the companion `.mlp` file:
 
 ```proof
 module Job = Ghost.Task (struct let operation = work end)
 ```
 
-The operation needs an ordinary, explicit contract. A call such as
-`Domain.spawn (fun () -> work cell)` transfers that contract's precondition to
-the task. `Domain.join domain` recovers its normal postcondition or propagates a
-declared exception with its exceptional postcondition. A named unit operation
-can also be passed directly: `Domain.spawn work`.
+The spatial predicate `Job.handle domain cell` records the right to join this
+task with captured argument `cell`. Use it in contracts when passing handles
+between functions. Handles may be aliased, but the resource can be consumed only
+once. OCaml itself allows repeated joins; the current verification contract
+supports one resource-recovering join.
 
 Tasks and their callers may be polymorphic. Type arguments are inferred from the
 call and carried by the handle resource, including type parameters that occur only
@@ -140,12 +162,6 @@ applications keep their completion resources distinct. Facades respect the funct
 result's signature boundary. This uses the shared generic translation; applications
 that require an unsupported specialized proof body are rejected explicitly.
 
-The spatial predicate `Job.handle domain cell` records the right to join this
-task with captured argument `cell`. Use it in contracts when passing handles
-between functions. Handles may be aliased, but the resource can be consumed only
-once. OCaml itself allows repeated joins; the current verification contract
-supports one resource-recovering join.
-
 Task operations may also declare ghost inputs and results. A `Ghost.scope` attached
 to `Domain.spawn` supplies the ghost inputs, using the same syntax as a checked
 procedure call. The handle stores these inputs together with inferred precondition
@@ -157,11 +173,9 @@ precondition witnesses remain implicit. Past-fact witnesses follow the same tran
 precondition snapshots are captured at spawn, and returned facts are recovered at
 join.
 
-Inline thunks must call a known task with captured values or constants. Put
-computed arguments and more elaborate child code in a separately verified task;
-Caravan does not move their effects into the parent. Logically atomic task
-contracts are not yet supported. Joins need enough information to select a unique
-task facade, from the handle's origin or its contract.
+Logically atomic task contracts are not yet supported. Joins need enough information
+to select a unique task, from the handle's origin or its contract. In a functor body,
+a lambda whose task owns fields of the values it captures is not yet supported.
 
 With a Mutex facade present, each spawned task receives a fresh execution owner
 and an empty held-lock set. Implicit owner and held-set names in the worker's
