@@ -130,3 +130,22 @@ test('specification categories follow Raven concepts without changing host OCaml
   has(host, 'val', 'keyword.other.ocaml');
   lacks(host, 'requires', 'keyword.other.caravan');
 });
+
+test('contextual words, built-in predicates, and attributes are highlighted', async () => {
+  const lines = tokenize(await grammar('source.caravan.proof'),
+    'at (f x) on return own r.contents v\nwith carried total given inv seen = owner\nlist_segment cells over cell_at\nat (create ()) initializes x [k [@implicit] : int]');
+  has(lines[0], 'return', 'keyword.other.caravan');
+  has(lines[0], 'own', 'support.function.caravan');
+  has(lines[1], 'carried', 'keyword.other.caravan');
+  has(lines[1], 'given', 'keyword.other.caravan');
+  lacks(lines[1], 'owner', 'support.function.caravan');
+  has(lines[2], 'list_segment', 'storage.type.caravan');
+  has(lines[2], 'over', 'keyword.other.caravan');
+  has(lines[3], 'initializes', 'keyword.other.caravan');
+  has(lines[3], 'implicit', 'entity.other.attribute-name.caravan');
+  const [plain] = tokenize(await grammar('source.caravan.proof'), 'let return = carried over');
+  for (const word of ['return', 'carried', 'over']) lacks(plain, word, 'keyword.other.caravan');
+  const ocamlLines = tokenize(await grammar('source.ocaml'), 'let f x = x\n(*@ trusted *)\nlet manual = 1');
+  has(ocamlLines[1], 'trusted', 'keyword.other.caravan');
+  lacks(ocamlLines[2], 'manual', 'keyword.other.caravan');
+});

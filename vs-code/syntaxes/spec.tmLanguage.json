@@ -12,6 +12,12 @@
       "include": "#character"
     },
     {
+      "include": "#attribute"
+    },
+    {
+      "include": "#contextual"
+    },
+    {
       "include": "#keywords"
     },
     {
@@ -28,7 +34,7 @@
     },
     {
       "name": "support.function.caravan",
-      "match": "(?<![A-Za-z0-9_'])(?:~fraction|Set\\.of_predicate)(?![A-Za-z0-9_'])"
+      "match": "(?<![A-Za-z0-9_'])(?:~fraction|Set\\.of_predicate|own)(?![A-Za-z0-9_'])"
     },
     {
       "name": "keyword.operator.caravan",
@@ -44,11 +50,11 @@
         },
         {
           "name": "keyword.other.caravan",
-          "match": "(?<![A-Za-z0-9_'])\\b(?:ensures|requires|opens|returns|returning|raises|atomic|invariant|variant|initially|consumes|continues|helps|on|wait|linearizes|performs)(?![A-Za-z0-9_'])"
+          "match": "(?<![A-Za-z0-9_'])\\b(?:ensures|requires|opens|returns|returning|raises|atomic|invariant|variant|initially|consumes|continues|helps|on|wait|linearizes|performs|callback|given)(?![A-Za-z0-9_'])"
         },
         {
           "name": "storage.type.caravan",
-          "match": "(?<![A-Za-z0-9_'])\\b(?:action|lemma|list_segment|module|type|predicate|proof|view|struct)(?![A-Za-z0-9_'])"
+          "match": "(?<![A-Za-z0-9_'])\\b(?:action|lemma|list_segment|module|type|predicate|proof|view|struct|sig)(?![A-Za-z0-9_'])"
         },
         {
           "name": "storage.modifier.caravan",
@@ -82,6 +88,66 @@
       "patterns": [
         {
           "include": "#comment"
+        }
+      ]
+    },
+    "attribute": {
+      "name": "meta.attribute.caravan",
+      "match": "(\\[@)\\s*([a-z_][A-Za-z0-9_.]*)",
+      "captures": {
+        "1": {
+          "name": "punctuation.definition.attribute.caravan"
+        },
+        "2": {
+          "name": "entity.other.attribute-name.caravan"
+        }
+      }
+    },
+    "contextual": {
+      "patterns": [
+        {
+          "match": "(?<![A-Za-z0-9_'])(on)\\s+(return)(?![A-Za-z0-9_'])",
+          "captures": {
+            "1": {
+              "name": "keyword.other.caravan"
+            },
+            "2": {
+              "name": "keyword.other.caravan"
+            }
+          }
+        },
+        {
+          "match": "(?<![A-Za-z0-9_'])(with)\\s+(carried)(?![A-Za-z0-9_'])",
+          "captures": {
+            "1": {
+              "name": "keyword.control.caravan"
+            },
+            "2": {
+              "name": "keyword.other.caravan"
+            }
+          }
+        },
+        {
+          "match": "(?<![A-Za-z0-9_'])(list_segment)(?![A-Za-z0-9_'])(.*?)(?<![A-Za-z0-9_'])(over)(?![A-Za-z0-9_'])",
+          "captures": {
+            "1": {
+              "name": "storage.type.caravan"
+            },
+            "2": {
+              "patterns": [
+                {
+                  "include": "$self"
+                }
+              ]
+            },
+            "3": {
+              "name": "keyword.other.caravan"
+            }
+          }
+        },
+        {
+          "name": "keyword.other.caravan",
+          "match": "(?<![A-Za-z0-9_'])(?:initializes)(?![A-Za-z0-9_'])"
         }
       ]
     }
