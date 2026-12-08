@@ -40,10 +40,20 @@ proof count values =
         Stdlib_model.List.append_assoc seen [ x ] rest;
         Stdlib_model.List.length_append seen remaining
 
+(* The callee's split of the list is existential, so the clients need this lemma
+   applied automatically. *)
+lemma [@auto] mem_append (item : int) (first : int list) (second : int list)
+  ensures [List.mem item (first @ second)].
+    (List.mem item (first @ second) = (List.mem item first || List.mem item second))
+  variant first =
+  match first with
+  | [] -> ()
+  | _ :: tail -> mem_append item tail second
+
 proof has_zero values =
   at (List.exists (fun value -> value = 0) values)
     given inv seen remaining found =
-      seen @ remaining === values && (found -> seen <> []);
+      seen @ remaining === values && found = List.mem 0 seen;
   at (fun value -> value = 0) on return
     match xs with
     | [] -> ()
@@ -52,7 +62,7 @@ proof has_zero values =
 proof none_zero values =
   at (List.for_all (fun value -> value <> 0) values)
     given inv seen remaining holds =
-      seen @ remaining === values && (seen = [] -> holds);
+      seen @ remaining === values && holds = not (List.mem 0 seen);
   at (fun value -> value <> 0) on return
     match xs with
     | [] -> ()

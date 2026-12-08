@@ -47,11 +47,11 @@ let count (values : int list) =
 
 let has_zero (values : int list) = List.exists (fun value -> value = 0) values
 (*@ result = has_zero values
-    ensures result -> values <> [] *)
+    ensures result = List.mem 0 values *)
 
 let none_zero (values : int list) = List.for_all (fun value -> value <> 0) values
 (*@ result = none_zero values
-    ensures values = [] -> result *)
+    ensures result = not (List.mem 0 values) *)
 
 let restore (cell : int ref) =
   Fun.protect
