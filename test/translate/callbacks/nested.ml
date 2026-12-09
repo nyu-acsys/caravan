@@ -1,5 +1,6 @@
-(* A callback that takes a callback: the worker passes a lambda for the nested callback,
-   and the client passes a named function with a callback of its own. *)
+(* A callback that takes a callback: the worker passes a lambda for the nested callback.
+   Clients pass a named function, which names its callback differently, a lambda capturing
+   a variable, and a lambda forwarding its callback to the named function. *)
 let run (h : (int -> unit) -> unit) = h (fun x -> assert (x > 0))
 (*@ run h
     callback () = h k begin
@@ -7,12 +8,18 @@ let run (h : (int -> unit) -> unit) = h (fun x -> assert (x > 0))
         requires x > 0
     end *)
 
-let twice (k : int -> unit) =
-  k 1;
-  k 2
-(*@ twice k
-    callback () = k x
-      requires x > 0 *)
+let twice (f : int -> unit) =
+  f 1;
+  f 2
+(*@ twice f
+    callback () = f y
+      requires y > 0 *)
 
-let client () = run twice
-(*@ client () *)
+let named () = run twice
+(*@ named () *)
+
+let capturing (n : int) = run (fun g -> if n > 0 then g n)
+(*@ capturing n *)
+
+let forwarding () = run (fun g -> twice g)
+(*@ forwarding () *)

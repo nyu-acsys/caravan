@@ -781,10 +781,38 @@ let carried_parameters choices (clause : S.contract) =
   carried_bindings choices ~chosen:(fun choice ->
       List.mem mentioned choice.S.choice_name.pid_str ~equal:String.equal)
 
+(** [nested], a nested clause of [clause], headed by the parameter of [own] at the
+    position of its head among [clause]'s arguments. *)
+let headed_by ~(clause : S.contract) ~own (nested : S.callback) =
+  let arguments = Option.value_map clause.header ~default:[] ~f:(fun h -> h.S.hd_args) in
+  let rename (h : S.header) =
+    match
+      List.findi arguments ~f:(fun _ argument ->
+          match argument with
+          | S.Lvar x -> String.equal x.pid_str h.hd_name.pid_str
+          | _ -> false)
+    with
+    | Some (i, _) ->
+        begin match List.nth own i with
+        | Some (Some x) -> { h with hd_name = { h.hd_name with pid_str = x } }
+        | Some None | None -> h
+        end
+    | None -> h
+  in
+  {
+    nested with
+    callback_contract =
+      {
+        nested.callback_contract with
+        header = Option.map nested.callback_contract.header ~f:rename;
+      };
+  }
+
 (** The contract of the lambda lifted to [name] for the callback clause [clause], its
-    captured variables [captured] first. *)
-let lifted_contract ~name ~captured ?(outer_implicit = []) ~parameters ~given ~bindings
-    ~(choices : S.callback_choices) (clause : S.contract) =
+    captured variables [captured] first. The nested clauses of [clause] are headed by the
+    lambda's own parameters [own], in order, by their names if they are variables. *)
+let lifted_contract ~name ~captured ?(outer_implicit = []) ~own ~parameters ~given
+    ~bindings ~(choices : S.callback_choices) (clause : S.contract) =
   let outer_names =
     List.map outer_implicit ~f:(fun (p : S.implicit_param) -> p.implicit_name.pid_str)
   in
@@ -905,5 +933,5 @@ let lifted_contract ~name ~captured ?(outer_implicit = []) ~parameters ~given ~b
       atomic_ensures = terms clause.atomic_ensures;
       raises = List.map clause.raises ~f:(fun (p, t) -> (p, Option.map t ~f:substitute));
       given = [];
-      callbacks = [];
+      callbacks = List.map clause.callbacks ~f:(headed_by ~clause ~own);
     }

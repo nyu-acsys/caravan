@@ -2354,9 +2354,16 @@ and closure_application ?callback ctx (e : Typedtree.expression) path
         in
         (* A callback with nested callbacks takes a function with a worker of its own. *)
         let* target_worker =
-          match argument.exp_desc with
+          let target_path =
+            match argument.exp_desc with
+            | Texp_function _ -> Some (Callback_lifting.lambda_path argument)
+            | Texp_ident (target_path, _, _) when Option.is_some (function_of argument) ->
+                Some target_path
+            | _ -> None
+          in
+          match target_path with
           | _ when not nested -> State.return None
-          | Texp_ident (target_path, _, _) when Option.is_some (function_of argument) ->
+          | Some target_path ->
               begin match
                 Path_bindings.find ctx.given.polymorphic_functions target_path
               with
@@ -2371,8 +2378,8 @@ and closure_application ?callback ctx (e : Typedtree.expression) path
           | _ ->
               State.of_result
                 (unsupported argument.exp_loc
-                   "A callback argument other than a named function for a callback with \
-                    nested callbacks")
+                   "A callback argument other than a lambda or a named function for a \
+                    callback with nested callbacks")
         in
         (* A lambda is lifted; a named function or partial application is called. *)
         let* procedure, captured, forwarded =

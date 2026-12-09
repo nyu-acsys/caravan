@@ -707,7 +707,13 @@ let lift_lambda ~source ~(outer : func) ~outer_bound annotations
   let contract =
     Callback_lifting.lifted_contract ~name:(Ident.name id)
       ~captured:(List.map captured ~f:Ident.name)
-      ~outer_implicit ~parameters
+      ~outer_implicit
+      ~own:
+        (List.map params ~f:(fun p ->
+             match p.Typedtree.fp_kind with
+             | Tparam_pat { pat_desc = Tpat_var (x, _, _); _ } -> Some (Ident.name x)
+             | Tparam_pat _ | Tparam_optional_default _ -> None))
+      ~parameters
       ~given:(Option.value_map callee.callee_contract ~default:[] ~f:(fun c -> c.S.given))
       ~bindings ~choices clause_contract
   in
@@ -3181,9 +3187,9 @@ let rec callback_interface ~(given : inputs) ~(contract : S.contract option)
 (** In the functor member at [functor_path] of a closure module, which a callback with
     nested callbacks is, the instance of the passed function's worker [target] at an
     adapter of the member's parameter, the closure module of [nested]'s callbacks, to
-    [target]'s interface. *)
-let nested_adapter ~(given : inputs) ~at ~functor_path (nested : Polymorphic_functions.t)
-    (target : Polymorphic_functions.t) =
+    [target]'s interface. The target takes [offset] captured values first. *)
+let nested_adapter ~(given : inputs) ~at ~functor_path ~offset
+    (nested : Polymorphic_functions.t) (target : Polymorphic_functions.t) =
   let open State.Syntax in
   let l = loc at in
   let member path x = String.concat ~sep:"." (path @ [ x ]) in
@@ -3197,7 +3203,7 @@ let nested_adapter ~(given : inputs) ~at ~functor_path (nested : Polymorphic_fun
     match List.zip (by_position target.callbacks) (by_position nested.callbacks) with
     | Ok pairs
       when List.for_all pairs ~f:(fun (t, n) ->
-               t.Polymorphic_functions.callback_position = n.callback_position)
+               t.Polymorphic_functions.callback_position = n.callback_position + offset)
            && List.is_empty target.scheme.variables
            && List.is_empty target.given_predicates
            && not target.carries ->
@@ -3502,12 +3508,20 @@ let closure_module ~(given : inputs) (request : closure_request) =
         let* nested_members =
           match (nested, lambda.lambda_worker) with
           | None, _ -> State.return None
-          | Some nested, Some target ->
-              let+ members = nested_adapter ~given ~at ~functor_path nested target in
+          | Some nested, target ->
+              let* target =
+                State.of_result
+                  (Report.expect ~at
+                     "The worker of a function passed for a callback with nested \
+                      callbacks"
+                     target)
+              in
+              let+ members =
+                nested_adapter ~given ~at ~functor_path
+                  ~offset:(List.length lambda.lambda_captured)
+                  nested target
+              in
               Some (nested, members)
-          | Some _, None ->
-              State.of_result
-                (unsupported at "A lambda for a callback with nested callbacks")
         in
         let local_ctx =
           match nested_members with
@@ -3630,9 +3644,8 @@ let closure_module ~(given : inputs) (request : closure_request) =
           if not lambda.lambda_forwarded then
             (* The lifted lambda takes the carried names as its first implicit ones. *)
             let+ body =
-              forwarding_body ~leading:carried ~targets ~at ~self:name
-                ~target:lambda.lambda_procedure ~result ~atomic:(S.is_atomic contract)
-                forwarded
+              forwarding_body ~leading:carried ~targets ~at ~self:name ~target:procedure
+                ~result ~atomic:(S.is_atomic contract) forwarded
             in
             body @ outcome
           else

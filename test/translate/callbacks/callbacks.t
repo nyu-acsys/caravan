@@ -259,21 +259,33 @@ clause names are fixed for the call, and its update binds only its own.
 
 A callback takes a callback: its closure module has a functor member over the closure
 module of the nested callback's arguments, which the client implements by applying the
-passed function's worker to an adapter.
+worker of the passed function, named or lambda, to an adapter.
 
   $ caravan --shh nested.ml
   Verification successful.
 
-The passed function calls its callback with a value that the nested clause does not
+The passed functions call their callback with values that the nested clause does not
 admit.
 
   $ caravan --shh nested_fail.ml
-  [Error] File "nested_fail.ml", line 14, columns 16-25:
-  14 | let client () = run twice
-                       ^^^^^^^^^
+  [Warning] File "nested_fail.ml", line 4, columns 0-65:
+  4 | let run (h : (int -> unit) -> unit) = h (fun x -> assert (x > 0))
+      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  Warning: run is trusted: its contract is assumed, not verified.
+  [Error] File "nested_fail.ml", line 16, columns 15-24:
+  16 | let named () = run twice
+                      ^^^^^^^^^
   Verification Error: A precondition may not hold for this call.
-  File "nested_fail.ml", line 7, columns 17-22:
-  7 |         requires x > 0
+  File "nested_fail.ml", line 8, columns 17-22:
+  8 |         requires x > 0
+                       ^^^^^
+  Related Location: This assertion may not hold.
+  [Error] File "nested_fail.ml", line 19, columns 52-55:
+  19 | let lambda (n : int) = run (fun g -> if n >= 0 then g n)
+                                                           ^^^
+  Verification Error: A precondition may not hold for this call.
+  File "nested_fail.ml", line 8, columns 17-22:
+  8 |         requires x > 0
                        ^^^^^
   Related Location: This assertion may not hold.
   [1]
