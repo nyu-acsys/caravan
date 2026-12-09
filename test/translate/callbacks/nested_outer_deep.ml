@@ -1,5 +1,6 @@
-(* A clause nested more than one level deep may not yet name the enclosing function's
-   values. *)
+(* A clause nested two levels deep that names a parameter of the enclosing function: the
+   worker's lambda for the middle callback captures it, and passes it on to the inner
+   callback, which the client's lambda takes it through. *)
 let run (bound : int) (h : ((int -> unit) -> unit) -> unit) =
   h (fun k -> if 1 < bound then k 1)
 (*@ run bound h

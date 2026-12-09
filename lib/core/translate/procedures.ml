@@ -2511,7 +2511,8 @@ let proc ~given ~past_structures ~proc_name ~pure ?declaration_name ?pure_name (
                        (var raven :: carried) @ List.take execution.arguments 1 )
                | _ -> None)))
   in
-  (* A worker requires its tied implicit parameters to agree with its closures. *)
+  (* A worker requires its tied implicit parameters, or the variables a lifted lambda
+     captures for them, to agree with its closures. *)
   let requires =
     match given.current_polymorphic with
     | Some worker when Ident.same worker.id f.id ->
@@ -2523,13 +2524,20 @@ let proc ~given ~past_structures ~proc_name ~pure ?declaration_name ?pure_name (
                 List.filter_map
                   (Callback_lifting.tied_implicits callback.callback_contract)
                   ~f:(fun (x, _) ->
+                    let captured =
+                      List.find_map formals ~f:(function
+                        | Some (y, raven), _, _ when String.equal x y -> Some raven
+                        | _ -> None)
+                    in
                     List.find_map implicit_decls ~f:(fun (y, raven, _, _) ->
-                        Option.some_if (String.equal x y)
-                          (tie ~loc:l
-                             ~member:
-                               (Polymorphic_functions.closure_member worker
-                                  (Polymorphic_functions.tie_member callback x))
-                             (var environment) (var raven))))
+                        Option.some_if (String.equal x y) raven)
+                    |> Option.first_some captured
+                    |> Option.map ~f:(fun raven ->
+                        tie ~loc:l
+                          ~member:
+                            (Polymorphic_functions.closure_member worker
+                               (Polymorphic_functions.tie_member callback x))
+                          (var environment) (var raven)))
             | _ -> [])
     | Some _ | None -> requires
   in

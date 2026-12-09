@@ -335,62 +335,67 @@ of its own, with adapters the other way.
   Related Location: This assertion may not hold.
   [1]
 
-A nested clause names a parameter of the enclosing function, and a clause an implicit
-parameter without a default: each closure relates the value to its environment, which
-the callback's procedure requires of the value it is passed.
+A nested clause, at any depth, names a parameter of the enclosing function, and a
+clause an implicit parameter without a default: each closure relates the value to its
+environment, which the callback's procedure requires of the value it is passed. A
+closure whose lambda does not capture the value under its name does not constrain it.
 
   $ caravan --shh nested_outer.ml
   Verification successful.
 
   $ caravan --shh nested_outer_fail.ml
-  [Warning] File "nested_outer_fail.ml", line 6, column 0 to line 7, column 36:
-  6 | let check_all (bound : int) (iter : (int -> unit) -> unit) =
+  [Warning] File "nested_outer_fail.ml", line 7, column 0 to line 8, column 36:
+  7 | let check_all (bound : int) (iter : (int -> unit) -> unit) =
       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   Warning: check_all is trusted: its contract is assumed, not verified.
-  [Error] File "nested_outer_fail.ml", line 20, columns 6-9:
-  20 |       k 3)
+  [Error] File "nested_outer_fail.ml", line 21, columns 6-9:
+  21 |       k 3)
              ^^^
   Verification Error: A precondition may not hold for this call.
-  File "nested_outer_fail.ml", line 13, columns 17-26:
-  13 |         requires x < bound
+  File "nested_outer_fail.ml", line 14, columns 17-26:
+  14 |         requires x < bound
                         ^^^^^^^^^
   Related Location: This assertion may not hold.
-  [Error] File "nested_outer_fail.ml", line 24, columns 24-39:
-  24 |   iter (fun x -> assert (x < bound - 1))
+  [Error] File "nested_outer_fail.ml", line 25, columns 24-39:
+  25 |   iter (fun x -> assert (x < bound - 1))
                                ^^^^^^^^^^^^^^^
   Verification Error: This assertion may be violated.
-  [Error] File "nested_outer_fail.ml", line 32, columns 2-36:
-  32 |   iter (fun x -> assert (x < bound))
+  [Error] File "nested_outer_fail.ml", line 33, columns 2-36:
+  33 |   iter (fun x -> assert (x < bound))
          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   Verification Error: A precondition may not hold for this call.
-  File "nested_outer_fail.ml", line 35, columns 18-22:
-  35 |     callback () = iter k begin
+  File "nested_outer_fail.ml", line 36, columns 18-22:
+  36 |     callback () = iter k begin
                          ^^^^
   Related Location: Procedure call_iter inherited from procedure Poly$unestablished$Callbacks.H_Signature_iter.call_iter.
-  File "nested_outer_fail.ml", line 36, columns 15-24:
-  36 |       requires bound > 2
+  File "nested_outer_fail.ml", line 37, columns 15-24:
+  37 |       requires bound > 2
                       ^^^^^^^^^
   Related Location: This assertion may not hold.
-  [Error] File "nested_outer_fail.ml", line 49, columns 22-46:
-  49 | let named_client () = check_all 10 above_three
+  [Error] File "nested_outer_fail.ml", line 50, columns 22-46:
+  50 | let named_client () = check_all 10 above_three
                              ^^^^^^^^^^^^^^^^^^^^^^^^
   Verification Error: A precondition may not hold for this call.
-  File "nested_outer_fail.ml", line 45, columns 13-22:
-  45 |     requires bound > 3
+  File "nested_outer_fail.ml", line 46, columns 13-22:
+  46 |     requires bound > 3
                     ^^^^^^^^^
+  Related Location: This assertion may not hold.
+  [Error] File "nested_outer_fail.ml", line 53, columns 80-83:
+  53 | let unchecked (bound : int) (h : ((int -> unit) -> unit) -> unit) = h (fun k -> k 1)
+                                                                                       ^^^
+  Verification Error: A precondition may not hold for this call.
+  File "nested_outer_fail.ml", line 58, columns 19-28:
+  58 |           requires x < bound
+                          ^^^^^^^^^
   Related Location: This assertion may not hold.
   [1]
 
   $ caravan --shh nested_outer_capture.ml
-  [Error] File "nested_outer_capture.ml", line 5, columns 2-32:
-  5 |   iter (fun x -> assert (x < b))
-        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  Unsupported Error: A function passed for k that does not capture the value of bound it names is not supported yet.
+  [Error] File "nested_outer_capture.ml", line 6, columns 24-31:
+  6 |   iter (fun x -> assert (x < b))
+                              ^^^^^^^
+  Verification Error: This assertion may be violated.
   [1]
 
   $ caravan --shh nested_outer_deep.ml
-  [Error] File "nested_outer_deep.ml", line 6, columns 18-19:
-  6 |     callback () = h m begin
-                        ^
-  Unsupported Error: A callback clause nested more than one level deep that names outer values is not supported yet.
-  [1]
+  Verification successful.

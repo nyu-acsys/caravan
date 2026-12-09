@@ -268,12 +268,6 @@ and nested_callbacks types ~name ~environment typ (clause : S.contract) =
                List.exists parameters ~f:(fun (_, _, y, _, _) -> String.equal x y))))
       "A nested callback clause that names the carried value or the callback's parameters"
   in
-  let* () =
-    unsupported_if
-      (List.exists nested ~f:(fun (c : Polymorphic_functions.callback) ->
-           (not (List.is_empty c.callback_nested)) && not (List.is_empty c.callback_outer)))
-      "A callback clause nested more than one level deep that names outer values"
-  in
   Ok nested
 
 (** The function-valued parameters of [f], each with the callback clause of its contract

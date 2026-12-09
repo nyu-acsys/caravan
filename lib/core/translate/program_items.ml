@@ -546,16 +546,34 @@ let nested_callees (f : func) =
     (Option.value_map f.contract ~default:[] ~f:(fun c ->
          List.map c.S.callbacks ~f:passing))
 
-(** The parameters of [lambda], passed for the callback [clause], with nested callback
-    clauses, as callees in its body. *)
-let lambda_callees (lambda : Typedtree.expression) (clause : S.callback) =
+(** The parameters of [lambda], passed for [callee]'s callback [clause], with nested
+    callback clauses, as callees in its body: with the values of [callee] that they name,
+    which [lambda] passes on. *)
+let lambda_callees (lambda : Typedtree.expression) (callee : callee) (clause : S.callback)
+    =
   match function_parts lambda with
   | None -> []
   | Some (params, _) ->
-      let contract = clause.callback_contract in
+      let contract =
+        match
+          Callback_lifting.outer_names ~contract:callee.callee_contract
+            ~parameters:callee.callee_parameters clause.callback_contract
+        with
+        | Ok (_, contract) -> contract
+        | Error _ -> clause.callback_contract
+      in
+      let passing (nested : S.callback) =
+        match
+          Callback_lifting.outer_names ~contract:(Some contract) ~parameters:[]
+            nested.callback_contract
+        with
+        | Ok (_, callback_contract) -> { nested with callback_contract }
+        | Error _ -> nested
+      in
       parameter_callees params
-        (List.map contract.callbacks
-           ~f:(Callback_lifting.headed_by ~clause:contract ~own:(variable_names params)))
+        (List.map contract.callbacks ~f:(fun nested ->
+             Callback_lifting.headed_by ~clause:contract ~own:(variable_names params)
+               (passing nested)))
 
 (** The lambdas that the application [e] of [path] passes for callback parameters of a
     function among [callees], with the callee's callback clause for each. *)
@@ -738,14 +756,54 @@ let lift_lambda ~source ~(outer : func) ~outer_bound annotations
     Callback_lifting.outer_names ~contract:callee.callee_contract
       ~parameters:callee.callee_parameters clause.callback_contract
   in
-  (* A tied value that the lambda captures is the captured variable. *)
+  (* A tied value that the lambda captures is the captured variable, which its own
+     callbacks' clauses that name it take as a tied value too. *)
   let clause_contract =
-    let captured_tied =
-      List.filter_map (Callback_lifting.tied_implicits clause_contract) ~f:(fun (x, _) ->
-          Option.some_if
-            (List.exists captured ~f:(fun id -> String.equal (Ident.name id) x))
-            x)
+    let header =
+      Option.value_map clause_contract.header ~default:[] ~f:(fun h -> h.S.hd_implicit)
     in
+    let captured_tied =
+      List.filter header ~f:(fun p ->
+          List.mem
+            (List.map (Callback_lifting.tied_implicits clause_contract) ~f:fst)
+            p.S.implicit_name.pid_str ~equal:String.equal
+          && List.exists captured ~f:(fun id ->
+              String.equal (Ident.name id) p.S.implicit_name.pid_str))
+    in
+    let is_captured_tied (p : S.implicit_param) =
+      List.exists captured_tied ~f:(fun q ->
+          String.equal p.implicit_name.pid_str q.S.implicit_name.pid_str)
+    in
+    let declare (contract : S.contract) =
+      {
+        contract with
+        S.callbacks =
+          List.map contract.callbacks ~f:(fun (c : S.callback) ->
+              let inner = c.callback_contract in
+              let declared =
+                Option.value_map inner.header ~default:[] ~f:(fun h -> h.S.hd_implicit)
+              in
+              let added =
+                List.filter captured_tied ~f:(fun p ->
+                    (not
+                       (List.exists declared ~f:(fun q ->
+                            String.equal q.S.implicit_name.pid_str
+                              p.S.implicit_name.pid_str)))
+                    && Callback_lifting.clause_mentions inner p.S.implicit_name.pid_str)
+              in
+              {
+                c with
+                callback_contract =
+                  {
+                    inner with
+                    header =
+                      Option.map inner.header ~f:(fun h ->
+                          { h with S.hd_implicit = added @ h.S.hd_implicit });
+                  };
+              });
+      }
+    in
+    let clause_contract = declare clause_contract in
     {
       clause_contract with
       header =
@@ -753,10 +811,7 @@ let lift_lambda ~source ~(outer : func) ~outer_bound annotations
             {
               h with
               S.hd_implicit =
-                List.filter h.S.hd_implicit ~f:(fun p ->
-                    not
-                      (List.mem captured_tied p.S.implicit_name.pid_str
-                         ~equal:String.equal));
+                List.filter h.S.hd_implicit ~f:(fun p -> not (is_captured_tied p));
             });
     }
   in
@@ -848,8 +903,8 @@ let local_functions ?(callees : callee list = []) ~source (outer : func)
         let passed = callback_lambdas ~callees:!callees e path exp_type arguments in
         (* A lambda's callbacks that take callbacks are callees in its body. *)
         callees :=
-          List.concat_map passed ~f:(fun (_, _, lambda, _, _, clause) ->
-              lambda_callees lambda clause)
+          List.concat_map passed ~f:(fun (_, _, lambda, _, callee, clause) ->
+              lambda_callees lambda callee clause)
           @ !callees;
         lambdas := passed @ !lambdas
     | _ -> ()
@@ -3847,32 +3902,9 @@ let closure_module ~(given : inputs) (request : closure_request) =
         in
         let local_ctx = { local_ctx with given = { local_ctx.given with preds } } in
         let* prepared, result = callback_callable local_ctx ~at ~name callback in
-        (* A tied implicit parameter is the value of the variable the closure captures;
-           a lifted lambda that takes it must capture it. *)
+        (* A tied implicit parameter is the value of the variable the closure captures,
+           if any, and otherwise unconstrained. *)
         let* (s : State.state) = State.get in
-        let* () =
-          let takes =
-            Option.value ~default:[]
-              (List.Assoc.find s.tables.procedure_implicits lambda.lambda_procedure
-                 ~equal:String.equal)
-          in
-          let captures x =
-            List.exists lambda.lambda_captured ~f:(fun (id, _) ->
-                String.equal (Ident.name id) x)
-          in
-          match
-            List.find (Callback_lifting.tied_implicits callback.callback_contract)
-              ~f:(fun (x, _) -> List.mem takes x ~equal:String.equal && not (captures x))
-          with
-          | Some (x, _) when Option.is_none lambda.lambda_worker ->
-              State.of_result
-                (unsupported at
-                   (Printf.sprintf
-                      "A function passed for %s that does not capture the value of %s it \
-                       names"
-                      callback.callback_name x))
-          | _ -> State.return ()
-        in
         let outer =
           tie_definitions ~at prepared callback ~relation:(fun _ x environment value ->
               List.find_map

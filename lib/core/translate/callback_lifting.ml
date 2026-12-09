@@ -537,6 +537,16 @@ let named_parameters (params : Typedtree.function_param list) =
           Some (Ident.name x, pat_type, pat_loc)
       | _ -> None)
 
+(** The terms of [clause]'s specifications, also in its nested clauses. *)
+let rec clause_terms (clause : S.contract) =
+  clause.requires @ clause.ensures @ clause.atomic_requires @ clause.atomic_ensures
+  @ List.filter_map clause.raises ~f:snd
+  @ List.concat_map clause.callbacks ~f:(fun nested ->
+      clause_terms nested.S.callback_contract)
+
+(** Whether [clause]'s specifications, also in its nested clauses, mention [x]. *)
+let clause_mentions clause x = List.exists (clause_terms clause) ~f:(S.mentions x)
+
 (** The names of a function's parameters [parameters] and the implicit parameters that its
     [contract] declares that the callback [clause] uses, also in its nested clauses, and
     the clause with them as its first implicit parameters, which the function passes: they
@@ -555,7 +565,8 @@ let outer_names ~(contract : S.contract option)
     Option.value_map clause.header ~default:[] ~f:(fun h ->
         List.filter_map h.S.hd_args ~f:(function
           | S.Lvar id | Lghost (id, _) -> Some id.pid_str
-          | _ -> None))
+          | _ -> None)
+        @ List.map h.S.hd_implicit ~f:(fun p -> p.S.implicit_name.pid_str))
   in
   let parameters =
     List.map parameters ~f:(fun (x, typ, at) -> (x, `Parameter (typ, at)))
@@ -564,12 +575,7 @@ let outer_names ~(contract : S.contract option)
     Option.value_map header ~default:[] ~f:(fun h ->
         List.map h.S.hd_implicit ~f:(fun p -> (p.S.implicit_name.pid_str, `Implicit p)))
   in
-  let rec terms (clause : S.contract) =
-    clause.requires @ clause.ensures @ clause.atomic_requires @ clause.atomic_ensures
-    @ List.filter_map clause.raises ~f:snd
-    @ List.concat_map clause.callbacks ~f:(fun nested -> terms nested.S.callback_contract)
-  in
-  let terms = terms clause in
+  let terms = clause_terms clause in
   let used =
     List.filter (parameters @ implicit) ~f:(fun (x, _) ->
         (not (List.mem callbacks x ~equal:String.equal))
