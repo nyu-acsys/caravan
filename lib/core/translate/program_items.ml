@@ -532,8 +532,19 @@ let parameter_callees (params : Typedtree.function_param list) (clauses : S.call
 (** The callback parameters of [f] with nested callback clauses, as callees in its body.
 *)
 let nested_callees (f : func) =
+  let parameters = Callback_lifting.named_parameters f.params in
+  (* With the values of [f] that their nested clauses name, which [f] passes. *)
+  let passing (clause : S.callback) =
+    match
+      Callback_lifting.outer_names ~contract:f.contract ~parameters
+        clause.callback_contract
+    with
+    | Ok (_, callback_contract) -> { clause with callback_contract }
+    | Error _ -> clause
+  in
   parameter_callees f.params
-    (Option.value_map f.contract ~default:[] ~f:(fun c -> c.S.callbacks))
+    (Option.value_map f.contract ~default:[] ~f:(fun c ->
+         List.map c.S.callbacks ~f:passing))
 
 (** The parameters of [lambda], passed for the callback [clause], with nested callback
     clauses, as callees in its body. *)
@@ -726,6 +737,28 @@ let lift_lambda ~source ~(outer : func) ~outer_bound annotations
   let* _, clause_contract =
     Callback_lifting.outer_names ~contract:callee.callee_contract
       ~parameters:callee.callee_parameters clause.callback_contract
+  in
+  (* A tied value that the lambda captures is the captured variable. *)
+  let clause_contract =
+    let captured_tied =
+      List.filter_map (Callback_lifting.tied_implicits clause_contract) ~f:(fun (x, _) ->
+          Option.some_if
+            (List.exists captured ~f:(fun id -> String.equal (Ident.name id) x))
+            x)
+    in
+    {
+      clause_contract with
+      header =
+        Option.map clause_contract.header ~f:(fun h ->
+            {
+              h with
+              S.hd_implicit =
+                List.filter h.S.hd_implicit ~f:(fun p ->
+                    not
+                      (List.mem captured_tied p.S.implicit_name.pid_str
+                         ~equal:String.equal));
+            });
+    }
   in
   let* outer_implicit = outer_callback_names outer captured in
   let contract =
@@ -3172,9 +3205,50 @@ let rec callback_interface ~(given : inputs) ~(contract : S.contract option)
         in
         let name = "call_" ^ callback.callback_name in
         let* prepared, _ = callback_callable ~validate:true ctx ~at ~name callback in
+        let l = loc at in
+        let implicit_value x =
+          List.find_map prepared.prepared_implicit ~f:(fun (source, raven, _, typ, _) ->
+              Option.some_if (String.equal source x)
+                (R.Expr.var ~loc:l (Translate_context.name ~loc:l raven), typ))
+        in
+        (* A tied implicit parameter is a function of the closure's environment, which the
+           procedure requires it to agree with; one of a nested callback is too, at the
+           environment it is passed. *)
+        let tied (c : Polymorphic_functions.callback) =
+          List.filter_map (Callback_lifting.tied_implicits c.callback_contract)
+            ~f:(fun (x, _) -> Option.map (implicit_value x) ~f:(fun value -> (x, value)))
+        in
+        let outer_functions =
+          List.map (tied callback) ~f:(fun (x, (_, typ)) ->
+              R.Member.callable
+                (R.Callable.func ~loc:l
+                   ~formals:[ List.hd_exn prepared.prepared_formals ]
+                   ~returns:[ R.Var.make ~loc:l (ident ~loc:l "r") typ ]
+                   (ident ~loc:l (Polymorphic_functions.outer_member callback x))
+                   None))
+        in
+        let ties =
+          List.map (tied callback) ~f:(fun (x, (value, _)) ->
+              tie ~loc:l
+                ~member:(local (Polymorphic_functions.outer_member callback x))
+                (List.hd_exn prepared.prepared_args)
+                value)
+          @ List.concat_map (Option.to_list nested) ~f:(fun nested ->
+              List.concat_map nested.callbacks ~f:(fun inner ->
+                  List.map (tied inner) ~f:(fun (x, (value, _)) ->
+                      tie ~loc:l
+                        ~member:
+                          (String.concat ~sep:"."
+                             (argument_closure
+                             @ [ Polymorphic_functions.outer_member inner x ]))
+                        (List.nth_exn prepared.prepared_args (inner.callback_position + 1))
+                        value)))
+        in
+        let prepared =
+          { prepared with prepared_requires = prepared.prepared_requires @ ties }
+        in
         (* Unless the contract bounds what the procedure opens, each closure module's mask
            member does, which defaults to what its procedure needs. *)
-        let l = loc at in
         let member = Polymorphic_functions.mask_member callback in
         let parameters = callback_mask_parameters ~l prepared ~position:0 in
         let mask, opens =
@@ -3230,7 +3304,7 @@ let rec callback_interface ~(given : inputs) ~(contract : S.contract option)
                     ] );
               ]
         in
-        State.return (inner, mask @ members))
+        State.return (inner, mask @ outer_functions @ members))
   in
   (* The interface module, with the support its namespace needs, is made at emission. *)
   State.return
@@ -3239,6 +3313,33 @@ let rec callback_interface ~(given : inputs) ~(contract : S.contract option)
         ( worker.name,
           dictionaries @ environments @ predicates @ List.concat_map procedures ~f:snd );
       ])
+
+(** The functions of a closure module that determine the tied implicit parameters of its
+    [callback], whose procedure is prepared as [prepared]: [value x environment] is the
+    value of [x] at the closure's [environment], if the closure determines it. *)
+let outer_definitions ~at prepared (callback : Polymorphic_functions.callback) ~value =
+  let l = loc at in
+  State.all (Callback_lifting.tied_implicits callback.callback_contract) ~f:(fun (x, _) ->
+      let typ =
+        List.find_map prepared.prepared_implicit ~f:(fun (source, _, _, typ, _) ->
+            Option.some_if (String.equal source x) typ)
+      in
+      match (typ, value x (List.hd_exn prepared.prepared_args)) with
+      | Some typ, Some body ->
+          State.return
+            (R.Member.callable
+               (R.Callable.func ~loc:l
+                  ~formals:[ List.hd_exn prepared.prepared_formals ]
+                  ~returns:[ R.Var.make ~loc:l (ident ~loc:l "r") typ ]
+                  (ident ~loc:l (Polymorphic_functions.outer_member callback x))
+                  (Some body)))
+      | _ ->
+          State.of_result
+            (unsupported at
+               (Printf.sprintf
+                  "A function passed for %s that does not capture the value of %s it \
+                   names"
+                  callback.callback_name x)))
 
 (** The members of the module at [path] that implements the interface of [into]'s closure
     modules by forwarding to the module at [source], which implements [from]'s: its types
@@ -3291,8 +3392,20 @@ let rec adapter_members ~(given : inputs) ~at ~path ~source ~offset
     }
   in
   (* The procedure [name] of [t] in [ctx], which calls [target]. *)
-  let forwarding ctx (t : Polymorphic_functions.callback) ~name ~target =
+  let forwarding ctx (t : Polymorphic_functions.callback)
+      (n : Polymorphic_functions.callback) ~name ~target =
     let* prepared, result = callback_callable ctx ~at ~name t in
+    (* [t]'s tied implicit parameters are [n]'s. *)
+    let* outer =
+      outer_definitions ~at prepared t ~value:(fun x environment ->
+          Option.some_if
+            (List.exists (Callback_lifting.tied_implicits n.callback_contract)
+               ~f:(fun (y, _) -> String.equal x y))
+            (R.Expr.call ~loc:l
+               (qualified_name ~loc:l
+                  (member source (Polymorphic_functions.outer_member n x)))
+               [ environment ]))
+    in
     let var x = R.Expr.var ~loc:l (Translate_context.name ~loc:l x) in
     let targets =
       (if prepared.prepared_returns_value then [ var "r" ] else [])
@@ -3304,9 +3417,10 @@ let rec adapter_members ~(given : inputs) ~at ~path ~source ~offset
         ~atomic:(S.is_atomic t.callback_contract)
         prepared
     in
-    R.Member.callable
-      (R.Callable.proc ~loc:l ~formals:prepared.prepared_formals
-         ~returns:prepared.prepared_returns (ident ~loc:l name) (Some body))
+    ( outer,
+      R.Member.callable
+        (R.Callable.proc ~loc:l ~formals:prepared.prepared_formals
+           ~returns:prepared.prepared_returns (ident ~loc:l name) (Some body)) )
   in
   let* procedures =
     State.all pairs ~f:(fun (t, n) ->
@@ -3316,7 +3430,11 @@ let rec adapter_members ~(given : inputs) ~at ~path ~source ~offset
           ( Polymorphic_functions.nested_worker into t,
             Polymorphic_functions.nested_worker from n )
         with
-        | None, None -> forwarding ctx t ~name ~target:(member source target)
+        | None, None ->
+            let+ outer, procedure =
+              forwarding ctx t n ~name ~target:(member source target)
+            in
+            outer @ [ procedure ]
         | Some into_nested, Some from_nested ->
             let functor_path = path @ [ Polymorphic_functions.nested_member t ] in
             let parameter = functor_path @ [ Polymorphic_functions.closure_parameter ] in
@@ -3337,43 +3455,48 @@ let rec adapter_members ~(given : inputs) ~at ~path ~source ~offset
                   };
               }
             in
-            let+ procedure =
-              forwarding ctx t ~name
+            let+ outer, procedure =
+              forwarding ctx t n ~name
                 ~target:(member (functor_path @ [ "Instance" ]) target)
             in
             let source_functor = member source (Polymorphic_functions.nested_member n) in
-            R.Member.module_ ~loc:l
-              ~params:
-                [
-                  ( ident ~loc:l Polymorphic_functions.closure_parameter,
-                    qualified_name ~loc:l (callback_interface_name into_nested) );
-                ]
-              ~implements:
-                [
-                  ( qualified_name ~loc:l (Polymorphic_functions.nested_signature t),
-                    [
-                      R.Type.named ~loc:l
-                        (qualified_name ~loc:l Polymorphic_functions.closure_parameter)
-                        [];
-                    ] );
-                ]
-              (ident ~loc:l (Polymorphic_functions.nested_member t))
-              [
+            outer
+            @ [
                 R.Member.module_ ~loc:l
+                  ~params:
+                    [
+                      ( ident ~loc:l Polymorphic_functions.closure_parameter,
+                        qualified_name ~loc:l (callback_interface_name into_nested) );
+                    ]
                   ~implements:
-                    [ (qualified_name ~loc:l (callback_interface_name from_nested), []) ]
-                  (ident ~loc:l "Adapter") inner;
-                R.Member.instance ~loc:l
-                  ~def:
-                    ( qualified_name ~loc:l source_functor,
-                      [
-                        R.Type.named ~loc:l
-                          (qualified_name ~loc:l (String.concat ~sep:"." adapter))
-                          [];
-                      ] )
-                  (ident ~loc:l "Instance")
-                  (qualified_name ~loc:l source_functor);
-                procedure;
+                    [
+                      ( qualified_name ~loc:l (Polymorphic_functions.nested_signature t),
+                        [
+                          R.Type.named ~loc:l
+                            (qualified_name ~loc:l Polymorphic_functions.closure_parameter)
+                            [];
+                        ] );
+                    ]
+                  (ident ~loc:l (Polymorphic_functions.nested_member t))
+                  [
+                    R.Member.module_ ~loc:l
+                      ~implements:
+                        [
+                          (qualified_name ~loc:l (callback_interface_name from_nested), []);
+                        ]
+                      (ident ~loc:l "Adapter") inner;
+                    R.Member.instance ~loc:l
+                      ~def:
+                        ( qualified_name ~loc:l source_functor,
+                          [
+                            R.Type.named ~loc:l
+                              (qualified_name ~loc:l (String.concat ~sep:"." adapter))
+                              [];
+                          ] )
+                      (ident ~loc:l "Instance")
+                      (qualified_name ~loc:l source_functor);
+                    procedure;
+                  ];
               ]
         | _ ->
             State.of_result
@@ -3381,7 +3504,7 @@ let rec adapter_members ~(given : inputs) ~at ~path ~source ~offset
                  "A callback whose nested callbacks are those of the one it is passed for"
                  None))
   in
-  State.return (types @ procedures)
+  State.return (types @ List.concat procedures)
 
 (** In the functor member at [functor_path] of a closure module, which a callback with
     nested callbacks is, the instance of the passed function's worker [target] at an
@@ -3705,6 +3828,14 @@ let closure_module ~(given : inputs) (request : closure_request) =
         in
         let local_ctx = { local_ctx with given = { local_ctx.given with preds } } in
         let* prepared, result = callback_callable local_ctx ~at ~name callback in
+        (* A tied implicit parameter is the value of the variable the closure captures. *)
+        let* outer =
+          outer_definitions ~at prepared callback ~value:(fun x environment ->
+              List.find_map
+                (List.zip_exn lambda.lambda_captured (captured_values lambda environment))
+                ~f:(fun ((id, _), value) ->
+                  Option.some_if (String.equal (Ident.name id) x) value))
+        in
         (* The procedure's outcome is the lifted lambda's, or the named function's, if
            that may raise, or else no exception. *)
         let var x = R.Expr.var ~loc:l (Translate_context.name ~loc:l x) in
@@ -3765,6 +3896,18 @@ let closure_module ~(given : inputs) (request : closure_request) =
               List.map lambda.lambda_carried ~f:(fun x ->
                   List.Assoc.find_exn values x ~equal:String.equal)
         in
+        (* A lambda that captures the value of a tied implicit parameter does not take it
+           as well. *)
+        let* (s : State.state) = State.get in
+        let taken (source, _, _, _, _) =
+          (not
+             (List.exists (Callback_lifting.tied_implicits callback.callback_contract)
+                ~f:(fun (x, _) -> String.equal x source)))
+          || Option.value_map
+               (List.Assoc.find s.tables.procedure_implicits lambda.lambda_procedure
+                  ~equal:String.equal) ~default:true ~f:(fun names ->
+                 List.mem names source ~equal:String.equal)
+        in
         let forwarded =
           match prepared.prepared_args with
           | closure :: explicit ->
@@ -3773,7 +3916,7 @@ let closure_module ~(given : inputs) (request : closure_request) =
                 prepared_args = captured_values lambda closure @ explicit;
                 prepared_implicit =
                   List.filter prepared.prepared_implicit ~f:(fun p ->
-                      not (is_carried p || is_environment p));
+                      (not (is_carried p || is_environment p)) && taken p);
               }
           | [] -> prepared
         in
@@ -3814,31 +3957,35 @@ let closure_module ~(given : inputs) (request : closure_request) =
                ~returns:prepared.prepared_returns (ident ~loc:l name)
                (Some (admitted @ body)))
         in
+        outer
+        @
         match nested_members with
-        | None -> procedure
+        | None -> [ procedure ]
         | Some (nested, members) ->
             let parameter = ident ~loc:l Polymorphic_functions.closure_parameter in
-            R.Member.module_ ~loc:l
-              ~params:
-                [ (parameter, qualified_name ~loc:l (callback_interface_name nested)) ]
-              ~implements:
-                [
-                  (* The signature, a member of the interface the closure implements. *)
-                  ( qualified_name ~loc:l (Polymorphic_functions.nested_signature callback),
-                    [
-                      R.Type.named ~loc:l
-                        (qualified_name ~loc:l Polymorphic_functions.closure_parameter)
-                        [];
-                    ] );
-                ]
-              (ident ~loc:l (Polymorphic_functions.nested_member callback))
-              (members @ [ procedure ]))
+            List.return
+            @@ R.Member.module_ ~loc:l
+                 ~params:
+                   [ (parameter, qualified_name ~loc:l (callback_interface_name nested)) ]
+                 ~implements:
+                   [
+                     (* The signature, a member of the interface the closure implements. *)
+                     ( qualified_name ~loc:l
+                         (Polymorphic_functions.nested_signature callback),
+                       [
+                         R.Type.named ~loc:l
+                           (qualified_name ~loc:l Polymorphic_functions.closure_parameter)
+                           [];
+                       ] );
+                   ]
+                 (ident ~loc:l (Polymorphic_functions.nested_member callback))
+                 (members @ [ procedure ]))
   in
   State.return
     ( R.Member.module_ ~loc:l
         ~implements:[ (qualified_name ~loc:l (callback_interface_name worker), []) ]
         (ident ~loc:l request.closure_name)
-        (dictionaries @ environment_types @ predicates @ procedures),
+        (dictionaries @ environment_types @ predicates @ List.concat procedures),
       (* The closure implements its worker's interface, emitted with the worker. *)
       (worker.name :: request.closure_dictionaries)
       @ List.concat_map request.closure_lambdas ~f:(fun lambda ->

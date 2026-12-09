@@ -72,9 +72,12 @@ let callback_procedure worker callback =
     opens. *)
 let mask_member callback = "mask_" ^ callback.callback_name
 
+(** The member [member] of the closure module that [worker] takes. *)
+let closure_member worker member =
+  Printf.sprintf "%s.%s.%s" worker.name closure_parameter member
+
 (** The mask member of the closure module of [worker] for [callback]. *)
-let callback_mask worker callback =
-  Printf.sprintf "%s.%s.%s" worker.name closure_parameter (mask_member callback)
+let callback_mask worker callback = closure_member worker (mask_member callback)
 
 (** The functor member of a closure module that a callback with nested callbacks is, which
     takes the closure module of their arguments. *)
@@ -83,6 +86,10 @@ let nested_member callback = "H_" ^ callback.callback_name
 (** The signature of [nested_member callback], a parameterized interface of the closure
     modules' interface. *)
 let nested_signature callback = "H_Signature_" ^ callback.callback_name
+
+(** The function of [callback]'s closure modules that determines the value of its tied
+    implicit parameter [x] from the closure's environment. *)
+let outer_member callback x = "outer_" ^ callback.callback_name ^ "_" ^ x
 
 (** The type of the ghost value that a closure module's given predicates take. *)
 let carried_type = "Carried"

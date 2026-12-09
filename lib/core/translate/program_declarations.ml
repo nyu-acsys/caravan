@@ -201,8 +201,7 @@ let rec callbacks_of_parameters types ~name ~(contract : S.contract option) ~env
                  clause.callback_contract
              in
              let* nested =
-               nested_callbacks types ~name:source ~environment ~outer:(contract, named)
-                 typ clause_contract
+               nested_callbacks types ~name:source ~environment typ clause_contract
              in
              Ok
                Polymorphic_functions.
@@ -232,7 +231,7 @@ let rec callbacks_of_parameters types ~name ~(contract : S.contract option) ~env
 
 (** The function-valued parameters of the callback [name] of type [typ], each with the
     nested callback clause of its [clause] that its name heads. *)
-and nested_callbacks types ~name ~environment ~outer typ (clause : S.contract) =
+and nested_callbacks types ~name ~environment typ (clause : S.contract) =
   let rec arguments t =
     match Types.get_desc (Datatypes.expand types t) with
     | Tarrow (_, argument, result, _) -> argument :: arguments result
@@ -259,25 +258,21 @@ and nested_callbacks types ~name ~environment ~outer typ (clause : S.contract) =
       (not (List.is_empty nested || List.is_empty clause.given))
       "Given predicates of a callback with nested callbacks"
   in
-  (* The names of the enclosing function that a nested clause uses. *)
-  let* enclosing =
-    let contract, parameters = outer in
-    Result.all
-      (List.map nested ~f:(fun (c : Polymorphic_functions.callback) ->
-           Result.map ~f:fst
-             (Callback_lifting.outer_names ~contract ~parameters c.callback_contract)))
-  in
+  (* A nested clause may name what the callback is passed, its implicit parameters, but
+     not its arguments. *)
   let* () =
     unsupported_if
       (List.exists nested ~f:(fun (c : Polymorphic_functions.callback) ->
            Callback_lifting.names_carried c.callback_contract
-           || not (List.is_empty c.callback_outer)))
+           || List.exists c.callback_outer ~f:(fun x ->
+               List.exists parameters ~f:(fun (_, _, y, _, _) -> String.equal x y))))
       "A nested callback clause that names the carried value or the callback's parameters"
   in
   let* () =
     unsupported_if
-      (List.exists enclosing ~f:(Fn.non List.is_empty))
-      "A nested callback clause that names the function's parameters"
+      (List.exists nested ~f:(fun (c : Polymorphic_functions.callback) ->
+           (not (List.is_empty c.callback_nested)) && not (List.is_empty c.callback_outer)))
+      "A callback clause nested more than one level deep that names outer values"
   in
   Ok nested
 

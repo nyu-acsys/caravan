@@ -507,6 +507,20 @@ let passed_implicits (contract : S.contract option) =
                 p.implicit_name.pid_str))
   | _ -> []
 
+(** The attribute of an implicit parameter of a callback clause whose value the caller
+    passes on from its own caller: each closure determines it, by a function of its
+    environment, that the callback's procedure requires it to agree with. *)
+let tied_attribute = "tied"
+
+(** The implicit parameters of the callback [clause] that are tied to its closures, with
+    their types. *)
+let tied_implicits (clause : S.contract) =
+  Option.value_map clause.header ~default:[] ~f:(fun h ->
+      List.filter_map h.S.hd_implicit ~f:(fun p ->
+          Option.some_if
+            (List.mem p.S.implicit_name.pid_attrs tied_attribute ~equal:String.equal)
+            (p.implicit_name.pid_str, p.implicit_type)))
+
 (** [p], marked as passed by the caller. *)
 let passed (p : S.implicit_param) =
   {
@@ -524,9 +538,10 @@ let named_parameters (params : Typedtree.function_param list) =
       | _ -> None)
 
 (** The names of a function's parameters [parameters] and the implicit parameters that its
-    [contract] declares that the callback [clause] uses, and the clause with them as its
-    first implicit parameters, which the function passes: they denote its values at the
-    callback's call. *)
+    [contract] declares that the callback [clause] uses, also in its nested clauses, and
+    the clause with them as its first implicit parameters, which the function passes: they
+    denote its values at the callback's call. An implicit parameter that the function is
+    passed itself is tied to the callback's closures. *)
 let outer_names ~(contract : S.contract option)
     ~(parameters : (string * Types.type_expr * Location.t) list) (clause : S.contract) =
   let header = Option.bind contract ~f:(fun c -> c.S.header) in
@@ -547,10 +562,12 @@ let outer_names ~(contract : S.contract option)
     Option.value_map header ~default:[] ~f:(fun h ->
         List.map h.S.hd_implicit ~f:(fun p -> (p.S.implicit_name.pid_str, `Implicit p)))
   in
-  let terms =
+  let rec terms (clause : S.contract) =
     clause.requires @ clause.ensures @ clause.atomic_requires @ clause.atomic_ensures
     @ List.filter_map clause.raises ~f:snd
+    @ List.concat_map clause.callbacks ~f:(fun nested -> terms nested.S.callback_contract)
   in
+  let terms = terms clause in
   let used =
     List.filter (parameters @ implicit) ~f:(fun (x, _) ->
         (not (List.mem callbacks x ~equal:String.equal))
@@ -571,6 +588,20 @@ let outer_names ~(contract : S.contract option)
                    implicit_default = None;
                  }
            | `Implicit (p : S.implicit_param) -> (
+               let p =
+                 if
+                   List.mem p.implicit_name.pid_attrs passed_attribute ~equal:String.equal
+                 then
+                   {
+                     p with
+                     implicit_name =
+                       {
+                         p.implicit_name with
+                         pid_attrs = tied_attribute :: p.implicit_name.pid_attrs;
+                       };
+                   }
+                 else p
+               in
                match p.implicit_type with
                | Some _ -> Ok (passed { p with implicit_default = None })
                | None ->

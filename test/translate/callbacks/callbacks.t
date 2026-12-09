@@ -139,6 +139,14 @@ A lambda, or a partially applied function, that breaks the caller's choice is
 rejected.
 
   $ caravan --shh broken_lambda.ml
+  [Error] File "broken_lambda.ml", line 18, columns 36-36:
+  18 |   apply_all (fun _ -> flag := false) xs;
+                                           ^
+  Verification Error: A postcondition may not hold at this return point.
+  File "broken_lambda.mlp", line 3, columns 18-40:
+  3 |     given inv u = own flag.contents true
+                        ^^^^^^^^^^^^^^^^^^^^^^
+  Related Location: This own predicate may not hold.
   [Error] File "broken_lambda.ml", line 31, columns 27-27:
   31 |   apply_all (clear flag) xs;
                                   ^
@@ -153,14 +161,6 @@ rejected.
   Related Location: This application of inline predicate given_inv may not hold.
   File "broken_lambda.mlp", line 7, columns 18-40:
   7 |     given inv u = own flag.contents true
-                        ^^^^^^^^^^^^^^^^^^^^^^
-  Related Location: This own predicate may not hold.
-  [Error] File "broken_lambda.ml", line 18, columns 36-36:
-  18 |   apply_all (fun _ -> flag := false) xs;
-                                           ^
-  Verification Error: A postcondition may not hold at this return point.
-  File "broken_lambda.mlp", line 3, columns 18-40:
-  3 |     given inv u = own flag.contents true
                         ^^^^^^^^^^^^^^^^^^^^^^
   Related Location: This own predicate may not hold.
   [1]
@@ -335,11 +335,54 @@ of its own, with adapters the other way.
   Related Location: This assertion may not hold.
   [1]
 
-A nested clause may not yet name the enclosing function's parameters.
+A nested clause names a parameter of the enclosing function: each closure for the nested
+callback determines the value by a function of its environment, which the callback's
+procedure requires to agree with the value it is passed.
 
-  $ caravan --shh nested_enclosing.ml
-  [Error] File "nested_enclosing.ml", line 5, columns 18-22:
-  5 |     callback () = iter k begin
-                        ^^^^
-  Unsupported Error: A nested callback clause that names the function's parameters is not supported yet.
+  $ caravan --shh nested_outer.ml
+  Verification successful.
+
+  $ caravan --shh nested_outer_fail.ml
+  [Warning] File "nested_outer_fail.ml", line 5, column 0 to line 6, column 36:
+  5 | let check_all (bound : int) (iter : (int -> unit) -> unit) =
+      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  Warning: check_all is trusted: its contract is assumed, not verified.
+  [Error] File "nested_outer_fail.ml", line 19, columns 6-9:
+  19 |       k 3)
+             ^^^
+  Verification Error: A precondition may not hold for this call.
+  File "nested_outer_fail.ml", line 12, columns 17-26:
+  12 |         requires x < bound
+                        ^^^^^^^^^
+  Related Location: This assertion may not hold.
+  [Error] File "nested_outer_fail.ml", line 23, columns 24-39:
+  23 |   iter (fun x -> assert (x < bound - 1))
+                               ^^^^^^^^^^^^^^^
+  Verification Error: This assertion may be violated.
+  [Error] File "nested_outer_fail.ml", line 31, columns 2-36:
+  31 |   iter (fun x -> assert (x < bound))
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  Verification Error: A precondition may not hold for this call.
+  File "nested_outer_fail.ml", line 34, columns 18-22:
+  34 |     callback () = iter k begin
+                         ^^^^
+  Related Location: Procedure call_iter inherited from procedure Poly$unestablished$Callbacks.H_Signature_iter.call_iter.
+  File "nested_outer_fail.ml", line 35, columns 15-24:
+  35 |       requires bound > 2
+                      ^^^^^^^^^
+  Related Location: This assertion may not hold.
+  [1]
+
+  $ caravan --shh nested_outer_capture.ml
+  [Error] File "nested_outer_capture.ml", line 5, columns 2-32:
+  5 |   iter (fun x -> assert (x < b))
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  Unsupported Error: A function passed for k that does not capture the value of bound it names is not supported yet.
+  [1]
+
+  $ caravan --shh nested_outer_deep.ml
+  [Error] File "nested_outer_deep.ml", line 6, columns 18-19:
+  6 |     callback () = h m begin
+                        ^
+  Unsupported Error: A callback clause nested more than one level deep that names outer values is not supported yet.
   [1]

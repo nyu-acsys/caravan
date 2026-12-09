@@ -2511,6 +2511,28 @@ let proc ~given ~past_structures ~proc_name ~pure ?declaration_name ?pure_name (
                        (var raven :: carried) @ List.take execution.arguments 1 )
                | _ -> None)))
   in
+  (* A worker requires its tied implicit parameters to agree with its closures. *)
+  let requires =
+    match given.current_polymorphic with
+    | Some worker when Ident.same worker.id f.id ->
+        let var raven = R.Expr.var ~loc:l (name ~loc:l raven) in
+        requires
+        @ List.concat_map worker.callbacks ~f:(fun callback ->
+            match List.nth formals callback.callback_position with
+            | Some (Some (_, environment), _, _) ->
+                List.filter_map
+                  (Callback_lifting.tied_implicits callback.callback_contract)
+                  ~f:(fun (x, _) ->
+                    List.find_map implicit_decls ~f:(fun (y, raven, _, _) ->
+                        Option.some_if (String.equal x y)
+                          (tie ~loc:l
+                             ~member:
+                               (Polymorphic_functions.closure_member worker
+                                  (Polymorphic_functions.outer_member callback x))
+                             (var environment) (var raven))))
+            | _ -> [])
+    | Some _ | None -> requires
+  in
   if f.trusted then begin
     (* Its contract, assumed: the body is not translated. *)
     let* () =
