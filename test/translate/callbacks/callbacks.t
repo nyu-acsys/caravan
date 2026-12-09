@@ -290,6 +290,51 @@ admit.
   Related Location: This assertion may not hold.
   [1]
 
+Callbacks nest more than one level deep: a functor member's adapter has functor members
+of its own, with adapters the other way.
+
+  $ caravan --shh nested_deep.ml
+  Verification successful.
+
+  $ caravan --shh nested_deep_fail.ml
+  [Warning] File "nested_deep_fail.ml", line 5, columns 0-64:
+  5 | let run (h : ((int -> unit) -> unit) -> unit) = h (fun k -> k 1)
+      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  Warning: run is trusted: its contract is assumed, not verified.
+  [Warning] File "nested_deep_fail.ml", line 41, column 0 to line 42, column 42:
+  41 | let run3 (h : (((int -> unit) -> unit) -> unit) -> unit) =
+       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  Warning: run3 is trusted: its contract is assumed, not verified.
+  [Error] File "nested_deep_fail.ml", line 15, columns 63-66:
+  15 | let worker (h : ((int -> unit) -> unit) -> unit) = h (fun k -> k 0)
+                                                                      ^^^
+  Verification Error: A precondition may not hold for this call.
+  File "nested_deep_fail.ml", line 20, columns 19-24:
+  20 |           requires x > 0
+                          ^^^^^
+  Related Location: This assertion may not hold.
+  [Error] File "nested_deep_fail.ml", line 24, columns 49-56:
+  24 | let lambda () = run (fun m -> m (fun x -> assert (x > 1)))
+                                                        ^^^^^^^
+  Verification Error: This assertion may be violated.
+  [Error] File "nested_deep_fail.ml", line 38, columns 18-28:
+  38 | let stronger () = run middle
+                         ^^^^^^^^^^
+  Verification Error: A precondition may not hold for this call.
+  File "nested_deep_fail.ml", line 35, columns 17-22:
+  35 |         requires x > 1
+                        ^^^^^
+  Related Location: This assertion may not hold.
+  [Error] File "nested_deep_fail.ml", line 54, columns 42-45:
+  54 | let three () = run3 (fun p -> p (fun k -> k 0))
+                                                 ^^^
+  Verification Error: A precondition may not hold for this call.
+  File "nested_deep_fail.ml", line 48, columns 21-26:
+  48 |             requires x > 0
+                            ^^^^^
+  Related Location: This assertion may not hold.
+  [1]
+
 A nested clause may not yet name the enclosing function's parameters.
 
   $ caravan --shh nested_enclosing.ml

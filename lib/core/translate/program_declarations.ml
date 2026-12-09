@@ -259,12 +259,6 @@ and nested_callbacks types ~name ~environment ~outer typ (clause : S.contract) =
       (not (List.is_empty nested || List.is_empty clause.given))
       "Given predicates of a callback with nested callbacks"
   in
-  let* () =
-    unsupported_if
-      (List.exists nested ~f:(fun (c : Polymorphic_functions.callback) ->
-           not (List.is_empty c.callback_nested)))
-      "Callbacks nested more than one level deep"
-  in
   (* The names of the enclosing function that a nested clause uses. *)
   let* enclosing =
     let contract, parameters = outer in

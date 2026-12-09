@@ -1111,6 +1111,11 @@ let program_with_diagnostics ?(history = History.default) ?scopes (source : Sour
         Option.some_if (owns worker instance.instance_namespace) instance.instance_worker)
     @ List.filter_map state.tables.call_targets ~f:(fun (namespace, target) ->
         Option.some_if (owns worker namespace) target)
+    (* A closure in the worker may instantiate the worker of a function passed for a
+       callback with nested callbacks. *)
+    @ List.concat_map state.tables.closures ~f:(fun closure ->
+        if owns worker closure.closure_module_namespace then closure.closure_dependencies
+        else [])
   in
   let calls target worker =
     List.is_prefix (String.split target ~on:'.')
@@ -1695,15 +1700,20 @@ let program_with_diagnostics ?(history = History.default) ?scopes (source : Sour
             (support @ members)
         in
         (* The interfaces of the closure modules of nested callbacks' arguments come
-           first. *)
-        let nested =
-          List.filter_map worker.callbacks ~f:(fun callback ->
-              Option.bind (Polymorphic_functions.nested_worker worker callback)
-                ~f:(fun nested ->
-                  Option.map
-                    (List.Assoc.find callback_interfaces nested.name ~equal:String.equal)
-                    ~f:(interface_module nested)))
+           first, the deepest ones before those that name them. *)
+        let rec nested (worker : Polymorphic_functions.t) =
+          List.concat_map worker.callbacks ~f:(fun callback ->
+              match Polymorphic_functions.nested_worker worker callback with
+              | None -> []
+              | Some inner ->
+                  nested inner
+                  @ Option.to_list
+                      (Option.map
+                         (List.Assoc.find callback_interfaces inner.name
+                            ~equal:String.equal)
+                         ~f:(interface_module inner)))
         in
+        let nested = nested worker in
         (if Option.is_some callbacks then nested else [])
         @ Option.to_list (Option.map callbacks ~f:(interface_module worker))
         @ [

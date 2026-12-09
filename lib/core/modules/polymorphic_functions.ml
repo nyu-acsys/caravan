@@ -91,6 +91,11 @@ let carried_type = "Carried"
 let fresh_carried () =
   Btype.newgenty (Tarrow (Nolabel, Predef.type_unit, Predef.type_unit, Types.commu_ok))
 
+(** The name that the interface of [worker]'s closure modules extends. *)
+let interface_stem worker =
+  Option.value_map worker.closure_interface ~default:worker.name ~f:(fun name ->
+      String.chop_suffix_if_exists name ~suffix:"$Callbacks")
+
 (** The worker that [callback] of [worker] is, if it has nested callbacks: the functor
     member of [worker]'s closure module, over the closure module of their arguments. *)
 let nested_worker worker callback =
@@ -114,7 +119,9 @@ let nested_worker worker callback =
           ~f:(function Caravan_spec.Spec_ast.Lvar x -> Some x.pid_str | _ -> None);
       name =
         String.concat ~sep:"." [ worker.name; closure_parameter; nested_member callback ];
-      closure_interface = Some (worker.name ^ "$" ^ callback.callback_name ^ "$Callbacks");
+      closure_interface =
+        (* Named after the top-level interface, as interfaces nest only at the top level. *)
+        Some (interface_stem worker ^ "$" ^ callback.callback_name ^ "$Callbacks");
       loc = worker.loc;
     }
 

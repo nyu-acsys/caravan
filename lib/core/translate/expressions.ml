@@ -2359,6 +2359,9 @@ and closure_application ?callback ctx (e : Typedtree.expression) path
             | Texp_function _ -> Some (Callback_lifting.lambda_path argument)
             | Texp_ident (target_path, _, _) when Option.is_some (function_of argument) ->
                 Some target_path
+            | Texp_apply (({ exp_desc = Texp_ident (target_path, _, _); _ } as target), _)
+              when Option.is_some (function_of target) ->
+                Some target_path
             | _ -> None
           in
           match target_path with
