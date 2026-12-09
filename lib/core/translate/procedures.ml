@@ -2528,7 +2528,7 @@ let proc ~given ~past_structures ~proc_name ~pure ?declaration_name ?pure_name (
                           (tie ~loc:l
                              ~member:
                                (Polymorphic_functions.closure_member worker
-                                  (Polymorphic_functions.outer_member callback x))
+                                  (Polymorphic_functions.tie_member callback x))
                              (var environment) (var raven))))
             | _ -> [])
     | Some _ | None -> requires

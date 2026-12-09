@@ -507,9 +507,9 @@ let passed_implicits (contract : S.contract option) =
                 p.implicit_name.pid_str))
   | _ -> []
 
-(** The attribute of an implicit parameter of a callback clause whose value the caller
-    passes on from its own caller: each closure determines it, by a function of its
-    environment, that the callback's procedure requires it to agree with. *)
+(** The attribute of an implicit parameter of a callback clause that stands for a value
+    fixed while the function runs: each closure relates it to its environment, by a
+    relation that the callback's procedure, and the function, require to hold. *)
 let tied_attribute = "tied"
 
 (** The implicit parameters of the callback [clause] that are tied to its closures, with
@@ -540,8 +540,10 @@ let named_parameters (params : Typedtree.function_param list) =
 (** The names of a function's parameters [parameters] and the implicit parameters that its
     [contract] declares that the callback [clause] uses, also in its nested clauses, and
     the clause with them as its first implicit parameters, which the function passes: they
-    denote its values at the callback's call. An implicit parameter that the function is
-    passed itself is tied to the callback's closures. *)
+    denote its values at the callback's call. An implicit parameter of the function
+    without a default, unlike one that accumulates progress, is fixed while the function
+    runs, and so is tied to the callback's closures, as is one passed on from its own
+    caller. *)
 let outer_names ~(contract : S.contract option)
     ~(parameters : (string * Types.type_expr * Location.t) list) (clause : S.contract) =
   let header = Option.bind contract ~f:(fun c -> c.S.header) in
@@ -591,6 +593,8 @@ let outer_names ~(contract : S.contract option)
                let p =
                  if
                    List.mem p.implicit_name.pid_attrs passed_attribute ~equal:String.equal
+                   || Option.is_none p.implicit_default
+                      && not (String.equal x S.carried_name)
                  then
                    {
                      p with

@@ -87,9 +87,9 @@ let nested_member callback = "H_" ^ callback.callback_name
     modules' interface. *)
 let nested_signature callback = "H_Signature_" ^ callback.callback_name
 
-(** The function of [callback]'s closure modules that determines the value of its tied
-    implicit parameter [x] from the closure's environment. *)
-let outer_member callback x = "outer_" ^ callback.callback_name ^ "_" ^ x
+(** The relation of [callback]'s closure modules between the closure's environment and the
+    value of its tied implicit parameter [x]. *)
+let tie_member callback x = "tie_" ^ callback.callback_name ^ "_" ^ x
 
 (** The type of the ghost value that a closure module's given predicates take. *)
 let carried_type = "Carried"

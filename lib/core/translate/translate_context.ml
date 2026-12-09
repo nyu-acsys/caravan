@@ -55,13 +55,10 @@ let ident ~loc name = R.Ident.make ~loc name
 let name ~loc n = R.Name.make ~loc n
 let qualified_name ~loc text = Qualified_name.raven ~loc (Qualified_name.of_string text)
 
-(** That the closure function [member] at the closure environment [environment] is
+(** That the closure relation [member] holds of the closure environment [environment] and
     [value]: what a callback's procedure requires of a tied implicit parameter. *)
 let tie ~loc ~member environment value =
-  R.Spec.make
-    (R.Expr.binary ~loc Eq
-       (R.Expr.call ~loc (qualified_name ~loc member) [ environment ])
-       value)
+  R.Spec.make (R.Expr.call ~loc (qualified_name ~loc member) [ environment; value ])
 
 (** [f] mapped over [xs], stopping at the first error. *)
 let all (xs : 'a list) ~(f : 'a -> ('b, error) Result.t) : ('b list, error) Result.t =
