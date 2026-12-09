@@ -2384,6 +2384,20 @@ and closure_application ?callback ctx (e : Typedtree.expression) path
                    "A callback argument other than a lambda or a named function for a \
                     callback with nested callbacks")
         in
+        let* worker_dictionaries =
+          match target_worker with
+          | Some target when not (List.is_empty target.scheme.variables) ->
+              let* arguments =
+                State.of_result
+                  (Polymorphic_functions.instantiate_worker
+                     ~expand:(Datatypes.expand ctx.given.types)
+                     ~project:(Datatypes.representation_arguments ctx.given.types)
+                     ~at:argument.exp_loc target ~declaration:target.scheme.typ
+                     ~occurrence:argument.exp_type)
+              in
+              State.dictionaries_given ctx.given ~at:argument.exp_loc arguments
+          | Some _ | None -> State.return []
+        in
         (* A lambda is lifted; a named function or partial application is called. *)
         let* procedure, captured, forwarded =
           match argument.exp_desc with
@@ -2468,6 +2482,7 @@ and closure_application ?callback ctx (e : Typedtree.expression) path
               lambda_captured = captured;
               lambda_forwarded = forwarded;
               lambda_worker = target_worker;
+              lambda_dictionaries = worker_dictionaries;
               lambda_carried =
                 List.map ghosts ~f:(fun (x, _, _) -> x)
                 @ List.map
@@ -2475,12 +2490,15 @@ and closure_application ?callback ctx (e : Typedtree.expression) path
                        callback.callback_contract) ~f:(fun ((x : S.id), _) -> x.pid_str);
             } ))
   in
+  (* A nested callback's closure module takes its function's types, not its own. *)
   let* arguments =
-    State.of_result
-      (Polymorphic_functions.instantiate_worker
-         ~expand:(Datatypes.expand ctx.given.types)
-         ~project:(Datatypes.representation_arguments ctx.given.types)
-         ~at worker ~declaration:declaration.val_type ~occurrence)
+    if Option.is_some worker.closure_interface then State.return []
+    else
+      State.of_result
+        (Polymorphic_functions.instantiate_worker
+           ~expand:(Datatypes.expand ctx.given.types)
+           ~project:(Datatypes.representation_arguments ctx.given.types)
+           ~at worker ~declaration:declaration.val_type ~occurrence)
   in
   let* dictionaries = State.dictionaries_given ctx.given ~at arguments in
   let namespace = ctx.given.primitive_namespace in

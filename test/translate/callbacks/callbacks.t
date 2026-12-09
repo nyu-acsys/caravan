@@ -399,3 +399,32 @@ closure whose lambda does not capture the value under its name does not constrai
 
   $ caravan --shh nested_outer_deep.ml
   Verification successful.
+
+A generic function's nested callbacks: the interface of their arguments' closure modules
+is a member of the function's, and uses its value dictionaries.
+
+  $ caravan --shh nested_generic.ml
+  Verification successful.
+
+  $ caravan --shh nested_generic_fail.ml
+  [Warning] File "nested_generic_fail.ml", line 4, column 0 to line 5, column 62:
+  4 | let check_all (n : int) (v : 'a) (iter : ('a list -> unit) -> unit) =
+      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  Warning: check_all is trusted: its contract is assumed, not verified.
+  [Error] File "nested_generic_fail.ml", line 14, columns 39-49:
+  14 | let wrong () = check_all 1 3 (fun k -> k [ 3; 4 ])
+                                              ^^^^^^^^^^
+  Verification Error: A precondition may not hold for this call.
+  File "nested_generic_fail.ml", line 10, columns 17-36:
+  10 |         requires List.length xs <= n
+                        ^^^^^^^^^^^^^^^^^^^
+  Related Location: This assertion may not hold.
+  [Error] File "nested_generic_fail.ml", line 18, columns 14-17:
+  18 |   h (fun k -> k v)
+                     ^^^
+  Verification Error: A precondition may not hold for this call.
+  File "nested_generic_fail.ml", line 23, columns 19-28:
+  23 |           requires 1 < bound
+                          ^^^^^^^^^
+  Related Location: This assertion may not hold.
+  [1]

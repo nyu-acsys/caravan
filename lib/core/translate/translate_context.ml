@@ -169,6 +169,8 @@ type closure_lambda = {
   lambda_worker : Polymorphic_functions.t option;
       (** For a callback with nested callbacks, the passed function's worker, which the
           closure applies to an adapter of their closure module. *)
+  lambda_dictionaries : string list;
+      (** The value dictionaries of [lambda_worker]'s type variables at the call. *)
 }
 (** A function that a closure passes for a callback parameter. *)
 

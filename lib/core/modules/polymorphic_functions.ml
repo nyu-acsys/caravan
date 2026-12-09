@@ -98,10 +98,23 @@ let carried_type = "Carried"
 let fresh_carried () =
   Btype.newgenty (Tarrow (Nolabel, Predef.type_unit, Predef.type_unit, Types.commu_ok))
 
-(** The name that the interface of [worker]'s closure modules extends. *)
-let interface_stem worker =
-  Option.value_map worker.closure_interface ~default:worker.name ~f:(fun name ->
-      String.chop_suffix_if_exists name ~suffix:"$Callbacks")
+(** The interface of [worker]'s closure modules: that of a nested callback's arguments is
+    a member of the interface of its function's closure modules. *)
+let closure_interface_name worker =
+  Option.value worker.closure_interface ~default:(worker.name ^ "$Callbacks")
+
+(** The interface of [worker]'s closure modules as a member of the module at [base], which
+    implements the interface it is a member of; at [worker]'s function's closure module by
+    default. Outside interfaces, a nested interface is named through such a module. *)
+let interface_at ?base worker =
+  match worker.closure_interface with
+  | None -> closure_interface_name worker
+  | Some name ->
+      let base =
+        Option.value_or_thunk base ~default:(fun () ->
+            String.rsplit2_exn worker.name ~on:'.' |> fst)
+      in
+      base ^ "." ^ (String.rsplit2 name ~on:'.' |> Option.value_map ~default:name ~f:snd)
 
 (** The worker that [callback] of [worker] is, if it has nested callbacks: the functor
     member of [worker]'s closure module, over the closure module of their arguments. *)
@@ -127,8 +140,7 @@ let nested_worker worker callback =
       name =
         String.concat ~sep:"." [ worker.name; closure_parameter; nested_member callback ];
       closure_interface =
-        (* Named after the top-level interface, as interfaces nest only at the top level. *)
-        Some (interface_stem worker ^ "$" ^ callback.callback_name ^ "$Callbacks");
+        Some (closure_interface_name worker ^ "." ^ callback.callback_name ^ "$Callbacks");
       loc = worker.loc;
     }
 

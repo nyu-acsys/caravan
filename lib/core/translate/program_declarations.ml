@@ -1158,13 +1158,6 @@ let run ?(family_plan = Generic_family_plan.empty) (scopes : Program_scopes.t) :
               | None ->
                   Witnesses.parameter types ~at:f.loc ~variables:scheme.variables f.params
             in
-            let* () =
-              if
-                List.is_empty scheme.variables
-                || List.for_all callbacks ~f:(fun c -> List.is_empty c.callback_nested)
-              then Ok ()
-              else unsupported f.loc "Nested callbacks in a generic function"
-            in
             Ok
               (Some
                  Polymorphic_functions.

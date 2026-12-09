@@ -3122,8 +3122,7 @@ let callback_raising (callback : Polymorphic_functions.callback) =
     | `Any -> State.Raises_any)
 
 (** The name of the interface of the closure modules that [worker] takes. *)
-let callback_interface_name (worker : Polymorphic_functions.t) =
-  Option.value worker.closure_interface ~default:(worker.name ^ "$Callbacks")
+let callback_interface_name = Polymorphic_functions.closure_interface_name
 
 (** The procedure [name] of [callback] in a closure module, prepared in [ctx] from its
     clause, which takes the closure's environment first, with the callback's result type;
@@ -3417,7 +3416,6 @@ let rec adapter_members ~(given : inputs) ~at ~path ~source ~offset
     | Ok pairs
       when List.for_all pairs ~f:(fun (t, n) ->
                t.Polymorphic_functions.callback_position = n.callback_position + offset)
-           && List.is_empty into.scheme.variables
            && List.is_empty into.given_predicates
            && not into.carries ->
         Some pairs
@@ -3540,7 +3538,9 @@ let rec adapter_members ~(given : inputs) ~at ~path ~source ~offset
                   ~params:
                     [
                       ( ident ~loc:l Polymorphic_functions.closure_parameter,
-                        qualified_name ~loc:l (callback_interface_name into_nested) );
+                        qualified_name ~loc:l
+                          (Polymorphic_functions.interface_at
+                             ~base:(String.concat ~sep:"." path) into_nested) );
                     ]
                   ~implements:
                     [
@@ -3556,7 +3556,11 @@ let rec adapter_members ~(given : inputs) ~at ~path ~source ~offset
                     R.Member.module_ ~loc:l
                       ~implements:
                         [
-                          (qualified_name ~loc:l (callback_interface_name from_nested), []);
+                          ( qualified_name ~loc:l
+                              (Polymorphic_functions.interface_at
+                                 ~base:(String.concat ~sep:"." source)
+                                 from_nested),
+                            [] );
                         ]
                       (ident ~loc:l "Adapter") inner;
                     R.Member.instance ~loc:l
@@ -3584,7 +3588,7 @@ let rec adapter_members ~(given : inputs) ~at ~path ~source ~offset
     nested callbacks is, the instance of the passed function's worker [target] at an
     adapter of the member's parameter, the closure module of [nested]'s callbacks, to
     [target]'s interface. The target takes [offset] captured values first. *)
-let nested_adapter ~(given : inputs) ~at ~functor_path ~offset
+let nested_adapter ~(given : inputs) ~at ~functor_path ~offset ~dictionaries
     (nested : Polymorphic_functions.t) (target : Polymorphic_functions.t) =
   let open State.Syntax in
   let l = loc at in
@@ -3594,10 +3598,18 @@ let nested_adapter ~(given : inputs) ~at ~functor_path ~offset
       ~source:(functor_path @ [ Polymorphic_functions.closure_parameter ])
       ~offset ~into:target ~from:nested
   in
+  (* [target]'s value dictionaries are those of its type variables at the call. *)
+  let dictionaries =
+    List.mapi dictionaries ~f:(fun index dictionary ->
+        R.Member.alias ~loc:l
+          ~typ:(qualified_name ~loc:l Prelude.value_interface)
+          (ident ~loc:l ("A" ^ Int.to_string index))
+          (qualified_name ~loc:l dictionary))
+  in
   [
     R.Member.module_ ~loc:l
       ~implements:[ (qualified_name ~loc:l (callback_interface_name target), []) ]
-      (ident ~loc:l "Adapter") members;
+      (ident ~loc:l "Adapter") (dictionaries @ members);
     R.Member.instance ~loc:l
       ~def:
         ( qualified_name ~loc:l target.name,
@@ -3851,9 +3863,9 @@ let closure_module ~(given : inputs) (request : closure_request) =
                      target)
               in
               let+ members =
-                nested_adapter ~given ~at ~functor_path
+                nested_adapter ~given:local_ctx.given ~at ~functor_path
                   ~offset:(List.length lambda.lambda_captured)
-                  nested target
+                  ~dictionaries:lambda.lambda_dictionaries nested target
               in
               Some (nested, members)
         in
@@ -4098,7 +4110,12 @@ let closure_module ~(given : inputs) (request : closure_request) =
             List.return
             @@ R.Member.module_ ~loc:l
                  ~params:
-                   [ (parameter, qualified_name ~loc:l (callback_interface_name nested)) ]
+                   [
+                     ( parameter,
+                       qualified_name ~loc:l
+                         (Polymorphic_functions.interface_at
+                            ~base:(String.concat ~sep:"." path) nested) );
+                   ]
                  ~implements:
                    [
                      (* The signature, a member of the interface the closure implements. *)
@@ -4115,7 +4132,8 @@ let closure_module ~(given : inputs) (request : closure_request) =
   in
   State.return
     ( R.Member.module_ ~loc:l
-        ~implements:[ (qualified_name ~loc:l (callback_interface_name worker), []) ]
+        ~implements:
+          [ (qualified_name ~loc:l (Polymorphic_functions.interface_at worker), []) ]
         (ident ~loc:l request.closure_name)
         (dictionaries @ environment_types @ predicates @ List.concat procedures),
       (* The closure implements its worker's interface, emitted with the worker. *)
