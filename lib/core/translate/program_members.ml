@@ -399,8 +399,7 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
               let* interface =
                 match worker with
                 | Some worker when not (List.is_empty worker.callbacks) ->
-                    let+ members = callback_interface ~given ~contract worker in
-                    [ (worker.name, members) ]
+                    callback_interface ~given ~contract worker
                 | _ -> State.return []
               in
               (* One that may raise raises what its contract declares. *)
@@ -3085,12 +3084,12 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
           when (not (List.is_empty worker.callbacks))
                && Ident.same worker.Polymorphic_functions.id f.id ->
             let* given = State.of_result (with_given_predicates given f) in
-            let+ interface = callback_interface ~given ~contract:f.contract worker in
-            Some (worker.name, interface)
+            let+ interfaces = callback_interface ~given ~contract:f.contract worker in
+            Some interfaces
         | _ -> State.return None)
   in
   let callback_interfaces =
-    List.filter_opt callback_interfaces @ library_callback_interfaces
+    List.concat (List.filter_opt callback_interfaces) @ library_callback_interfaces
   in
   let* closures, state =
     let requests = state.State.tables.closure_requests in

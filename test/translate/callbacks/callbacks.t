@@ -256,3 +256,33 @@ clause names are fixed for the call, and its update binds only its own.
   Verification Error: A postcondition may not hold at this return point.
   Verification Error: An atomic postcondition may not hold at this commit point.
   Verification Error: A postcondition may not hold at this return point.
+
+A callback takes a callback: its closure module has a functor member over the closure
+module of the nested callback's arguments, which the client implements by applying the
+passed function's worker to an adapter.
+
+  $ caravan --shh nested.ml
+  Verification successful.
+
+The passed function calls its callback with a value that the nested clause does not
+admit.
+
+  $ caravan --shh nested_fail.ml
+  [Error] File "nested_fail.ml", line 14, columns 16-25:
+  14 | let client () = run twice
+                       ^^^^^^^^^
+  Verification Error: A precondition may not hold for this call.
+  File "nested_fail.ml", line 7, columns 17-22:
+  7 |         requires x > 0
+                       ^^^^^
+  Related Location: This assertion may not hold.
+  [1]
+
+A nested clause may not yet name the enclosing function's parameters.
+
+  $ caravan --shh nested_enclosing.ml
+  [Error] File "nested_enclosing.ml", line 5, columns 18-22:
+  5 |     callback () = iter k begin
+                        ^^^^
+  Unsupported Error: A nested callback clause that names the function's parameters is not supported yet.
+  [1]

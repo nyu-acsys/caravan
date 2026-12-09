@@ -1681,19 +1681,31 @@ let program_with_diagnostics ?(history = History.default) ?scopes (source : Sour
                           (ident ~loc:l (parameter index))
                           (qualified_name ~loc:l ("W." ^ parameter position)))) )
         in
-        Option.to_list
-          (Option.map callbacks ~f:(fun members ->
-               let interface = Program_items.callback_interface_name worker in
-               let path = String.split interface ~on:'.' in
-               let support =
-                 List.find support_plans ~f:(fun (owner, _, _, _) ->
-                     List.equal String.equal path owner)
-                 |> Option.value_map ~default:[] ~f:(fun (_, nodes, _, _) ->
-                     List.map nodes ~f:(fun node -> node.Generic_support.member))
-               in
-               R.Member.module_ ~loc:l ~interface:true
-                 (ident ~loc:l (Qualified_name.of_string interface).name)
-                 (support @ members)))
+        let interface_module worker members =
+          let interface = Program_items.callback_interface_name worker in
+          let path = String.split interface ~on:'.' in
+          let support =
+            List.find support_plans ~f:(fun (owner, _, _, _) ->
+                List.equal String.equal path owner)
+            |> Option.value_map ~default:[] ~f:(fun (_, nodes, _, _) ->
+                List.map nodes ~f:(fun node -> node.Generic_support.member))
+          in
+          R.Member.module_ ~loc:l ~interface:true
+            (ident ~loc:l (Qualified_name.of_string interface).name)
+            (support @ members)
+        in
+        (* The interfaces of the closure modules of nested callbacks' arguments come
+           first. *)
+        let nested =
+          List.filter_map worker.callbacks ~f:(fun callback ->
+              Option.bind (Polymorphic_functions.nested_worker worker callback)
+                ~f:(fun nested ->
+                  Option.map
+                    (List.Assoc.find callback_interfaces nested.name ~equal:String.equal)
+                    ~f:(interface_module nested)))
+        in
+        (if Option.is_some callbacks then nested else [])
+        @ Option.to_list (Option.map callbacks ~f:(interface_module worker))
         @ [
             R.Member.module_ ~loc:l ~params
               (ident ~loc:l (Qualified_name.of_string worker.name).name)

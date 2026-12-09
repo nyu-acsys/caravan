@@ -27,6 +27,8 @@ type callback = {
   callback_outer : string list;
       (** The function's parameters and implicit parameters that the clause names, which
           the callback takes after its arguments, as ghost parameters. *)
+  callback_nested : callback list;
+      (** The callback's own function-valued parameters, with their nested clauses. *)
 }
 (** A function-valued parameter with its callback contract. *)
 
@@ -51,6 +53,8 @@ type t = {
   parameter_names : string option list;
       (** The function's parameters, by which its defaults name them. *)
   name : string;
+  closure_interface : string option;
+      (** The interface of its closure modules, if not the one named after it. *)
   loc : Location.t;
 }
 
@@ -72,12 +76,47 @@ let mask_member callback = "mask_" ^ callback.callback_name
 let callback_mask worker callback =
   Printf.sprintf "%s.%s.%s" worker.name closure_parameter (mask_member callback)
 
+(** The functor member of a closure module that a callback with nested callbacks is, which
+    takes the closure module of their arguments. *)
+let nested_member callback = "H_" ^ callback.callback_name
+
+(** The signature of [nested_member callback], a parameterized interface of the closure
+    modules' interface. *)
+let nested_signature callback = "H_Signature_" ^ callback.callback_name
+
 (** The type of the ghost value that a closure module's given predicates take. *)
 let carried_type = "Carried"
 
 (** A fresh type node to stand for a worker's carried type. *)
 let fresh_carried () =
   Btype.newgenty (Tarrow (Nolabel, Predef.type_unit, Predef.type_unit, Types.commu_ok))
+
+(** The worker that [callback] of [worker] is, if it has nested callbacks: the functor
+    member of [worker]'s closure module, over the closure module of their arguments. *)
+let nested_worker worker callback =
+  Option.some_if
+    (not (List.is_empty callback.callback_nested))
+    {
+      id = callback.callback_parameter;
+      paths = [];
+      scheme = { typ = callback.callback_type; variables = [] };
+      restriction = None;
+      witness = None;
+      callbacks = callback.callback_nested;
+      given_predicates = [];
+      carried = fresh_carried ();
+      carries = false;
+      implicit_defaults = [];
+      parameter_names =
+        List.map
+          (Option.value_map callback.callback_contract.header ~default:[] ~f:(fun h ->
+               h.Caravan_spec.Spec_ast.hd_args))
+          ~f:(function Caravan_spec.Spec_ast.Lvar x -> Some x.pid_str | _ -> None);
+      name =
+        String.concat ~sep:"." [ worker.name; closure_parameter; nested_member callback ];
+      closure_interface = Some (worker.name ^ "$" ^ callback.callback_name ^ "$Callbacks");
+      loc = worker.loc;
+    }
 
 (** The name by which specification types denote the type variable [typ]: its own, or one
     made from its identity. *)
@@ -159,11 +198,12 @@ let discover ?(excluded = []) ?(additional = []) ?(expand = Fn.id)
       | Tpackage _ | Tfunctor _ ->
           unsupported ()
   in
-  (* A function-valued parameter, whose contract a callback clause gives. *)
+  (* A function-valued parameter, whose contract a callback clause gives; its arguments
+     may be functions too, with nested callback clauses. *)
   let rec parameter state typ =
     match Types.get_desc (expand typ) with
     | Tarrow (_, argument, result, _) ->
-        let* state = value state argument in
+        let* state = parameter state argument in
         parameter state result
     | Tpoly (body, []) -> parameter state body
     | _ -> value state typ

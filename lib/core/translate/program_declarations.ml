@@ -150,7 +150,7 @@ let function_worker polymorphic_functions (f : func) =
 (** The function-valued parameters among [parameters], by their positions, identifiers,
     names, types and locations, of the function [name] with [contract] in [environment],
     each with the callback clause of the contract that its name heads. *)
-let callbacks_of_parameters types ~name ~(contract : S.contract option) ~environment
+let rec callbacks_of_parameters types ~name ~(contract : S.contract option) ~environment
     parameters =
   let clauses = Option.value_map contract ~default:[] ~f:(fun c -> c.S.callbacks) in
   let named = List.map parameters ~f:(fun (_, _, x, typ, at) -> (x, typ, at)) in
@@ -200,6 +200,10 @@ let callbacks_of_parameters types ~name ~(contract : S.contract option) ~environ
                Callback_lifting.outer_names ~contract ~parameters:named
                  clause.callback_contract
              in
+             let* nested =
+               nested_callbacks types ~name:source ~environment ~outer:(contract, named)
+                 typ clause_contract
+             in
              Ok
                Polymorphic_functions.
                  {
@@ -216,6 +220,7 @@ let callbacks_of_parameters types ~name ~(contract : S.contract option) ~environ
                        ~f:(function
                          | State.Raises keys -> `Exceptions keys | Raises_any -> `Any);
                    callback_outer = outer;
+                   callback_nested = nested;
                  }
          | [] ->
              error at
@@ -224,6 +229,63 @@ let callbacks_of_parameters types ~name ~(contract : S.contract option) ~environ
          | _ :: clause :: _ ->
              error clause.callback_loc
                (Printf.sprintf "%s has more than one callback clause" source)))
+
+(** The function-valued parameters of the callback [name] of type [typ], each with the
+    nested callback clause of its [clause] that its name heads. *)
+and nested_callbacks types ~name ~environment ~outer typ (clause : S.contract) =
+  let rec arguments t =
+    match Types.get_desc (Datatypes.expand types t) with
+    | Tarrow (_, argument, result, _) -> argument :: arguments result
+    | _ -> []
+  in
+  let named = Option.value_map clause.header ~default:[] ~f:(fun h -> h.S.hd_args) in
+  let parameters =
+    List.filter_mapi (arguments typ) ~f:(fun position t ->
+        match List.nth named position with
+        | Some (S.Lvar x) ->
+            Some (position, Ident.create_local x.pid_str, x.pid_str, t, x.pid_loc)
+        | _ -> None)
+  in
+  let* nested =
+    callbacks_of_parameters types ~name ~contract:(Some clause) ~environment parameters
+  in
+  let at =
+    Option.value_map clause.header ~default:Location.none ~f:(fun h ->
+        h.S.hd_name.pid_loc)
+  in
+  let unsupported_if condition what = if condition then unsupported at what else Ok () in
+  let* () =
+    unsupported_if
+      (not (List.is_empty nested || List.is_empty clause.given))
+      "Given predicates of a callback with nested callbacks"
+  in
+  let* () =
+    unsupported_if
+      (List.exists nested ~f:(fun (c : Polymorphic_functions.callback) ->
+           not (List.is_empty c.callback_nested)))
+      "Callbacks nested more than one level deep"
+  in
+  (* The names of the enclosing function that a nested clause uses. *)
+  let* enclosing =
+    let contract, parameters = outer in
+    Result.all
+      (List.map nested ~f:(fun (c : Polymorphic_functions.callback) ->
+           Result.map ~f:fst
+             (Callback_lifting.outer_names ~contract ~parameters c.callback_contract)))
+  in
+  let* () =
+    unsupported_if
+      (List.exists nested ~f:(fun (c : Polymorphic_functions.callback) ->
+           Callback_lifting.names_carried c.callback_contract
+           || not (List.is_empty c.callback_outer)))
+      "A nested callback clause that names the carried value or the callback's parameters"
+  in
+  let* () =
+    unsupported_if
+      (List.exists enclosing ~f:(Fn.non List.is_empty))
+      "A nested callback clause that names the function's parameters"
+  in
+  Ok nested
 
 (** The function-valued parameters of [f], each with the callback clause of its contract
     that its name heads. *)
@@ -932,6 +994,7 @@ let run ?(family_plan = Generic_family_plan.empty) (scopes : Program_scopes.t) :
                       String.concat ~sep:"."
                         ((Qualified_name.of_string operation_name).path
                         @ [ "Poly$" ^ operation_member ]);
+                    closure_interface = None;
                     loc = signature.site.item_loc;
                   }
             in
@@ -1112,6 +1175,13 @@ let run ?(family_plan = Generic_family_plan.empty) (scopes : Program_scopes.t) :
               | None ->
                   Witnesses.parameter types ~at:f.loc ~variables:scheme.variables f.params
             in
+            let* () =
+              if
+                List.is_empty scheme.variables
+                || List.for_all callbacks ~f:(fun c -> List.is_empty c.callback_nested)
+              then Ok ()
+              else unsupported f.loc "Nested callbacks in a generic function"
+            in
             Ok
               (Some
                  Polymorphic_functions.
@@ -1141,6 +1211,7 @@ let run ?(family_plan = Generic_family_plan.empty) (scopes : Program_scopes.t) :
                                Some (Ident.name x)
                            | _ -> None);
                      name = Generic_family_plan.runtime family_plan f.id name;
+                     closure_interface = None;
                      loc = f.loc;
                    })
         in
@@ -2455,6 +2526,7 @@ let run ?(family_plan = Generic_family_plan.empty) (scopes : Program_scopes.t) :
                        name =
                          lib.library_name ^ "."
                          ^ Fresh_names.fresh ("Poly$" ^ value.val_name.txt);
+                       closure_interface = None;
                        loc = value.val_loc;
                      })))
   in

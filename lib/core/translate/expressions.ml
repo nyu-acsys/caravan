@@ -645,7 +645,12 @@ and expr_body ~tail ~keep_scope ~raw (ctx : context) (e : Typedtree.expression) 
                 Spec_terms.formula env
                   { S.term_desc = Tvar (Qid (S.mk_id ~loc:at x)); term_loc = at })
           in
-          call ~callback:true ~trailing ctx e target (callee :: args)
+          begin match nested_callback ctx path with
+          | Some nested ->
+              closure_application ~callback:(target, trailing) ctx e normalized
+                declaration callee.exp_type nested (callee :: args)
+          | None -> call ~callback:true ~trailing ctx e target (callee :: args)
+          end
       | None, Some worker ->
           closure_application ctx e normalized declaration callee.exp_type worker args
       | None, None -> apply ctx e path declaration callee.exp_type args
@@ -2147,13 +2152,29 @@ and closure_worker ctx path =
       Some worker
   | _ -> None
 
+(** The worker that a call of the callback parameter [path] with nested callbacks is. *)
+and nested_callback ctx path =
+  match (path, ctx.given.current_polymorphic) with
+  | Path.Pident id, Some worker ->
+      List.find_map worker.callbacks ~f:(fun callback ->
+          if Ident.same callback.callback_parameter id then
+            Polymorphic_functions.nested_worker worker callback
+          else None)
+  | _ -> None
+
 (** The call [e] of [path], which passes lambdas for the callback parameters of [worker]:
     a call of the worker's instance at a closure module for them, which it requests, with
     the lambdas' captured variables as their environments and the defaults of implicit
-    parameters. *)
-and closure_application ctx (e : Typedtree.expression) path
+    parameters. A call of a callback with nested callbacks, whose procedure [callback]
+    gives with its trailing arguments, has the callback first among [args]. *)
+and closure_application ?callback ctx (e : Typedtree.expression) path
     (declaration : Types.value_description) occurrence (worker : Polymorphic_functions.t)
     (args : Typedtree.expression list) =
+  let callee, args =
+    match (callback, args) with
+    | Some _, callee :: args -> (Some callee, args)
+    | _ -> (None, args)
+  in
   let at = e.exp_loc in
   let l = loc at in
   (* A member of a functor application has its contracts' types at the application. *)
@@ -2328,6 +2349,31 @@ and closure_application ctx (e : Typedtree.expression) path
                 ~f:(fun procedure -> (target_path, procedure))
           | _ -> None
         in
+        let nested =
+          Option.is_some (Polymorphic_functions.nested_worker worker callback)
+        in
+        (* A callback with nested callbacks takes a function with a worker of its own. *)
+        let* target_worker =
+          match argument.exp_desc with
+          | _ when not nested -> State.return None
+          | Texp_ident (target_path, _, _) when Option.is_some (function_of argument) ->
+              begin match
+                Path_bindings.find ctx.given.polymorphic_functions target_path
+              with
+              | Some target when not (List.is_empty target.callbacks) ->
+                  State.return (Some target)
+              | _ ->
+                  State.of_result
+                    (unsupported argument.exp_loc
+                       "A function without callback clauses for a callback with nested \
+                        callbacks")
+              end
+          | _ ->
+              State.of_result
+                (unsupported argument.exp_loc
+                   "A callback argument other than a named function for a callback with \
+                    nested callbacks")
+        in
         (* A lambda is lifted; a named function or partial application is called. *)
         let* procedure, captured, forwarded =
           match argument.exp_desc with
@@ -2411,6 +2457,7 @@ and closure_application ctx (e : Typedtree.expression) path
               lambda_procedure = procedure;
               lambda_captured = captured;
               lambda_forwarded = forwarded;
+              lambda_worker = target_worker;
               lambda_carried =
                 List.map ghosts ~f:(fun (x, _, _) -> x)
                 @ List.map
@@ -2458,9 +2505,12 @@ and closure_application ctx (e : Typedtree.expression) path
     State.instance_given ctx.given ~target:worker.name ~dictionaries:[ closure ]
   in
   let* target =
-    State.of_result
-      (Report.expect ~at "The procedure of this call"
-         (resolved_call ctx.given.functions ctx.given.libraries path))
+    match callback with
+    | Some (target, _) -> State.return target
+    | None ->
+        State.of_result
+          (Report.expect ~at "The procedure of this call"
+             (resolved_call ctx.given.functions ctx.given.libraries path))
   in
   let actual_target = instance ^ "." ^ (Qualified_name.of_string target).name in
   let environments =
@@ -2519,10 +2569,14 @@ and closure_application ctx (e : Typedtree.expression) path
       in
       carried_value :: defaults
   in
+  let supplied = List.map evaluated ~f:(fun (i, _, value, _) -> (i, value)) in
   let+ statements, value =
-    call ~actual_target
-      ~supplied:(List.map evaluated ~f:(fun (i, _, value, _) -> (i, value)))
-      ~trailing ctx e target args
+    match (callback, callee) with
+    | Some (_, outer), Some callee ->
+        call ~actual_target ~callback:true
+          ~supplied:(List.map supplied ~f:(fun (i, value) -> (i + 1, value)))
+          ~trailing:(outer @ trailing) ctx e target (callee :: args)
+    | _ -> call ~actual_target ~supplied ~trailing ctx e target args
   in
   (List.concat_map (List.rev evaluated) ~f:(fun (_, s, _, _) -> s) @ statements, value)
 
