@@ -31,9 +31,11 @@ type t = {
   imports : import list;
       (** The types of other compilation units that the closure types' function types use:
           variants, and abbreviations of function types. *)
+  callees : (Data_types.constructor_description * Ident.t) list;
+      (** Each constructor, with the function its closure values apply. *)
 }
 
-let empty = { types = []; constructors = []; imports = [] }
+let empty = { types = []; constructors = []; imports = []; callees = [] }
 
 (** The partial application [e] of a function with arity [arity]: its function and the
     supplied arguments. *)
@@ -310,14 +312,172 @@ let declare ?(declarations = []) env (producers : producer list) =
                       (Longident.Lident (constructor index p))
                       env
                   with
-                  | description -> Ok (p.expression, description)
+                  | description -> Ok (p, description)
                   | exception Stdlib.Not_found ->
                       Report.internal p.expression.exp_loc
                         "The closure value's constructor is not declared"))))
   in
-  Ok { types; constructors; imports }
+  let callees =
+    List.map constructors ~f:(fun ((p : producer), description) ->
+        (description, p.callee))
+    |> List.dedup_and_sort
+         ~compare:(fun ((a : Data_types.constructor_description), _) (b, _) ->
+           String.compare a.cstr_name b.cstr_name)
+  in
+  let constructors =
+    List.map constructors ~f:(fun ((p : producer), description) ->
+        (p.expression, description))
+  in
+  Ok { types; constructors; imports; callees }
 
-(** [structure] with each producer written as its constructor. *)
+(** The bindings of the type variables of [pattern] that make it [actual]. *)
+let rec matching env bindings pattern actual =
+  let pattern = Ctype.expand_head env pattern and actual = Ctype.expand_head env actual in
+  let equal a b = Ctype.is_equal env false [ a ] [ b ] in
+  let all bindings xs ys =
+    List.fold2_exn xs ys ~init:(Some bindings) ~f:(fun bindings x y ->
+        Option.bind bindings ~f:(fun bindings -> matching env bindings x y))
+  in
+  match (Types.get_desc pattern, Types.get_desc actual) with
+  | Tvar _, _ ->
+      begin match List.Assoc.find bindings (Types.get_id pattern) ~equal:Int.equal with
+      | Some bound -> Option.some_if (equal bound actual) bindings
+      | None -> Some ((Types.get_id pattern, actual) :: bindings)
+      end
+  | Tarrow (l, a1, a2, _), Tarrow (m, b1, b2, _) when Poly.equal l m ->
+      all bindings [ a1; a2 ] [ b1; b2 ]
+  | Ttuple xs, Ttuple ys when List.length xs = List.length ys ->
+      all bindings (List.map xs ~f:snd) (List.map ys ~f:snd)
+  | Tconstr (p, xs, _), Tconstr (q, ys, _)
+    when Path.same p q && List.length xs = List.length ys ->
+      all bindings xs ys
+  | _ -> Option.some_if (equal pattern actual) bindings
+
+(** The call [call] of the closure value [closure] written as a match on its variant, with
+    a case calling each producer, if [closure]'s function type has a variant. *)
+let dispatch closures ~parameters (call : Typedtree.expression)
+    (closure : Typedtree.expression) args =
+  let env = call.exp_env in
+  let at = call.exp_loc in
+  let variant =
+    List.find_map closures.types ~f:(fun closure_type ->
+        Option.bind (matching env [] closure_type.function_type closure.exp_type)
+          ~f:(fun bindings ->
+            Option.all
+              (List.map (variables closure_type.function_type) ~f:(fun v ->
+                   List.Assoc.find bindings v ~equal:Int.equal))
+            |> Option.map ~f:(fun arguments -> (closure_type.declaration, arguments))))
+  in
+  Option.map variant ~f:(fun ((declaration : Typedtree.type_declaration), arguments) ->
+      let path = Path.Pident declaration.typ_id in
+      let variant_type = Ctype.newconstr path arguments in
+      let pattern desc typ =
+        {
+          Typedtree.pat_desc = desc;
+          pat_loc = at;
+          pat_extra = [];
+          pat_type = typ;
+          pat_env = env;
+          pat_attributes = [];
+        }
+      in
+      let expression desc typ =
+        { call with exp_desc = desc; exp_type = typ; exp_extra = []; exp_attributes = [] }
+      in
+      let uid = Shape.Uid.internal_not_actually_unique in
+      let reference id typ (description : Types.value_description) =
+        expression
+          (Texp_ident
+             ( Path.Pident id,
+               Location.mkloc (Longident.Lident (Ident.name id)) at,
+               description ))
+          typ
+      in
+      let local id typ =
+        reference id typ
+          {
+            Types.val_type = typ;
+            val_kind = Val_reg;
+            val_loc = at;
+            val_attributes = [];
+            val_uid = uid;
+          }
+      in
+      let case ((description : Data_types.constructor_description), callee) =
+        let payload =
+          List.map description.cstr_args ~f:(fun argument ->
+              match Types.get_desc description.cstr_res with
+              | Tconstr (_, parameters, _) ->
+                  Ctype.apply env parameters argument arguments
+              | _ -> argument)
+        in
+        let variables =
+          List.mapi payload ~f:(fun i typ ->
+              (Ident.create_local (Printf.sprintf "captured_%d" i), typ))
+        in
+        let constructor =
+          { description with cstr_res = variant_type; cstr_args = payload }
+        in
+        let lhs =
+          pattern
+            (Typedtree.Tpat_construct
+               ( Location.mkloc (Longident.Lident description.cstr_name) at,
+                 constructor,
+                 List.map variables ~f:(fun (id, typ) ->
+                     pattern
+                       (Typedtree.Tpat_var (id, Location.mkloc (Ident.name id) at, uid))
+                       typ),
+                 None ))
+            variant_type
+        in
+        (* A specification holds of the closures capturing its parameters, which the
+           call passes, as the same values. *)
+        let captured =
+          if
+            List.length parameters = List.length variables
+            && List.for_all2_exn parameters variables ~f:(fun (_, a) (_, b) ->
+                Ctype.is_equal env false [ a ] [ b ])
+          then parameters
+          else variables
+        in
+        let applied =
+          List.map captured ~f:(fun (id, typ) ->
+              (Asttypes.Nolabel, Typedtree.Arg (local id typ)))
+          @ args
+        in
+        let argument_type = function
+          | label, Typedtree.Arg (a : Typedtree.expression) -> Some (label, a.exp_type)
+          | _, Typedtree.Omitted _ -> None
+        in
+        let callee_type =
+          List.fold_right (List.filter_map applied ~f:argument_type) ~init:call.exp_type
+            ~f:(fun (label, a) result ->
+              Btype.newgenty (Tarrow (label, a, result, Types.commu_ok)))
+        in
+        let callee_value =
+          match Env.find_value (Path.Pident callee) env with
+          | description -> reference callee callee_type description
+          | exception Stdlib.Not_found -> local callee callee_type
+        in
+        {
+          Typedtree.c_lhs = Typedtree.as_computation_pattern lhs;
+          c_cont = None;
+          c_guard = None;
+          c_rhs = expression (Texp_apply (callee_value, applied)) call.exp_type;
+        }
+      in
+      let cases =
+        List.filter closures.callees
+          ~f:(fun ((description : Data_types.constructor_description), _) ->
+            match Types.get_desc description.cstr_res with
+            | Tconstr (p, _, _) -> Path.same p path
+            | _ -> false)
+      in
+      expression (Texp_match (closure, List.map cases ~f:case, [], Total)) call.exp_type)
+
+(** [structure] with each producer written as its constructor, and the calls of closure
+    values in the functions applying closures under a specification dispatched to their
+    producers. *)
 let rewrite closures (structure : Typedtree.structure) =
   let expr (mapper : Tast_mapper.mapper) (e : Typedtree.expression) =
     match
@@ -337,6 +497,40 @@ let rewrite closures (structure : Typedtree.structure) =
         { e with exp_desc = Texp_construct (lid, description, supplied) }
   in
   let mapper = { Tast_mapper.default with expr } in
+  (* The call of the closure [s] in [caravan_apply_stream self s ()], with the parameters
+     [parameters], those before [s] its specification's. *)
+  let dispatching parameters (mapper : Tast_mapper.mapper) (e : Typedtree.expression) =
+    match e.exp_desc with
+    | Texp_apply (({ exp_desc = Texp_ident (Pident s, _, _); _ } as closure), args) ->
+        let args =
+          List.map args ~f:(function
+            | label, Typedtree.Arg a -> (label, Typedtree.Arg (mapper.expr mapper a))
+            | argument -> argument)
+        in
+        let parameters =
+          List.take_while parameters ~f:(fun (id, _) -> not (Ident.same id s))
+        in
+        Option.value
+          (dispatch closures ~parameters e closure args)
+          ~default:(expr mapper e)
+    | _ -> expr mapper e
+  in
+  let value_binding (m : Tast_mapper.mapper) (binding : Typedtree.value_binding) =
+    match (binding.vb_pat.pat_desc, binding.vb_expr.exp_desc) with
+    | Tpat_var (id, _, _), Texp_function (params, _)
+      when Closure_specs.is_apply (Ident.name id) ->
+        let parameters =
+          List.filter_map params ~f:(fun (p : Typedtree.function_param) ->
+              match p.fp_kind with
+              | Tparam_pat pattern -> Some (p.fp_param, pattern.pat_type)
+              | Tparam_optional_default _ -> None)
+        in
+        Tast_mapper.default.value_binding
+          { mapper with expr = dispatching parameters }
+          binding
+    | _ -> Tast_mapper.default.value_binding m binding
+  in
+  let mapper = { mapper with value_binding } in
   mapper.structure mapper structure
 
 (** The closure values of [structure], whose functions have the arities [arity], and

@@ -153,6 +153,7 @@ type t = {
           helped, each on a key. *)
   interface : interface option;
   proof : S.proof_decl list;  (** The declarations of the proof. *)
+  closure_specs : S.closure_spec list;
   proof_scopes : Proof_scopes.t;
   libraries : library list;
   project_dependencies : string list;

@@ -47,3 +47,21 @@ A program that also uses the standard library's finite sequences:
                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   Unsupported Error: A call of Stdlib__List.of_seq is not supported yet.
   [1]
+
+A closure specification, which the producers of its closures satisfy:
+
+  $ caravan --shh counting.ml
+  Verification successful.
+
+A call clause that a producer does not satisfy:
+
+  $ caravan --shh wrong_counting.ml
+  [Error] File "wrong_counting.mlp", line 5, columns 54-54:
+  5 |     | Cons (x, rest) -> x = n && counting (n - 1) rest
+                                                            ^
+  Verification Error: A postcondition may not hold at this return point.
+  File "wrong_counting.mlp", line 4, columns 13-18:
+  4 |     | Nil -> n < 0
+                   ^^^^^
+  Related Location: This assertion may not hold.
+  [1]

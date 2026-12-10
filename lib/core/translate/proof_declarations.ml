@@ -1200,10 +1200,53 @@ let pure_logical_body env (t : S.term) =
              "A pure logical function cannot use ownership or predicates"
          else Ok ()))
 
+(** The definition of a closure specification with the parameters [params], the closure
+    last: the closure is one of the closure values whose captured values are the other
+    parameters. *)
+let closure_holds ctx ~ocaml_env ~at params =
+  let open State.Syntax in
+  let l = loc at in
+  let types = ctx.given.types in
+  let var raven = R.Expr.var ~loc:l (name ~loc:l raven) in
+  let captured, closure = List.split_n params (List.length params - 1) in
+  let _, closure_raven, closure_type, _ = List.hd_exn closure in
+  match Datatypes.desc types closure_type with
+  | Tconstr (path, arguments, _) ->
+      let data =
+        List.find types ~f:(fun (data : Datatypes.t) ->
+            Option.is_some data.closure
+            && Option.exists data.id ~f:(fun id -> Path.same path (Path.Pident id)))
+      in
+      let* closure_typ = State.typ ctx ~at closure_type in
+      let conforming (data : Datatypes.t) (ctor : Datatypes.ctor) =
+        List.length ctor.args = List.length captured
+        && List.for_all2_exn ctor.args captured ~f:(fun argument (_, _, typ, _) ->
+            Datatypes.same_type types
+              (Ctype.apply ocaml_env data.parameters argument arguments)
+              typ)
+      in
+      let disjuncts =
+        Option.value_map data ~default:[] ~f:(fun data ->
+            List.filter_map data.ctors ~f:(fun ctor ->
+                Option.some_if (conforming data ctor)
+                  (R.Expr.binary ~loc:l Eq (var closure_raven)
+                     (R.Expr.annotated
+                        (R.Expr.call ~loc:l
+                           (Datatypes.ctor_name ~loc:l data ctor)
+                           (List.map captured ~f:(fun (_, raven, _, _) -> var raven)))
+                        closure_typ))))
+      in
+      State.return
+        (Option.value
+           (List.reduce disjuncts ~f:(R.Expr.binary ~loc:l Or))
+           ~default:(R.Expr.bool ~loc:l false))
+  | _ ->
+      State.of_result (error at "A closure specification's last parameter is a closure")
+
 (** Logical definitions and their termination measures are checked with the proof. *)
 let proof_function types ~shared ~ocaml_env ~preds ~spec_funcs ~proof_support ?member_name
     ?(primitive_namespace = []) ?(generic_predicates = []) ?polymorphic_functions
-    ?signature ~as_value declaration =
+    ?signature ?(closure = false) ~as_value declaration =
   match declaration with
   | S.Proof_function
       {
@@ -1289,7 +1332,10 @@ let proof_function types ~shared ~ocaml_env ~preds ~spec_funcs ~proof_support ?m
           (Source.check_logical_function ocaml_env ~functions:(List.map spec_funcs ~f:fst)
              declaration)
       in
-      let* body = formula env function_body in
+      let* body =
+        if closure then closure_holds ctx ~ocaml_env ~at:function_name.pid_loc params
+        else formula env function_body
+      in
       let* decreases = Variants.decreases env function_variant in
       let+ result = State.fresh "result" in
       let member =

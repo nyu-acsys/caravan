@@ -436,6 +436,7 @@ let map_outlines f (proof : S.proof_file) =
       | d -> d)
   in
   {
+    proof with
     S.outlines = List.map proof.outlines ~f;
     declarations = declarations proof.declarations;
   }
@@ -468,13 +469,15 @@ let rec add_at modules ~added ~outlines (proof : S.proof_file) =
   match modules with
   | [] ->
       {
+        proof with
         S.declarations = proof.declarations @ added;
         outlines = proof.outlines @ outlines;
       }
   | m :: rest ->
       let inner (declarations, module_outlines) =
         let p =
-          add_at rest ~added ~outlines { S.declarations; outlines = module_outlines }
+          add_at rest ~added ~outlines
+            { S.declarations; outlines = module_outlines; closures = [] }
         in
         (p.declarations, p.outlines)
       in

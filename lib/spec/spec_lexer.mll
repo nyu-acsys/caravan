@@ -38,6 +38,7 @@
         "if", IF;
         "action", ACTION;
         "callback", CALLBACK;
+        "closure", CLOSURE;
         "consumes", CONSUMES;
         "continues", CONTINUES;
         "end", END;

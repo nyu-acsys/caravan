@@ -661,7 +661,20 @@ type proof_decl =
           the state, the fields it changes, in terms of the state before, and the
           functions it linearizes. Without a step, only [(*@ performs a *)] names it. *)
 
-type proof_file = { declarations : proof_decl list; outlines : outline list }
+type closure_spec = {
+  closure_name : id;
+  closure_params : (id * pty) list;  (** Its parameters, the closure last. *)
+  closure_contract : contract;  (** The call clause, [r = s () requires p ensures q]. *)
+  closure_loc : Location.t;
+}
+(** A closure specification, [closure stream (self : 'a t) (s : 'a Seq.t) : r = s () ...]:
+    the pure predicate [stream self s] that a call of [s] satisfies the call clause. *)
+
+type proof_file = {
+  declarations : proof_decl list;
+  outlines : outline list;
+  closures : closure_spec list;
+}
 
 (** What an atomic step does to the update of the function that performs it, if its result
     matches a pattern: linearize it, with the function's result or a given one, leave it

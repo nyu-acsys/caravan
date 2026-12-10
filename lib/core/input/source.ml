@@ -944,7 +944,7 @@ let load ?(include_dirs = []) ?(discover_dependencies = true) ?(origin = Disk)
     let* proof_file = companion_proof ~read file in
     let* proof_file_contents =
       Option.value_map proof_file
-        ~default:(Ok { S.declarations = []; outlines = [] })
+        ~default:(Ok { S.declarations = []; outlines = []; closures = [] })
         ~f:load_proof
     in
     let proof_text = Option.value_map proof_file ~default:"" ~f:snd in
@@ -959,6 +959,19 @@ let load ?(include_dirs = []) ?(discover_dependencies = true) ?(origin = Disk)
     in
     let* parsed, proof_file_contents, spawn_contracts, spawn_choices =
       Spawn_lifting.lift_all ~env ~text ~proof_text ~comments parsed proof_file_contents
+    in
+    let* parsed, proof_file_contents, closure_contracts =
+      Closure_specs.desugar ~text parsed proof_file_contents
+    in
+    let spawn_contracts = spawn_contracts @ closure_contracts in
+    (* The functions applying closures follow the program, in its scope. *)
+    let scope =
+      List.fold closure_contracts ~init:scope ~f:(fun scope (a : Annotation.t) ->
+          if a.loc.loc_end.pos_cnum > scope.location.loc_end.pos_cnum then
+            {
+              Declaration_scope.location = { scope.location with loc_end = a.loc.loc_end };
+            }
+          else scope)
     in
     let comments =
       List.filter comments ~f:(fun (_, at) ->
@@ -1525,6 +1538,7 @@ let load ?(include_dirs = []) ?(discover_dependencies = true) ?(origin = Disk)
                 pending;
                 interface;
                 proof;
+                closure_specs = proof_file_contents.closures;
                 proof_scopes;
                 libraries;
                 project_dependencies = project.dependencies;

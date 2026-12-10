@@ -117,7 +117,34 @@ let rec repeat x : _ Seq.t = fun () -> Seq.Cons (x, repeat x)
     ensures match r with Seq.Nil -> false | Seq.Cons (y, _) -> y === x *)
 ```
 
-Contracts can match on such data, but not yet describe or call the closures in it.
+A closure specification, declared in the proof file, describes what calling such a closure
+does, here of a stream like the one below. It names the closure's other parameters, and its call clause is a contract for the call:
+
+```proof
+closure counting (n : int) (s : stream) :
+  r = s ()
+  ensures match r with
+    | Nil -> n <= 0
+    | Cons (x, rest) -> x = n && counting (n - 1) rest
+```
+
+`counting n s` is then a pure fact that contracts can state, as `count`'s does of the tail it
+stores:
+
+```caravan
+type stream = unit -> node
+and node = Nil | Cons of int * stream
+
+let rec count n = fun () -> if n <= 0 then Nil else Cons (n, count (n - 1))
+(*@ r = count n ()
+    ensures match r with
+      | Nil -> n <= 0
+      | Cons (x, rest) -> x = n && counting (n - 1) rest *)
+```
+
+It holds of the closures whose producer, here `count (n - 1)`, captures the specification's
+parameters. Caravan checks that each producer's contract gives the call clause. Calls of
+closures found in data are not supported yet.
 
 ## Passing a callback on {#sec:passing-a-callback-on}
 

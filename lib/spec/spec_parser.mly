@@ -196,10 +196,12 @@
               raise (Syntax_error (element.pid_loc,
                 "The element predicate of a list segment must be declared before it"))
           end
-      | `Outline _ -> declarations
+      | `Outline _ | `Closure _ -> declarations
     in
     ( List.rev (List.fold_left expand [] items),
-      List.filter_map (function `Outline o -> Some o | `Decl _ | `Segment _ -> None) items )
+      List.filter_map (function
+        | `Outline o -> Some o
+        | `Decl _ | `Segment _ | `Closure _ -> None) items )
 
   (* The record types that no invariant takes as its state are logical records. *)
   let logical_records declarations =
@@ -323,7 +325,7 @@
 %token REQUIRES ENSURES VARIANT OPENS PURE INVARIANT PREDICATE FOLD UNFOLD ASSERT CUT ATOMIC
 %token ATOMIC_REQUIRES ATOMIC_ENSURES ATOMIC_RAISES RAISES COMMIT RETURNING TYPE VIEW LEFTBRC RIGHTBRC
 %token ACTION INITIALLY PERFORMS CONSUMES LINEARIZES LEADSTO CONTINUES WAIT ON HELPS AS PROOF AT
-%token LIST_SEGMENT GIVEN CALLBACK
+%token LIST_SEGMENT GIVEN CALLBACK CLOSURE
 %token LEMMA RETURNS OF BEGIN END MODULE STRUCT SIG FUN SET_OF_PREDICATE FRACTION WRITER RELEASE
 
 (* Keywords *)
@@ -523,7 +525,10 @@ predicate_decl:
 proof:
 | items = proof_item* EOF
     { let declarations, outlines = split_items items in
-      { declarations = logical_records declarations; outlines } }
+      let closures =
+        List.filter_map (function `Closure c -> Some c | _ -> None) items
+      in
+      { declarations = logical_records declarations; outlines; closures } }
 ;
 
 proof_item:
@@ -533,6 +538,10 @@ proof_item:
         raise (Syntax_error (o.pid_loc, "Expected list_segment name over predicate"));
       `Segment (n, p, mk_loc $loc) }
 | o = outline(outline_steps) { `Outline o }
+| CLOSURE n = lident ps = pred_param+ COLON h = header items = contract_items
+    { `Closure { closure_name = n; closure_params = ps;
+        closure_contract = pass_environments (declare_implicit (mk_contract (Some h) items));
+        closure_loc = mk_loc $loc } }
 ;
 
 outline(steps):
@@ -693,7 +702,7 @@ anchor_nonident_token:
 | PERFORMS | CONSUMES | LINEARIZES | LEADSTO | CONTINUES | WAIT | ON
 | HELPS | AS | PROOF | AT | LEMMA | RETURNS | OF
 | BEGIN | END | MODULE | STRUCT | SIG | FUN | SET_OF_PREDICATE | FRACTION | WRITER | RELEASE
-| GIVEN | CALLBACK
+| GIVEN | CALLBACK | CLOSURE
 | ELSE | EXISTS | FALSE | FORALL | IF | IN | LET
 | REC | NONREC | MATCH | NOT | OLD | THEN | TRUE | WITH
 | CONJ | AMPAMP | ARROW | BAR | BARBAR | COLON | COLONCOLON
