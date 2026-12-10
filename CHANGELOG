@@ -16,6 +16,7 @@ All notable changes to this project will be documented in this file.
 - Quantifier binders marked `[@ghost]` range over all logical values, not only OCaml ones.
 - Proof files can define spec functors over module types, which clients in other files apply.
 - `Domain.spawn` takes lambdas with any body, specified by `given pre`, `post` and `abort` choices at the spawn, and needs no facade within one function.
+- Standard-library `Queue.create`, `push`, `pop`, `is_empty`, `length` and `transfer` are supported, with contracts over the queue's contents.
 
 ### Changed
 
