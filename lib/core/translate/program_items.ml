@@ -15,7 +15,8 @@ let binding_name_location (binding : Typedtree.value_binding) =
 
 (** The data types and functions of [structure], in order, with the contracts of the
     functions in [annotations], or in [interface], by their names. *)
-let items ?(libraries = []) (source : Source.t) (inventory : Module_inventory.t) =
+let items ?(closures = Closure_values.empty) ?(libraries = []) (source : Source.t)
+    (inventory : Module_inventory.t) =
   let predicate_signatures =
     List.filter_map inventory.constraints ~f:(fun constraint_ ->
         Option.some_if
@@ -43,6 +44,16 @@ let items ?(libraries = []) (source : Source.t) (inventory : Module_inventory.t)
   let* data =
     all inventory.types ~f:(fun (entry : Module_inventory.type_definition) ->
         let* data = Datatypes.of_declaration entry.declaration in
+        let data =
+          {
+            data with
+            closure =
+              List.find_map closures.types ~f:(fun closure ->
+                  Option.some_if
+                    (Ident.same closure.declaration.typ_id entry.declaration.typ_id)
+                    closure.function_type);
+          }
+        in
         let data = Datatypes.with_paths data entry.paths in
         let base = String.concat ~sep:"_" (entry.namespace @ [ data.module_name ]) in
         let data = Datatypes.with_name data (Fresh_names.fresh base) in

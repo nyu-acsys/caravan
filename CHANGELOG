@@ -20,6 +20,7 @@ All notable changes to this project will be documented in this file.
 - A proof can annotate its result's type, as `proof (r : t) = ...`.
 - Loop invariants in proof outlines can state `raises` clauses, and `Ghost.returns` can use the exports of earlier steps.
 - A function whose body is a function has contracts for the full application, and partial applications bound by `let` can be called later.
+- Partial applications can be stored in data, such as the tails of `Seq.t` sequences.
 
 ### Changed
 

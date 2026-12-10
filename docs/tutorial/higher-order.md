@@ -109,6 +109,16 @@ A partial application bound by `let`, such as `add`, can be called later, or pas
 a callback; each call is checked against `adder`'s contract with the argument that
 `add` captured where it was bound.
 
+A partial application can also be stored in data, as the tail of a sequence is:
+
+```caravan
+let rec repeat x : _ Seq.t = fun () -> Seq.Cons (x, repeat x)
+(*@ r = repeat x ()
+    ensures match r with Seq.Nil -> false | Seq.Cons (y, _) -> y === x *)
+```
+
+Contracts can match on such data, but not yet describe or call the closures in it.
+
 ## Passing a callback on {#sec:passing-a-callback-on}
 
 A function can pass its own callback parameter to another higher-order function:

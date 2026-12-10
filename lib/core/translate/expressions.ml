@@ -2149,6 +2149,8 @@ and apply_operator ctx (e : Typedtree.expression) (path : Path.t) declaration oc
             call ~actual_target ?type_instance ?universal ctx e f args
         | None -> (
             match path with
+            | Pident _ when Datatypes.is_closure ctx.given.types occurrence ->
+                State.of_result (unsupported at "A call of a closure value")
             | Pident _ -> State.of_result (unsupported at "A call of a local function")
             | _ -> State.of_result (unsupported at ("A call of " ^ Path.name path))))
     | _ -> State.of_result (unsupported at "This application")

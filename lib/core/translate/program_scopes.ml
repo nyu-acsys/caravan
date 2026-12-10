@@ -98,6 +98,12 @@ let resource_has_required_lemma resource =
 
 let run (source : Source.t) : (t, error) Result.t =
   let typed = without_partial_bindings (without_application_operators source.typed) in
+  let* closures, typed =
+    let arities = function_arities typed in
+    Closure_values.run
+      ~arity:(fun id -> List.Assoc.find arities id ~equal:Ident.same)
+      typed
+  in
   let* annotations = choice_annotations source typed (Source.annotations source) in
   let* linearizations = linearization_annotations source typed annotations in
   let* initializations = initialization_annotations source typed annotations in
@@ -273,6 +279,9 @@ let run (source : Source.t) : (t, error) Result.t =
         Option.map backend ~f:(fun backend -> backend ^ "." ^ binding.entry.name.pid_str))
   in
   let* inventory = Module_inventory.build source typed in
+  let inventory =
+    { inventory with types = Closure_values.ordered closures inventory.types }
+  in
   let canonicalize = Source.canonical_field_paths source.proof_scopes in
   let origins, proof_access_fields =
     List.fold_map source.proof_access_fields ~init:[]
@@ -309,11 +318,14 @@ let run (source : Source.t) : (t, error) Result.t =
   in
   let typed = inventory.structure in
   let* libraries = Library_modules.flatten inventory.library_signatures in
+  let libraries =
+    List.map libraries ~f:(Closure_values.without_imported_values closures)
+  in
 
   List.iter libraries ~f:(fun lib ->
       List.iter lib.Library_modules.signature.signature_types ~f:(fun (name, _) ->
           Fresh_names.reserve [ lib.library_name ^ "_" ^ name ]));
-  let* types, funcs = items ~libraries source inventory in
+  let* types, funcs = items ~closures ~libraries source inventory in
   (* A functor argument's higher-order operation is its own function, called directly:
      the module type's contract must be the function's. *)
   let contract_text (annotation : Annotation.t) =
@@ -640,8 +652,15 @@ let run (source : Source.t) : (t, error) Result.t =
                      [ path ])
             | _ -> unsupported declaration.typ_loc "This imported type representation"))
   in
+  (* An imported abbreviation stands for its external type before the library's model. *)
+  let abbreviations, types =
+    List.partition_tf types ~f:(fun data ->
+        List.exists closures.imports ~f:(fun import ->
+            import.abbreviation
+            && Option.exists data.Datatypes.id ~f:(Ident.same import.imported.typ_id)))
+  in
   let types =
-    List.concat library_types @ types @ source.proof_types
+    abbreviations @ List.concat library_types @ types @ source.proof_types
     @ List.map specialized ~f:(fun (s : Specializations.t) -> s.result)
   in
   let types =

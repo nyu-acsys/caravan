@@ -19,10 +19,8 @@ resource holds the other halves of the same ghost fields with the runtime fields
 `to_iter` passes each element to a callback, with a given predicate `inv` over the
 elements seen so far, until the queue is closed and empty.
 
-`to_gen` returns a closure without effects before it, so its contract is written for
-the full application `to_gen self ()`: it pops the first element, or returns `None` from
-a closed, empty queue.
-
-`to_seq` is not verified: its closures are stored in the sequence it returns, which
-Caravan does not support yet. The tests check the file up to `to_seq`, and that the
-complete file reports this.
+`to_gen` and `to_seq` return closures without effects before them, so their contracts
+are written for the full applications `to_gen self ()` and `to_seq self ()`: each pops
+the first element, or returns `None` or `Seq.Nil` from a closed, empty queue. The tail of
+`to_seq`'s `Seq.Cons` is a closure value, the partial application `to_seq self`; its
+contract does not describe the tail yet, which needs closure specifications.

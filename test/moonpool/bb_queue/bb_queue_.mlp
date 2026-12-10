@@ -325,6 +325,21 @@ proof result = to_gen self ()
     let result = invoke (mutex, condition) in
     result)
 
+proof result = to_seq self ()
+  opens {Guard.is_mutex mutex; Guard.is_condition condition}
+  requires (is_queue self mutex condition q share && Ghost.Mutex.context owner held &&
+    not (Finset.mem mutex held) && state self xs closed)
+  ensures (is_queue self mutex condition q share &&
+    (match xs with
+     | [] -> closed && result === Seq.Nil && state self [] closed
+     | y :: rest ->
+         (match result with Seq.Nil -> false | Seq.Cons (x, _) -> x === y) &&
+         state self rest closed))
+  raises Queue.Empty -> false =
+  at (pop self) (fun invoke ->
+    let result = invoke (mutex, condition) in
+    result)
+
 module Transfer = Ghost.AU (struct let operation = transfer end)
 
 proof result, [moved : 'a list] = atomic transfer self q2
