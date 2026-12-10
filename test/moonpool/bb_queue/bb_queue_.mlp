@@ -1,0 +1,374 @@
+let contents_value : ('a t, 'a list) Ghost.field = Ghost.field ()
+let closed_value : ('a t, bool) Ghost.field = Ghost.field ()
+
+predicate state (self : 'a t) (xs [@implicit] : 'a list) (closed [@implicit] : bool) =
+  own ~fraction:Permission.half (Ghost.at contents_value self) xs &&
+  own ~fraction:Permission.half (Ghost.at closed_value self) closed
+
+lemma fields (self : 'a t) (mutex [@implicit] : Mutex.t)
+    (condition [@implicit] : Condition.t)
+  returns (saved_mutex : Mutex.t) (saved_condition : Condition.t)
+  requires (own self.mutex mutex && own self.cond condition)
+  ensures (own self.mutex mutex && own self.cond condition &&
+    saved_mutex === mutex && saved_condition === condition) =
+  (mutex, condition)
+
+lemma appended (xs : 'a list) (x : 'a)
+  requires ((exists values : 'a list. xs === values) && (exists value : 'a. x === value))
+  ensures (exists values : 'a list. xs @ [x] === values)
+  variant (xs) =
+  match xs with [] -> () | _ :: rest -> appended rest x
+
+module Resource : Ghost.MutexResource with type 'a t = 'a t = struct
+  type nonrec 'a t = 'a t
+  predicate resource (self : 'a t) =
+    exists q : 'a Queue.t, xs : 'a list, closed : bool.
+      own ~fraction:Permission.half self.q q && Queue.queue q xs &&
+      own self.closed closed &&
+      own ~fraction:Permission.half (Ghost.at contents_value self) xs &&
+      own ~fraction:Permission.half (Ghost.at closed_value self) closed
+end
+
+module Guard = Ghost.Mutex (Resource)
+
+predicate [@inline] is_queue (self : 'a t) (mutex : Mutex.t) (condition : Condition.t)
+    (q : 'a Queue.t) (share : Permission.t) =
+  own ~fraction:share self.mutex mutex && own ~fraction:share self.cond condition &&
+  own ~fraction:(Permission.halve share) self.q q &&
+  Guard.is_mutex mutex self && Guard.is_condition condition mutex
+
+module Close = Ghost.AU (struct let operation = close end)
+module Push = Ghost.AU (struct let operation = push end)
+module Size = Ghost.AU (struct let operation = size end)
+
+proof result = create ()
+  requires (Ghost.Mutex.context owner held)
+  ensures (is_queue result mutex condition q Permission.full &&
+    not (Finset.mem mutex held) && state result [] false) =
+  at ({ mutex = Mutex.create (); cond = Condition.create (); q = Queue.create ();
+        closed = false })
+    initializes [Ghost.init contents_value []; Ghost.init closed_value false];
+  on return begin
+    let (mutex, condition) = fields result in
+    fold state result [] false;
+    fold Resource.resource result;
+    Guard.initialize mutex result;
+    Guard.initialize_condition condition mutex
+  end
+
+proof result = atomic close self
+  requires (is_queue self mutex condition q share && Ghost.Mutex.context owner held &&
+    not (Finset.mem mutex held))
+  ensures (is_queue self mutex condition q share)
+  atomic requires (state self xs closed)
+  atomic ensures (state self xs true) =
+  at (Mutex.lock self.mutex) (fun lock ->
+    let result = lock () in
+    unfold Resource.resource self;
+    result);
+  at (Mutex.unlock self.mutex) (fun unlock ->
+    let token = Close.bind () in
+    let (closed, _, _, _, _, _, _, xs) = Close.access token in
+    unfold state self xs closed;
+    Ghost.write (Ghost.at closed_value self) true;
+    fold state self xs true;
+    Close.commit token ();
+    fold Resource.resource self;
+    let result = unlock () in
+    result)
+
+proof result = atomic push self x
+  requires (is_queue self mutex condition q share && Ghost.Mutex.context owner held &&
+    not (Finset.mem mutex held))
+  ensures (is_queue self mutex condition q share)
+  raises Closed -> (is_queue self mutex condition q share)
+  atomic requires (state self xs closed)
+  atomic ensures (not closed && state self (xs @ [x]) closed)
+  atomic raises Closed -> (closed && state self xs closed) =
+  at (Mutex.lock self.mutex) (fun lock ->
+    let result = lock () in
+    unfold Resource.resource self;
+    result);
+  at ((Mutex.unlock self.mutex)[@occurrence 1]) (fun unlock ->
+    let token = Push.bind () in
+    let (closed, _, _, _, _, _, _, xs) = Push.access token in
+    unfold state self xs closed;
+    fold state self xs closed;
+    Push.commit_raise token Closed;
+    fold Resource.resource self;
+    let result = unlock () in
+    result);
+  at (Mutex.unlock self.mutex) (fun unlock ->
+    let token = Push.bind () in
+    let (closed, _, _, _, _, _, _, xs) = Push.access token in
+    unfold state self xs closed;
+    appended xs x;
+    Ghost.write (Ghost.at contents_value self) (xs @ [x]);
+    fold state self (xs @ [x]) closed;
+    Push.commit token ();
+    fold Resource.resource self;
+    let result = unlock () in
+    result)
+
+proof result = atomic size self
+  requires (is_queue self mutex condition q share && Ghost.Mutex.context owner held &&
+    not (Finset.mem mutex held))
+  ensures (is_queue self mutex condition q share)
+  atomic requires (state self xs closed)
+  atomic ensures (state self xs closed && result = List.length xs) =
+  at (Mutex.lock self.mutex) (fun lock ->
+    let result = lock () in
+    unfold Resource.resource self;
+    let token = Size.bind () in
+    let (closed, _, _, _, _, _, _, xs) = Size.access token in
+    unfold state self xs closed;
+    fold state self xs closed;
+    Size.commit token (List.length xs);
+    result);
+  at (Mutex.unlock self.mutex) (fun unlock ->
+    fold Resource.resource self;
+    let result = unlock () in
+    result)
+
+lemma current (self : 'a t) (xs [@implicit] : 'a list) (closed [@implicit] : bool)
+  returns (saved_xs : 'a list) (saved_closed : bool)
+  requires (own ~fraction:Permission.half (Ghost.at contents_value self) xs &&
+    own ~fraction:Permission.half (Ghost.at closed_value self) closed)
+  ensures (own ~fraction:Permission.half (Ghost.at contents_value self) xs &&
+    own ~fraction:Permission.half (Ghost.at closed_value self) closed &&
+    saved_xs === xs && saved_closed === closed) =
+  (xs, closed)
+
+module Pop = Ghost.AU (struct let operation = pop end)
+
+proof result = atomic pop [mutex : Mutex.t] [condition : Condition.t] self
+  requires (is_queue self mutex condition q share && Ghost.Mutex.context owner held &&
+    not (Finset.mem mutex held))
+  ensures (is_queue self mutex condition q share)
+  raises Closed -> (is_queue self mutex condition q share)
+  raises Queue.Empty -> false
+  atomic requires (state self xs closed)
+  atomic ensures (match xs with [] -> false | y :: rest -> result === y && state self rest closed)
+  atomic raises Closed -> (closed && xs === [] && state self xs closed) =
+  let token = Pop.bind () in
+  at (Mutex.lock self.mutex) (fun lock ->
+    let result = lock () in
+    unfold Resource.resource self;
+    result);
+  proof result = loop [token : 'a Pop.token] [values : 'a list] [flag : bool]
+      [mutex : Mutex.t] [condition : Condition.t] ()
+    requires (is_queue self mutex condition q share && Guard.held mutex owner &&
+      Ghost.Mutex.context owner held && Finset.mem mutex held &&
+      own ~fraction:Permission.half (Ghost.at contents_value self) values &&
+      own ~fraction:Permission.half (Ghost.at closed_value self) flag &&
+      own ~fraction:Permission.half self.q q && Queue.queue q values &&
+      own self.closed flag && (exists v : 'a list. values === v) && Pop.pending token self mutex condition)
+    ensures (is_queue self mutex condition q share && Pop.committed token self mutex condition result &&
+      Ghost.Mutex.context owner (Finset.diff held (Finset.singleton mutex)))
+    raises Closed -> (is_queue self mutex condition q share && Pop.raised token self mutex condition Closed &&
+      Ghost.Mutex.context owner (Finset.diff held (Finset.singleton mutex)))
+    raises Queue.Empty -> false = begin
+    at ((Mutex.unlock self.mutex)[@occurrence 1]) (fun unlock ->
+      let (closed, _, _, _, _, xs) = Pop.access token self mutex condition in
+      unfold state self xs closed;
+      fold state self xs closed;
+      Pop.commit_raise token self mutex condition Closed;
+      fold Resource.resource self;
+      let result = unlock () in
+      result);
+    at (Condition.wait self.cond self.mutex) (fun pause ->
+      fold Resource.resource self;
+      let result = pause () in
+      unfold Resource.resource self;
+      result);
+    at (loop ()) (fun recurse ->
+      let (values, flag) = current self in
+      let result = recurse (token, values, flag, mutex, condition) in
+      result);
+    at (Mutex.unlock self.mutex) (fun unlock ->
+      let (closed, _, _, _, _, xs) = Pop.access token self mutex condition in
+      unfold state self xs closed;
+      let rest = match xs with [] -> assert false; [] | _ :: rest -> rest in
+      Ghost.write (Ghost.at contents_value self) rest;
+      fold state self rest closed;
+      Pop.commit token self mutex condition x;
+      fold Resource.resource self;
+      let result = unlock () in
+      result)
+  end;
+  at (loop ()) (fun invoke ->
+    let (values, flag) = current self in
+    let result = invoke (token, values, flag, mutex, condition) in
+    result)
+
+module Try_pop = Ghost.AU (struct let operation = try_pop end)
+module Try_push = Ghost.AU (struct let operation = try_push end)
+
+proof result = atomic try_pop force_lock self
+  requires (is_queue self mutex condition q share && Ghost.Mutex.context owner held &&
+    not (Finset.mem mutex held))
+  ensures (is_queue self mutex condition q share)
+  atomic requires (state self xs closed)
+  atomic ensures (match result with
+    | None -> state self xs closed
+    | Some x -> (match xs with [] -> false | y :: rest -> x === y && state self rest closed)) =
+  let token = Try_pop.bind () in
+  at (Mutex.lock self.mutex) (fun lock ->
+    let result = lock () in
+    unfold Resource.resource self;
+    result);
+  at (Mutex.try_lock self.mutex) (fun try_lock ->
+    let success = try_lock () in
+    if success then unfold Resource.resource self
+    else begin
+      let (closed, _, _, _, _, _, _, xs) = Try_pop.access token in
+      unfold state self xs closed;
+      fold state self xs closed;
+      Try_pop.commit token None
+    end;
+    success);
+  at ((Mutex.unlock self.mutex)[@occurrence 1]) (fun unlock ->
+    let (closed, _, _, _, _, _, _, xs) = Try_pop.access token in
+    unfold state self xs closed;
+    let rest = match xs with [] -> assert false; [] | _ :: rest -> rest in
+    Ghost.write (Ghost.at contents_value self) rest;
+    fold state self rest closed;
+    Try_pop.commit token (Some x);
+    fold Resource.resource self;
+    let result = unlock () in
+    result);
+  at (Mutex.unlock self.mutex) (fun unlock ->
+    let (closed, _, _, _, _, _, _, xs) = Try_pop.access token in
+    unfold state self xs closed;
+    fold state self xs closed;
+    Try_pop.commit token None;
+    fold Resource.resource self;
+    let result = unlock () in
+    result)
+
+proof result = atomic try_push self x
+  requires (is_queue self mutex condition q share && Ghost.Mutex.context owner held &&
+    not (Finset.mem mutex held))
+  ensures (is_queue self mutex condition q share)
+  raises Closed -> (is_queue self mutex condition q share)
+  atomic requires (state self xs closed)
+  atomic ensures (if result then not closed && state self (xs @ [x]) closed
+    else state self xs closed)
+  atomic raises Closed -> (closed && state self xs closed) =
+  let token = Try_push.bind () in
+  at (Mutex.try_lock self.mutex) (fun try_lock ->
+    let success = try_lock () in
+    if success then unfold Resource.resource self
+    else begin
+      let (closed, _, _, _, _, _, _, xs) = Try_push.access token in
+      unfold state self xs closed;
+      fold state self xs closed;
+      Try_push.commit token false
+    end;
+    success);
+  at ((Mutex.unlock self.mutex)[@occurrence 1]) (fun unlock ->
+    let (closed, _, _, _, _, _, _, xs) = Try_push.access token in
+    unfold state self xs closed;
+    fold state self xs closed;
+    Try_push.commit_raise token Closed;
+    fold Resource.resource self;
+    let result = unlock () in
+    result);
+  at (Mutex.unlock self.mutex) (fun unlock ->
+    let (closed, _, _, _, _, _, _, xs) = Try_push.access token in
+    unfold state self xs closed;
+    appended xs x;
+    Ghost.write (Ghost.at contents_value self) (xs @ [x]);
+    fold state self (xs @ [x]) closed;
+    Try_push.commit token true;
+    fold Resource.resource self;
+    let result = unlock () in
+    result)
+
+proof to_iter self k
+  given inv (seen : 'a list)
+  opens {Guard.is_mutex mutex; Guard.is_condition condition}
+  requires (is_queue self mutex condition q share && Ghost.Mutex.context owner held &&
+    not (Finset.mem mutex held) && state self xs closed &&
+    (exists values : 'a list. xs === values) && inv [])
+  ensures (is_queue self mutex condition q share && state self [] true && inv xs)
+  raises Queue.Empty -> false
+  callback () = k x [seen [@implicit] : 'a list]
+    requires (inv seen)
+    ensures (inv (seen @ [x])) =
+  at (pop self) invariant
+    (is_queue self mutex condition q share &&
+      exists seen : 'a list, rest : 'a list, flag : bool.
+        state self rest flag && inv seen && xs === seen @ rest)
+      with { seen = seen @ [popped];
+        rest = (match rest with [] -> [] | _ :: tail -> tail); flag = flag }
+    raises Closed -> (is_queue self mutex condition q share && state self [] true && inv xs)
+    raises Queue.Empty -> false;
+  let popped = at (pop self) (fun invoke ->
+    Stdlib_model.List.append_empty seen;
+    let result = invoke (mutex, condition) in
+    Stdlib_model.List.append_assoc seen [result]
+      (match rest with [] -> [] | _ :: tail -> tail);
+    (result, result)) in
+  ()
+
+module Transfer = Ghost.AU (struct let operation = transfer end)
+
+proof result, [moved : 'a list] = atomic transfer self q2
+  requires (is_queue self mutex condition q share && Ghost.Mutex.context owner held &&
+    not (Finset.mem mutex held) && Queue.queue q2 others)
+  ensures (is_queue self mutex condition q share && Queue.queue q2 (others @ moved))
+  raises Closed -> (is_queue self mutex condition q share && Queue.queue q2 others)
+  atomic requires (state self xs closed)
+  atomic ensures (xs <> [] && moved === xs && state self [] closed)
+  atomic raises Closed -> (closed && xs === [] && state self xs closed) =
+  let token = at (Mutex.lock self.mutex) (fun lock ->
+    let token = Transfer.bind () in
+    let result = lock () in
+    unfold Resource.resource self;
+    (result, token)) in
+  at (Queue.is_empty self.q) invariant
+    (is_queue self mutex condition q share &&
+      Ghost.Mutex.context owner
+        (if going then Finset.union held (Finset.singleton mutex) else held) &&
+      exists going : bool, taken : 'a list.
+        own continue.contents going &&
+        (if going then
+           Guard.held mutex owner && Transfer.pending token self q2 && Queue.queue q2 others &&
+           (exists values : 'a list, flag : bool.
+              own ~fraction:Permission.half self.q q && Queue.queue q values &&
+              own self.closed flag &&
+              own ~fraction:Permission.half (Ghost.at contents_value self) values &&
+              own ~fraction:Permission.half (Ghost.at closed_value self) flag)
+         else
+           Transfer.committed token self q2 () taken && Queue.queue q2 (others @ taken)))
+      with { going = (empty && not stopped); taken = (if empty then taken else seen) }
+    raises Closed -> (is_queue self mutex condition q share && Queue.queue q2 others &&
+      Ghost.Mutex.context owner held && Transfer.raised token self q2 Closed);
+  let (empty, seen, stopped) = at (Queue.is_empty self.q) (fun check ->
+    let (values, flag) = current self in
+    let result = check () in
+    (result, (result, values, flag))) in
+  at ((Mutex.unlock self.mutex)[@occurrence 1]) (fun unlock ->
+    let (closed, _, _, _, _, _, _, _, xs) = Transfer.access token self q2 in
+    unfold state self xs closed;
+    fold state self xs closed;
+    Transfer.commit_raise token self q2 Closed;
+    fold Resource.resource self;
+    let result = unlock () in
+    result);
+  at (Condition.wait self.cond self.mutex) (fun pause ->
+    fold Resource.resource self;
+    let result = pause () in
+    unfold Resource.resource self;
+    result);
+  at (Mutex.unlock self.mutex) (fun unlock ->
+    let (closed, _, _, _, _, _, _, _, xs) = Transfer.access token self q2 in
+    unfold state self xs closed;
+    Ghost.write (Ghost.at contents_value self) [];
+    fold state self [] closed;
+    Transfer.commit token self q2 () xs;
+    fold Resource.resource self;
+    let result = unlock () in
+    result);
+  on return Ghost.returns (fun result () -> taken)
