@@ -442,21 +442,26 @@ type callee = {
   callee_parameters : (string * Types.type_expr * Location.t) list;
       (** The named parameters, with their types and locations. *)
   callee_scheme : Types.type_expr;
+  callee_variables : (string * Types.type_expr) list;
+      (** The type variables that its contract names where its type does not. *)
 }
 (** A function that calls may pass lambdas to: one of the program, or of a library. *)
 
-let callee_of_func (f : func) =
-  {
-    callee_paths = f.paths;
-    callee_contract = f.contract;
-    callee_parameter_names =
-      List.map f.params ~f:(fun p ->
-          match p.Typedtree.fp_kind with
-          | Tparam_pat { pat_desc = Tpat_var (x, _, _); _ } -> Some (Ident.name x)
-          | _ -> None);
-    callee_parameters = Callback_lifting.named_parameters f.params;
-    callee_scheme = f.scheme_type;
-  }
+let callee_of_func ~types (f : func) =
+  let* callee_variables = Procedures.own_contract_type_variables ~types f in
+  Ok
+    {
+      callee_paths = f.paths;
+      callee_contract = f.contract;
+      callee_parameter_names =
+        List.map f.params ~f:(fun p ->
+            match p.Typedtree.fp_kind with
+            | Tparam_pat { pat_desc = Tpat_var (x, _, _); _ } -> Some (Ident.name x)
+            | _ -> None);
+      callee_parameters = Callback_lifting.named_parameters f.params;
+      callee_scheme = f.scheme_type;
+      callee_variables;
+    }
 
 (** The function [path] of type [scheme] with [contract], as a callee whose parameters its
     contract's header names. *)
@@ -488,6 +493,7 @@ let header_callee ~path ~scheme (contract : S.contract) =
         ~f:(fun (name, typ) ->
           Option.map name ~f:(fun (id : S.id) -> (id.pid_str, typ, id.pid_loc)));
     callee_scheme = scheme;
+    callee_variables = [];
   }
 
 (** The functions of [libraries] whose contracts have callback clauses, as callees: their
@@ -744,13 +750,22 @@ let lift_lambda ~source ~(outer : func) ~outer_bound annotations
   in
   (* The callee's type variables, as this call instantiates them. *)
   let bindings =
-    List.filter_map
-      (Polymorphic_functions.instance_arguments ~declaration:callee.callee_scheme
-         ~occurrence:callee_type) ~f:(fun (variable, typ) ->
-        match Types.get_desc variable with
-        | Tvar (Some name) | Tunivar (Some name) ->
-            Some (name, Callback_lifting.pty_of_type ~at:e.exp_loc typ)
-        | _ -> None)
+    let arguments =
+      Polymorphic_functions.instance_arguments ~declaration:callee.callee_scheme
+        ~occurrence:callee_type
+    in
+    (* An unnamed variable is named as [Callback_lifting.pty_of_type] names it. *)
+    let named =
+      List.map arguments ~f:(fun (variable, typ) ->
+          (Polymorphic_functions.variable_name variable, typ))
+    in
+    let contract_named =
+      List.filter_map callee.callee_variables ~f:(fun (name, variable) ->
+          Option.map (List.Assoc.find arguments variable ~equal:Types.eq_type)
+            ~f:(fun typ -> (name, typ)))
+    in
+    List.map (named @ contract_named) ~f:(fun (name, typ) ->
+        (name, Callback_lifting.pty_of_type ~at:e.exp_loc typ))
   in
   let* _, clause_contract =
     Callback_lifting.outer_names ~contract:callee.callee_contract
@@ -988,6 +1003,7 @@ let local_functions ?(callees : callee list = []) ~source (outer : func)
                    hd_implicit =
                      Option.value_map c.header ~default:[] ~f:(fun h -> h.hd_implicit);
                    hd_arg_types = [];
+                   hd_ret_type = None;
                  }
                in
                Some
@@ -3148,6 +3164,7 @@ let callback_callable ?(validate = false) ctx ~at ~name
           hd_args = S.Lvar h.hd_name :: h.hd_args;
           hd_implicit = h.hd_implicit;
           hd_arg_types = h.hd_arg_types;
+          hd_ret_type = h.hd_ret_type;
         })
   in
   let args = callback.callback_type :: args in
@@ -3689,10 +3706,8 @@ let closure_module ~(given : inputs) (request : closure_request) =
   in
   let local_ctx = { given = { given with types = local_types }; au = None } in
   let named =
-    List.filter_map worker.scheme.variables ~f:(fun typ ->
-        match Types.get_desc typ with
-        | Tvar (Some name) | Tunivar (Some name) -> Some (name, typ)
-        | _ -> None)
+    List.map worker.scheme.variables ~f:(fun typ ->
+        (Polymorphic_functions.variable_name typ, typ))
   in
   let instantiate typ =
     Option.value

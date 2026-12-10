@@ -2262,8 +2262,8 @@ let check_logical_expression ?is_list ?type_variables env ~functions ~variables 
 
 (** Infer annotation variables through contract constraints without changing the native
     function's generalized variables. *)
-let infer_ghost_bindings ?(flexible = []) env ~at ~parameters ~variables ~constraints
-    declarations =
+let infer_ghost_bindings ?(flexible = []) ?(auxiliary = 0) env ~at ~parameters ~variables
+    ~constraints declarations =
   let original_parameters = parameters in
   let original_variables = variables in
   let replacements =
@@ -2395,8 +2395,14 @@ let infer_ghost_bindings ?(flexible = []) env ~at ~parameters ~variables ~constr
         let allowed =
           variables_of (original_parameters @ List.map original_variables ~f:snd)
         in
+        let resolved types =
+          List.for_all (variables_of types) ~f:(fun variable ->
+              List.exists allowed ~f:(Types.eq_type variable))
+        in
+        (* The last [auxiliary] declarations only name type variables, where they can. *)
+        let checked = List.take ghosts (List.length ghosts - auxiliary) in
         let unresolved =
-          List.find (variables_of ghosts) ~f:(fun variable ->
+          List.find (variables_of checked) ~f:(fun variable ->
               not (List.exists allowed ~f:(Types.eq_type variable)))
         in
         let* () =
@@ -2410,7 +2416,8 @@ let infer_ghost_bindings ?(flexible = []) env ~at ~parameters ~variables ~constr
         in
         Ok
           ( List.zip_exn (List.map declarations ~f:fst) ghosts,
-            List.zip_exn (List.map aliases ~f:fst) solved_aliases,
+            List.zip_exn (List.map aliases ~f:fst) solved_aliases
+            |> List.filter ~f:(fun (_, typ) -> resolved [ typ ]),
             List.zip_exn flexible solved_flexible )
 
 let check_logical_function env ~functions = function

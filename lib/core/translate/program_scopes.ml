@@ -368,8 +368,12 @@ let run (source : Source.t) : (t, error) Result.t =
                              else f))))
   in
   let* callees =
-    Result.map (library_callees source.env libraries) ~f:(fun library ->
-        List.map funcs ~f:callee_of_func @ library)
+    Result.map (library_callees source.env libraries) ~f:(fun library -> (funcs, library))
+  in
+  let* callees =
+    let funcs, library = callees in
+    let* own = all funcs ~f:(callee_of_func ~types) in
+    Ok (own @ library)
   in
   let* lifted = all funcs ~f:(fun f -> local_functions ~callees ~source f annotations) in
   let lifted =

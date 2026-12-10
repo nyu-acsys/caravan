@@ -29,6 +29,12 @@ accumulator; the client's lambda bounds its count with a proof step.
   $ caravan --shh count.ml
   Verification successful.
 
+Without type annotations, the given predicate's and the implicit parameter's types come
+from the function's inferred type and its contract.
+
+  $ caravan --shh unannotated.ml
+  Verification successful.
+
 A callback clause names an explicit parameter of the function, a value of its type,
 which bounds the client's count.
 

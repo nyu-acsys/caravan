@@ -220,39 +220,9 @@ let rec pty_of_type ~at (typ : Types.type_expr) : S.pty =
   | Tpoly (typ, []) -> pty_of_type ~at typ
   | _ -> PTtyany
 
-(** [contract], of a member of a functor application whose parameters [bindings] give, at
-    the application: a type whose path starts at a parameter, by name as in
-    [Translate_context.instance_type], starts at its argument. *)
-let rec instance_contract bindings (contract : S.contract) =
-  let argument (q : S.qualid) =
-    let rec head : S.qualid -> string = function
-      | Qid x -> x.pid_str
-      | Qdot (q, _) -> head q
-    in
-    List.find_map bindings ~f:(fun (parameter, argument) ->
-        Option.some_if (String.equal (Ident.name parameter) (head q)) argument)
-  in
-  let rec rebase at (path : Path.t) : S.qualid -> S.qualid = function
-    | Qid _ -> (
-        match String.split (Path.name path) ~on:'.' with
-        | [] -> S.Qid (S.mk_id ~loc:at (Path.name path))
-        | first :: rest ->
-            List.fold rest
-              ~init:(S.Qid (S.mk_id ~loc:at first))
-              ~f:(fun q name -> S.Qdot (q, S.mk_id ~loc:at name)))
-    | Qdot (q, x) -> Qdot (rebase at path q, x)
-  in
-  let rec pty : S.pty -> S.pty = function
-    | PTtyapp (q, arguments) ->
-        let q =
-          Option.value_map (argument q) ~default:q ~f:(fun a ->
-              rebase (S.qualid_loc q) a q)
-        in
-        PTtyapp (q, List.map arguments ~f:pty)
-    | PTtuple components -> PTtuple (List.map components ~f:pty)
-    | PTarrow (a, b) -> PTarrow (pty a, pty b)
-    | (PTtyany | PTtyvar _ | PTvariant _) as t -> t
-  in
+(** [contract] with [pty] applied to the types it declares and [qualid] replacing the
+    qualified names it gives values. *)
+let rec map_contract_types ~pty ?(qualid = fun _ -> None) (contract : S.contract) =
   let term =
     S.map_term (fun (t : S.term) ->
         match t.term_desc with
@@ -268,9 +238,7 @@ let rec instance_contract bindings (contract : S.contract) =
             }
         | Tcast (inner, ty) -> { t with term_desc = Tcast (inner, pty ty) }
         | Tvar (Qdot _ as q) -> (
-            match argument q with
-            | Some a -> { t with term_desc = Tvar (rebase (S.qualid_loc q) a q) }
-            | None -> t)
+            match qualid q with Some q -> { t with term_desc = Tvar q } | None -> t)
         | _ -> t)
   in
   let terms = List.map ~f:term in
@@ -304,9 +272,46 @@ let rec instance_contract bindings (contract : S.contract) =
       List.map contract.callbacks ~f:(fun c ->
           {
             c with
-            S.callback_contract = instance_contract bindings c.S.callback_contract;
+            S.callback_contract = map_contract_types ~pty ~qualid c.S.callback_contract;
           });
   }
+
+(** [contract], of a member of a functor application whose parameters [bindings] give, at
+    the application: a type whose path starts at a parameter, by name as in
+    [Translate_context.instance_type], starts at its argument. *)
+let instance_contract bindings (contract : S.contract) =
+  let argument (q : S.qualid) =
+    let rec head : S.qualid -> string = function
+      | Qid x -> x.pid_str
+      | Qdot (q, _) -> head q
+    in
+    List.find_map bindings ~f:(fun (parameter, argument) ->
+        Option.some_if (String.equal (Ident.name parameter) (head q)) argument)
+  in
+  let rec rebase at (path : Path.t) : S.qualid -> S.qualid = function
+    | Qid _ -> (
+        match String.split (Path.name path) ~on:'.' with
+        | [] -> S.Qid (S.mk_id ~loc:at (Path.name path))
+        | first :: rest ->
+            List.fold rest
+              ~init:(S.Qid (S.mk_id ~loc:at first))
+              ~f:(fun q name -> S.Qdot (q, S.mk_id ~loc:at name)))
+    | Qdot (q, x) -> Qdot (rebase at path q, x)
+  in
+  let rec pty : S.pty -> S.pty = function
+    | PTtyapp (q, arguments) ->
+        let q =
+          Option.value_map (argument q) ~default:q ~f:(fun a ->
+              rebase (S.qualid_loc q) a q)
+        in
+        PTtyapp (q, List.map arguments ~f:pty)
+    | PTtuple components -> PTtuple (List.map components ~f:pty)
+    | PTarrow (a, b) -> PTarrow (pty a, pty b)
+    | (PTtyany | PTtyvar _ | PTvariant _) as t -> t
+  in
+  map_contract_types ~pty
+    ~qualid:(fun q -> Option.map (argument q) ~f:(fun a -> rebase (S.qualid_loc q) a q))
+    contract
 
 (** [worker], of a member of a functor application whose parameters [bindings] give, with
     its contracts at the application, as [instance_contract]. *)
@@ -474,6 +479,16 @@ let rec substitute_type bindings (pty : S.pty) : S.pty =
   | PTtuple components -> PTtuple (List.map components ~f:(substitute_type bindings))
   | PTarrow (a, b) -> PTarrow (substitute_type bindings a, substitute_type bindings b)
   | PTtyany | PTvariant _ -> pty
+
+(** [contract] with the type variables that [variables] name renamed to the names their
+    types have, as [pty_of_type] gives them. *)
+let canonical_contract_types ~variables (contract : S.contract) =
+  if List.is_empty variables then contract
+  else
+    let bindings =
+      List.map variables ~f:(fun (name, typ) -> (name, pty_of_type ~at:Location.none typ))
+    in
+    map_contract_types ~pty:(substitute_type bindings) contract
 
 (** The attribute of an implicit parameter that stands for a runtime parameter of the
     function whose callback clause names it, and is a value of its type. *)
@@ -960,6 +975,7 @@ let lifted_contract ~name ~captured ?(outer_implicit = []) ~own ~parameters ~giv
             @ List.map implicit ~f:(fun (x, pty) ->
                 { S.implicit_name = x; implicit_type = Some pty; implicit_default = None });
           hd_arg_types = h.hd_arg_types;
+          hd_ret_type = h.hd_ret_type;
         })
   in
   S.declare_implicit

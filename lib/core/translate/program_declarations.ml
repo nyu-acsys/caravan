@@ -33,6 +33,8 @@ type t = {
   types : Datatypes.t list;
   native_resource_members : (Base.string * Translate_context.R.Member.t) list;
   generic_resource_workers : (Generic_parameters.t * R.Member.t list) list;
+  generic_resource_uses : Worker_groups.use list;
+      (** The families that generic resource workers apply or alias. *)
   generic_model_workers : (Generic_parameters.t * R.Member.t list) list;
   imported_resource_members : Translate_context.R.Member.t list;
   public_resource_members : (Source.proof_resource * Translate_context.R.Member.t) list;
@@ -969,6 +971,7 @@ let run ?(family_plan = Generic_family_plan.empty) (scopes : Program_scopes.t) :
                     witness = None;
                     callbacks = [];
                     given_predicates = [];
+                    contract_variables = [];
                     carried = Polymorphic_functions.fresh_carried ();
                     carries = false;
                     implicit_defaults = [];
@@ -1158,6 +1161,18 @@ let run ?(family_plan = Generic_family_plan.empty) (scopes : Program_scopes.t) :
               | None ->
                   Witnesses.parameter types ~at:f.loc ~variables:scheme.variables f.params
             in
+            let* contract_variables =
+              Procedures.contract_type_variables ~types ~parameters:scheme.variables f
+            in
+            (* Their names, which the function's type does not give, become those of the
+               types they stand for. *)
+            let canonical =
+              Callback_lifting.canonical_contract_types ~variables:contract_variables
+            in
+            let callbacks =
+              List.map callbacks ~f:(fun (c : Polymorphic_functions.callback) ->
+                  { c with callback_contract = canonical c.callback_contract })
+            in
             Ok
               (Some
                  Polymorphic_functions.
@@ -1169,7 +1184,9 @@ let run ?(family_plan = Generic_family_plan.empty) (scopes : Program_scopes.t) :
                      witness;
                      callbacks;
                      given_predicates =
-                       Option.value_map f.contract ~default:[] ~f:(fun c -> c.S.given);
+                       Option.value_map f.contract ~default:[] ~f:(fun c ->
+                           (canonical { S.empty_contract with given = c.S.given }).given);
+                     contract_variables;
                      carried = Polymorphic_functions.fresh_carried ();
                      carries = Option.exists f.contract ~f:Callback_lifting.names_carried;
                      implicit_defaults =
@@ -1694,6 +1711,35 @@ let run ?(family_plan = Generic_family_plan.empty) (scopes : Program_scopes.t) :
           | Some target -> Ok target
           | None -> error at "The resource family arguments are not bound in this context"
         in
+        (* Applied or aliased families must precede this worker's functor. *)
+        let family_uses (worker : Generic_parameters.t) resource =
+          let paths =
+            if resource.Source.resource_definition then []
+            else
+              Option.to_list resource.resource_alias_of
+              @ List.filter_map resource.resource_arguments ~f:(function
+                | Source.Module_argument path -> Some path
+                | Type_argument _ -> None)
+          in
+          let use path =
+            let* target = proof_module path ~at in
+            let target =
+              Generic_assets.local_resource ~scope:resource.resource_scope all_resources
+                target
+            in
+            Ok
+              (Option.map
+                 (Datatypes.family_instance types target.resource_descriptor
+                    resource.resource_parameters) ~f:(fun instance ->
+                   {
+                     Worker_groups.namespace = String.split worker.name ~on:'.';
+                     target = instance.Datatypes.family_worker;
+                     arguments = Some instance.family_arguments;
+                   }))
+          in
+          let* uses = all paths ~f:use in
+          Ok (List.filter_opt uses)
+        in
         let* member =
           match (resource.resource_definition, resource.resource_alias_of) with
           | true, _ ->
@@ -1737,6 +1783,7 @@ let run ?(family_plan = Generic_family_plan.empty) (scopes : Program_scopes.t) :
         match worker with
         | None -> Ok (`Ordinary (resource.resource_backend, member))
         | Some worker ->
+            let* uses = family_uses worker resource in
             let value_dictionary name carrier =
               Prelude.value_dictionary ~loc:l ~name ~carrier
                 ~unrestricted:(R.Expr.bool ~loc:l true) ~body:(R.Expr.bool ~loc:l true)
@@ -1764,18 +1811,20 @@ let run ?(family_plan = Generic_family_plan.empty) (scopes : Program_scopes.t) :
                         carrier;
                     ])
             in
-            Ok (`Generic (worker, member :: dictionary :: List.concat aliases)))
+            Ok (`Generic ((worker, member :: dictionary :: List.concat aliases), uses)))
   in
   let native_resource_members =
     List.filter_map resource_members ~f:(function
       | `Ordinary member -> Some member
       | `Generic _ -> None)
   in
-  let generic_resource_workers =
+  let generic_resource_workers, generic_resource_uses =
     List.filter_map resource_members ~f:(function
       | `Generic worker -> Some worker
       | `Ordinary _ -> None)
+    |> List.unzip
   in
+  let generic_resource_uses = List.concat generic_resource_uses in
   let imported_resource_members =
     List.filter_map source.proof_resources ~f:(fun resource ->
         if
@@ -2487,6 +2536,7 @@ let run ?(family_plan = Generic_family_plan.empty) (scopes : Program_scopes.t) :
                        callbacks;
                        given_predicates =
                          Option.value_map contract ~default:[] ~f:(fun c -> c.S.given);
+                       contract_variables = [];
                        carried = Polymorphic_functions.fresh_carried ();
                        carries = Option.exists contract ~f:Callback_lifting.names_carried;
                        implicit_defaults =
@@ -2535,6 +2585,7 @@ let run ?(family_plan = Generic_family_plan.empty) (scopes : Program_scopes.t) :
       types;
       native_resource_members;
       generic_resource_workers;
+      generic_resource_uses;
       generic_model_workers;
       imported_resource_members;
       public_resource_members;

@@ -17,6 +17,8 @@ All notable changes to this project will be documented in this file.
 - Proof files can define spec functors over module types, which clients in other files apply.
 - `Domain.spawn` takes lambdas with any body, specified by `given pre`, `post` and `abort` choices at the spawn, and needs no facade within one function.
 - Standard-library `Queue.create`, `push`, `pop`, `is_empty`, `length` and `transfer` are supported, with contracts over the queue's contents.
+- A proof can annotate its result's type, as `proof (r : t) = ...`.
+- Loop invariants in proof outlines can state `raises` clauses, and `Ghost.returns` can use the exports of earlier steps.
 
 ### Changed
 
@@ -30,6 +32,8 @@ All notable changes to this project will be documented in this file.
 
 - Quantifiers in interface contracts can range over the interface's type variables.
 - Functor bodies calling parameter operations whose contracts own fields are verified in their applications, instead of failing on an undefined procedure.
+- Polymorphic mutex resources whose predicates name library predicates, such as `Queue.queue`, instantiate them before the mutex facade.
+- Atomic functions with ghost results can raise; a raising return leaves the ghost results unspecified.
 
 ## [0.2.0]
 

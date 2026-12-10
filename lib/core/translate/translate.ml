@@ -267,7 +267,7 @@ let program_with_diagnostics ?(history = History.default) ?scopes (source : Sour
              })
         @ List.map state.tables.call_targets ~f:(fun (namespace, target) ->
             { Worker_groups.namespace; target; arguments = None })
-        @ lexical)
+        @ decls.generic_resource_uses @ lexical)
     in
     if List.is_empty groups then Ok completed
     else begin
@@ -311,6 +311,7 @@ let program_with_diagnostics ?(history = History.default) ?scopes (source : Sour
     types;
     native_resource_members;
     generic_resource_workers;
+    generic_resource_uses = _;
     generic_model_workers;
     imported_resource_members;
     public_resource_members;
@@ -1341,8 +1342,15 @@ let program_with_diagnostics ?(history = History.default) ?scopes (source : Sour
         in
         let* ordered = Generic_support.order_nodes ~at:Location.none nodes in
         let owner = String.concat ~sep:"." namespace in
+        (* Library modules come before the program's, so their members are not late for
+           another module. *)
         let late_support_names =
-          List.filter late_support_names ~f:(fun name -> not (below owner name))
+          List.filter late_support_names ~f:(fun name ->
+              (not (below owner name))
+              && not
+                   (List.exists library_parts ~f:(fun (library, _) ->
+                        below name library.Library_modules.library_name
+                        && not (below owner library.library_name))))
         in
         let early, _ =
           List.fold ordered

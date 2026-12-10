@@ -2640,6 +2640,7 @@ let return_proof ctx annotation ~result_type ~result =
       (error annotation.Annotation.loc "Ghost.returns requires declared ghost results")
   else
     let* env = scope_env ctx in
+    let* env = outline_env env annotation.outline in
     let* env =
       State.of_result (bind_proof_pattern env adapter.returns_result result_type result)
     in
@@ -2652,7 +2653,10 @@ let return_proof ctx annotation ~result_type ~result =
     let* body =
       State.of_result
         (proof_with_update_arguments env
-           ~bound:(S.pat_names adapter.returns_result @ S.pat_names adapter.returns_state)
+           ~bound:
+             (imported_names annotation.outline
+             @ S.pat_names adapter.returns_result
+             @ S.pat_names adapter.returns_state)
            adapter.returns_body)
     in
     let+ statements = proof_expression env targets body in

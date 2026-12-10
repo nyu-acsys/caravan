@@ -324,10 +324,15 @@ at (locks.(i) <- Mutex.create ()) invariant
 exports of steps in the loop's body, here `m`. The steps in the loop's body can use
 `ms`, with its value at the start of the iteration, and so can the steps after the
 loop, with its final value.
-Its anchor remains available for a proof scope on the same body expression.
+Its anchor remains available for a proof scope on the same body expression. A body
+that starts with `if c then ...` is anchored at the first expression of `c`.
+
+A loop that may raise can state what holds when it does, after its invariant, as
+`raises Closed -> proposition`; these clauses can use the same exports.
 
 Contracts can also declare ghost inputs and results. Calls pass these through
-access scopes; `Ghost.returns` supplies ghost results at runtime return points.
+access scopes; `Ghost.returns` supplies ghost results at runtime return points,
+and can use the exports of earlier steps. A return that raises leaves them unspecified.
 Ghost values, allocations, and updates have no runtime effects. Manual and
 automatic modes share the same translation of executable OCaml and the same
 primitive models.

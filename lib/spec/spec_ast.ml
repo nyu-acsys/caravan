@@ -106,6 +106,8 @@ type header = {
   hd_arg_types : (string * pty) list;
       (** The declared types of explicit parameters, [(l : I.elt t)], which a spec
           functor's proof gives to instantiate the function's type variables. *)
+  hd_ret_type : pty option;
+      (** The declared type of the result, [(r : I.elt t) = f ()], which does so too. *)
 }
 
 and implicit_param = {
@@ -269,6 +271,28 @@ let environments_passed ~given ~parameters =
   fun t ->
     match head t with
     | Some h when t == h -> apply_all h (environments h.term_loc)
+    | _ -> t
+
+(** Undoes [environments_passed]: [inv f carried$ execution$ seen] becomes [inv seen]. *)
+let environments_dropped ~given ~parameters =
+  let environments =
+    List.map (fun id -> id.pid_str) parameters @ [ carried_name; execution_name ]
+  in
+  let rec spine t arguments =
+    match t.term_desc with
+    | Tapply (f, a) -> spine f (a :: arguments)
+    | Tvar (Qid id) when List.mem id.pid_str given -> Some (t, arguments)
+    | _ -> None
+  in
+  let environment a name =
+    match a.term_desc with Tvar (Qid id) -> String.equal id.pid_str name | _ -> false
+  in
+  fun t ->
+    match spine t [] with
+    | Some (head, arguments)
+      when List.length arguments = List.length environments
+           && List.for_all2 environment arguments environments ->
+        head
     | _ -> t
 
 (** [environments_passed] for the given predicates of [c] in its clauses. *)

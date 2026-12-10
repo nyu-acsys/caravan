@@ -16,6 +16,7 @@ let header args result =
         hd_ret = result;
         hd_implicit = [];
         hd_arg_types = [];
+        hd_ret_type = None;
       }
 
 let contract header = Some { S.empty_contract with header }

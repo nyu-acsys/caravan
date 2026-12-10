@@ -263,10 +263,8 @@ let declared_type_variables ~types ~parameters (f : func) =
 
 (** Ghost header variables are inferred from the native signature and checked contract
     expressions, independently of the compiler's choice of variable names. *)
-let ghost_signature ?(flexible = []) ~types ~parameters (f : func) =
-  let inputs = ghost_params f in
-  let outputs = ghost_results f in
-  let declarations = inputs @ outputs in
+let infer_contract_types ?(flexible = []) ?(bound = []) ?(terms = []) ?auxiliary ~types
+    ~parameters ~declarations (f : func) =
   let header = Option.bind f.contract ~f:(fun contract -> contract.S.header) in
   let* result_name, argument_names = contract_names f header (List.length f.params) in
   let parameters_named =
@@ -277,7 +275,7 @@ let ghost_signature ?(flexible = []) ~types ~parameters (f : func) =
             @ List.map (Typedtree.pat_bound_idents_full pattern)
                 ~f:(fun (_, name, typ, _) -> (name.txt, typ)))
   in
-  let variables = (result_name, f.body.exp_type) :: parameters_named in
+  let variables = ((result_name, f.body.exp_type) :: parameters_named) @ bound in
   let known_names = List.map declarations ~f:(fun (id, _) -> id.S.pid_str) in
   let known q =
     match q with
@@ -346,6 +344,7 @@ let ghost_signature ?(flexible = []) ~types ~parameters (f : func) =
     Option.value_map f.contract ~default:[] ~f:(fun contract ->
         contract.requires @ contract.atomic_requires @ contract.ensures
         @ contract.atomic_ensures)
+    @ terms
   in
   let constraints = List.concat_map terms ~f:constraints in
   (* Witness-selected results do not constrain ghost header types. *)
@@ -376,18 +375,137 @@ let ghost_signature ?(flexible = []) ~types ~parameters (f : func) =
     |> List.map ~f:(fun name -> (name, Ctype.newvar ()))
   in
   let* declarations, variables, specialization =
-    Source.infer_ghost_bindings ~flexible f.environment ~at:f.loc ~parameters
+    Source.infer_ghost_bindings ~flexible ?auxiliary f.environment ~at:f.loc ~parameters
       ~variables:(variables @ witnesses) ~constraints declarations
   in
-  let inputs, outputs = List.split_n declarations (List.length inputs) in
-  let named = List.map ~f:(fun (id, typ) -> (id.S.pid_str, typ)) in
   let body_type = body_type_projection ~parameters f in
   let variables =
     List.map variables ~f:(fun (name, typ) -> (name, body_type typ))
     @ declared_type_variables ~types ~parameters f
     |> List.stable_dedup ~compare:(fun (left, _) (right, _) -> String.compare left right)
   in
+  Ok (declarations, variables, specialization)
+
+(** The given predicates and typed implicit parameters of [f]'s contract, as declarations
+    whose type variables its type need not name; its callback clauses' argument and result
+    names, with their types; and its terms with the given predicates applied to their own
+    arguments only. *)
+let contract_declarations (f : func) =
+  let contract = Option.value f.contract ~default:S.empty_contract in
+  let given = List.map contract.given ~f:(fun g -> g.S.given_name.pid_str) in
+  let contract =
+    if List.is_empty given then contract
+    else
+      S.map_contract
+        (S.environments_dropped ~given ~parameters:(S.callback_parameters contract))
+        contract
+  in
+  let at = f.loc in
+  let boolean = S.PTtyapp (Qid (S.mk_id ~loc:at "bool"), []) in
+  let predicates =
+    List.map contract.given ~f:(fun g ->
+        ( g.S.given_name,
+          List.fold_right g.given_params ~init:boolean ~f:(fun (_, typ) result ->
+              S.PTarrow (typ, result)) ))
+  in
+  let implicit =
+    Option.value_map contract.header ~default:[] ~f:(fun h ->
+        List.filter_map h.S.hd_implicit ~f:(fun p ->
+            Option.map p.S.implicit_type ~f:(fun typ -> (p.implicit_name, typ))))
+  in
+  let parameter_type name =
+    List.find_map f.params ~f:(fun p ->
+        match p.Typedtree.fp_kind with
+        | Tparam_pat { pat_desc = Tpat_var (id, _, _); pat_type; _ }
+          when String.equal (Ident.name id) name ->
+            Some pat_type
+        | _ -> None)
+  in
+  let clause_names (clause : S.callback) =
+    match clause.callback_contract.header with
+    | None -> []
+    | Some h -> (
+        match parameter_type h.S.hd_name.pid_str with
+        | None -> []
+        | Some typ ->
+            let rec arguments typ named = function
+              | [] -> (List.rev named, typ)
+              | arg :: rest -> (
+                  match Types.get_desc (Ctype.expand_head f.environment typ) with
+                  | Tarrow (_, argument, result, _) ->
+                      let named =
+                        match arg with
+                        | S.Lvar id -> (id.S.pid_str, argument) :: named
+                        | Lwild | Lunit _ | Lghost _ -> named
+                      in
+                      arguments result named rest
+                  | _ -> (List.rev named, typ))
+            in
+            let named, result = arguments typ [] h.hd_args in
+            let results =
+              match h.hd_ret with [ S.Lvar id ] -> [ (id.S.pid_str, result) ] | _ -> []
+            in
+            named @ results)
+  in
+  let bound = List.concat_map contract.callbacks ~f:clause_names in
+  let terms =
+    List.concat_map contract.callbacks ~f:(fun clause ->
+        clause.callback_contract.requires @ clause.callback_contract.ensures)
+  in
+  ( { f with contract = Option.map f.contract ~f:(fun _ -> contract) },
+    implicit @ predicates,
+    bound,
+    terms )
+
+(** The ghost parameters and results of [f], and the type variables that its annotations
+    name: those of its ghost declarations, typed implicit parameters and given predicates,
+    inferred from its contract where its type does not name them. *)
+let ghost_signature ?flexible ~types ~parameters (f : func) =
+  let inputs = ghost_params f in
+  let outputs = ghost_results f in
+  let stripped, declared, bound, terms = contract_declarations f in
+  let* declarations, variables, specialization =
+    infer_contract_types ?flexible ~bound ~terms ~types ~parameters
+      ~auxiliary:(List.length declared)
+      ~declarations:(inputs @ outputs @ declared)
+      stripped
+  in
+  let inputs, rest = List.split_n declarations (List.length inputs) in
+  let outputs = List.take rest (List.length outputs) in
+  let named = List.map ~f:(fun (id, typ) -> (id.S.pid_str, typ)) in
   Ok (named inputs, named outputs, variables, specialization)
+
+(** Whether [contract] has given predicates or typed implicit parameters, whose type
+    variables its function's type need not name. *)
+let names_type_variables (contract : S.contract) =
+  (not (List.is_empty contract.given))
+  || Option.exists contract.header ~f:(fun h ->
+      List.exists h.S.hd_implicit ~f:(fun p -> Option.is_some p.S.implicit_type))
+
+(** The type variables that the given predicates and typed implicit parameters of [f]'s
+    contract name. *)
+let contract_type_variables ~types ~parameters (f : func) =
+  if not (Option.exists f.contract ~f:names_type_variables) then Ok []
+  else
+    let* _, _, variables, _ = ghost_signature ~types ~parameters f in
+    Ok variables
+
+(** [contract_type_variables] of [f] over the type variables of its own type. *)
+let own_contract_type_variables ~types (f : func) =
+  if not (Option.exists f.contract ~f:names_type_variables) then Ok []
+  else
+    let* scheme =
+      Polymorphic_functions.discover
+        ~additional:
+          (List.filter_map f.params ~f:(fun parameter ->
+               match parameter.Typedtree.fp_kind with
+               | Tparam_pat pattern | Tparam_optional_default (pattern, _) ->
+                   Some pattern.pat_type))
+        ~expand:(Datatypes.expand types)
+        ~project:(Datatypes.representation_arguments types)
+        ~at:f.loc f.scheme_type
+    in
+    contract_type_variables ~types ~parameters:scheme.variables f
 
 (** The parameters of [f]: their OCaml and Raven names, unless unit, their range, and
     their declarations. A parameter that is a pattern, as [{ tail; _ }], is named as
@@ -714,7 +832,8 @@ and implicit_type_variables env (f : func) =
   let worker =
     Option.value_map env.ctx.given.current_polymorphic ~default:[] ~f:(fun worker ->
         List.map worker.scheme.variables ~f:(fun typ ->
-            (Polymorphic_functions.variable_name typ, typ)))
+            (Polymorphic_functions.variable_name typ, typ))
+        @ worker.contract_variables)
   in
   worker @ declared_type_variables ~types:env.data ~parameters:[] f
 
@@ -1918,12 +2037,10 @@ let with_contract_given_predicates ?(variables = []) (given : inputs)
     when (not (List.is_empty worker.callbacks))
          && not (List.is_empty (declarations worker)) ->
       let named =
-        List.filter_map worker.scheme.variables ~f:(fun typ ->
-            match Types.get_desc typ with
-            | Tvar (Some name) | Tunivar (Some name) -> Some (name, typ)
-            | _ -> None)
+        List.map worker.scheme.variables ~f:(fun typ ->
+            (Polymorphic_functions.variable_name typ, typ))
       in
-      let variables = named @ variables in
+      let variables = named @ worker.contract_variables @ variables in
       let closure = worker.name ^ ".C" in
       let* execution = execution_environment given ~at:worker.loc in
       let environments =
@@ -2573,6 +2690,11 @@ let proc ~given ~past_structures ~proc_name ~pure ?declaration_name ?pure_name (
         Some (Prelude.unspecified_value ~loc:l typ)
       else State.return None
     in
+    let* exceptional_ghosts =
+      State.all ghost_returns ~f:(fun (_, _, t) ->
+          let+ typ = State.typ ctx ~at:f.loc t in
+          Prelude.unspecified_value ~loc:l typ)
+    in
     let* () =
       State.modify_carried (fun c ->
           {
@@ -2581,10 +2703,7 @@ let proc ~given ~past_structures ~proc_name ~pure ?declaration_name ?pure_name (
               Option.map raising ~f:(fun (allowed, _) ->
                   let raises_terms = raises_terms allowed in
                   {
-                    State.results =
-                      Option.to_list exceptional_result
-                      @ List.map ghost_returns ~f:(fun (_, raven, _) ->
-                          R.Expr.var ~loc:l (name ~loc:l raven));
+                    State.results = Option.to_list exceptional_result @ exceptional_ghosts;
                     allowed;
                     raises_terms;
                   });
@@ -2874,6 +2993,7 @@ let inherit_contracts (funcs : func list) =
               hd_implicit =
                 Option.value_map contract.header ~default:[] ~f:(fun h -> h.hd_implicit);
               hd_arg_types = [];
+              hd_ret_type = None;
             }
           in
           {

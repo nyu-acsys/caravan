@@ -770,7 +770,7 @@ and expr_body ~tail ~keep_scope ~raw (ctx : context) (e : Typedtree.expression) 
           | Error _ -> None
       in
       (* A loop that may raise stops once it has, and then propagates the exception. *)
-      let* raising = loop_raising ctx ~at ~spec (Some cond) body in
+      let* raising = loop_raising ?annotation ctx ~at ~spec (Some cond) body in
       let guard = Option.map raising ~f:(fun (_, _, _, g, _) -> g) in
       let decl, exceptional =
         Option.value_map raising ~default:([], []) ~f:(fun (d, _, _, _, x) -> (d, x))
@@ -838,7 +838,7 @@ and expr_body ~tail ~keep_scope ~raw (ctx : context) (e : Typedtree.expression) 
       let* hi_def, hi, hi_value = bound "last" hi in
       let* i = State.bind_name ~typ:Predef.type_int id in
       let iv = R.Expr.var ~loc:l (name ~loc:l i) in
-      let* raising = loop_raising ctx ~at ~spec None body in
+      let* raising = loop_raising ?annotation ctx ~at ~spec None body in
       let guard = Option.map raising ~f:(fun (_, _, _, g, _) -> g) in
       let decl, exceptional =
         Option.value_map raising ~default:([], []) ~f:(fun (d, _, _, _, x) -> (d, x))
@@ -3472,9 +3472,10 @@ and conditional ?(raw = false) ctx ~at ?polarity ~tail c e1 e2 target =
 (** For a loop at [at] whose [body] may raise: its outcome variable's declaration, the
     variable and its type, the condition that nothing was raised, which continues the loop
     and guards the invariants of [spec], and what holds when it has: the loop's [raises]
-    clauses, or if it has none and no handler of the function covers it, the function's,
-    proven where it raises. *)
-and loop_raising ctx ~at ~(spec : S.loop_spec) (cond : Typedtree.expression option) body =
+    clauses, which see the values that its outline [annotation] imports, or if it has none
+    and no handler of the function covers it, the function's, proven where it raises. *)
+and loop_raising ?annotation ctx ~at ~(spec : S.loop_spec)
+    (cond : Typedtree.expression option) body =
   let l = loc at in
   let raises (e : Typedtree.expression) =
     Exceptions.raised
@@ -3501,18 +3502,24 @@ and loop_raising ctx ~at ~(spec : S.loop_spec) (cond : Typedtree.expression opti
       let none = no_exception ~loc:l typ in
       let* (carried : State.carried) = State.gets (fun (s : State.state) -> s.carried) in
       let unraised = R.Expr.binary ~loc:l Eq outcome none in
-      let terms =
+      let* terms, outline =
         match (spec.loop_raises, carried.handlers, carried.exit) with
         | _ :: _, _, _ ->
-            Exceptions.raises_postconditions ctx.given.types ~at spec.loop_raises
-              (raises body)
-        | [], [], Some exit -> exit.raises_terms
-        | [], _, _ -> []
+            let+ terms =
+              State.of_result
+                (loop_outline_terms annotation
+                   (Exceptions.raises_postconditions ctx.given.types ~at spec.loop_raises
+                      (raises body)))
+            in
+            (terms, Option.bind annotation ~f:(fun a -> a.Annotation.outline))
+        | [], [], Some exit -> State.return (exit.raises_terms, None)
+        | [], _, _ -> State.return ([], None)
       in
       let+ exceptional =
         match terms with
         | _ :: _ ->
             let* env = scope_env ctx in
+            let* env = outline_env env outline in
             let env =
               {
                 (bind env outcome_name (Raven k)) with

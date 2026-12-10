@@ -1493,7 +1493,7 @@ let source_type_variables (given : inputs) =
 
 (** The type variables that annotations in [given] name. A name stands for its first
     variable: the procedure's, then its worker's, which precede those of the other workers
-    sharing its functor. *)
+    sharing its functor, then those that only its worker's contract names. *)
 let annotation_variables (given : inputs) =
   source_type_variables given
   @ List.filter_map given.types ~f:(fun data ->
@@ -1502,6 +1502,8 @@ let annotation_variables (given : inputs) =
           | Tvar _ | Tunivar _ ->
               Some (Polymorphic_functions.variable_name variable, variable)
           | _ -> None))
+  @ Option.value_map given.current_polymorphic ~default:[] ~f:(fun worker ->
+      worker.Polymorphic_functions.contract_variables)
   |> List.stable_dedup ~compare:(fun (left, _) (right, _) -> String.compare left right)
 
 (** Resolve local annotation variables through the expected value type. *)
@@ -2643,7 +2645,7 @@ let atomic_inputs signature method_ =
           [] )
   | ("commit_raise" | "raised") when signature.au_raises ->
       Some
-        ( (token :: signature.au_inputs) @ (Predef.type_exn :: signature.au_ghost_outputs),
+        ( (token :: signature.au_inputs) @ [ Predef.type_exn ],
           if String.equal method_ "raised" then [ Predef.type_bool ] else [] )
   | "pending" -> Some (token :: signature.au_inputs, [ Predef.type_bool ])
   | "committed" ->

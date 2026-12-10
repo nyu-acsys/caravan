@@ -40,3 +40,9 @@ With two instances proving a function, a call does not choose between them.
                 ^^^^
   Unsupported Error: A call of make with several spec functor instances proving it is not supported yet.
   [1]
+
+A spec functor's proof gives its result's type, and its resource names a library
+predicate.
+
+  $ caravan --shh queue.ml
+  Verification successful.

@@ -95,7 +95,8 @@ let outline_header ~proof_text (outline : S.outline) =
       in
       Result.map (Annotation.contract annotation) ~f:(fun contract -> contract.header)
 
-(** [expression] constrained to the parameter types that [header] declares: [(l : t)]. *)
+(** [expression] constrained to the parameter and result types that [header] declares:
+    [(l : t)], [(r : t) = f ...]. *)
 let constrained (header : S.header option) (expression : Parsetree.expression) =
   let declared =
     Option.value_map header ~default:[] ~f:(fun header ->
@@ -104,19 +105,29 @@ let constrained (header : S.header option) (expression : Parsetree.expression) =
               List.Assoc.find header.hd_arg_types id.pid_str ~equal:String.equal
           | Lwild | Lunit _ | Lghost _ -> None))
   in
-  match List.findi (List.rev declared) ~f:(fun _ t -> Option.is_some t) with
+  let result = Option.bind header ~f:(fun header -> header.hd_ret_type) in
+  let typed_until =
+    match List.findi (List.rev declared) ~f:(fun _ t -> Option.is_some t) with
+    | Some (from_end, _) -> Some (List.length declared - from_end)
+    | None -> Option.map result ~f:(fun _ -> List.length declared)
+  in
+  match typed_until with
   | None -> Ok expression
-  | Some (from_end, _) ->
+  | Some count ->
       let loc = expression.pexp_loc in
-      let declared = List.take declared (List.length declared - from_end) in
+      let declared = List.take declared count in
       let labels = parameter_labels expression in
       if List.length labels < List.length declared then
         error loc "The proof header names more parameters than the function has"
       else
+        let result =
+          Option.value_map result ~default:(Ast_helper.Typ.any ~loc ())
+            ~f:(Source_core.core_type ~at:loc)
+        in
         let typ =
           List.fold_right
             (List.zip_exn (List.take labels (List.length declared)) declared)
-            ~init:(Ast_helper.Typ.any ~loc ())
+            ~init:result
             ~f:(fun (label, declared) result ->
               let parameter =
                 Option.value_map declared ~default:(Ast_helper.Typ.any ~loc ())
@@ -486,7 +497,8 @@ let spec_contracts structure declarations =
     contracts of [annotations]: they instantiate the types of the functions copied. *)
 let check_typed_parameters ~contracts (annotations : Annotation.t list) =
   let typed (header : S.header option) =
-    Option.exists header ~f:(fun header -> not (List.is_empty header.hd_arg_types))
+    Option.exists header ~f:(fun header ->
+        (not (List.is_empty header.hd_arg_types)) || Option.is_some header.hd_ret_type)
   in
   Result.all_unit
     (List.map annotations ~f:(fun (annotation : Annotation.t) ->

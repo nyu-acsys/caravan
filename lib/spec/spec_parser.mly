@@ -549,6 +549,17 @@ outline(steps):
             outline_contract = Option.map (fun e ->
               { (mk_loc $loc) with loc_start = $startpos(n); loc_end = e }) contract_end;
             outline_steps = ss; outline_loc = mk_loc $loc } }
+| PROOF open_ = LEFTPAR n = outline_binder COLON typ RIGHTPAR EQUAL b = outline_body(steps)
+    { match b with
+      | `Steps _ -> raise (Syntax_error (n.pid_loc, "A typed result is followed by = and the call"))
+      | `Contract (f, fs, contract_end, argument_end, ss) ->
+          let _ = open_ in
+          let contract_end = Some (Option.value contract_end ~default:argument_end) in
+          { outline_name = f; outline_params = outline_parameters fs;
+            outline_contract =
+              Option.map (fun e -> { (mk_loc $loc) with loc_start = $startpos(open_); loc_end = e })
+                contract_end;
+            outline_steps = ss; outline_loc = mk_loc $loc } }
 | PROOF n = outline_binder ps = fun_arg* cs = outline_clause* EQUAL b = outline_body(steps)
     { let params = outline_parameters in
       let header_end = match cs with
@@ -692,6 +703,12 @@ anchor_nonident_token:
     { () }
 ;
 
+(* A loop's exceptional exits, after its invariant in an outline step. *)
+step_loop_raises:
+| RAISES mpat_app ARROW term { () }
+| RAISES mpat_app { () }
+;
+
 step_action:
 | scope_expression { (Wrapped_scope, mk_loc $loc) }
 | ON r = lident e = proof_nonseq
@@ -699,8 +716,8 @@ step_action:
         raise (Syntax_error (r.pid_loc, "Expected on return"));
       ignore e;
       (Return, mk_loc $loc(e)) }
-| INVARIANT term loption(ghost_witnesses) { (Loop, mk_loc $loc) }
-| INVARIANT LEFTPAR FUN nonempty_list(pat_arg) ARROW term RIGHTPAR
+| INVARIANT term loption(ghost_witnesses) step_loop_raises* { (Loop, mk_loc $loc) }
+| INVARIANT LEFTPAR FUN nonempty_list(pat_arg) ARROW term RIGHTPAR step_loop_raises*
     { (Loop, mk_loc $loc) }
 | choices_body { (Choices, mk_loc $loc) }
 | COMMIT { (Linearize, mk_loc $loc) }
@@ -1222,16 +1239,17 @@ header_nonvariable_arg:
 header:
 | ret=ret_name EQUAL atomic=boption(ATOMIC) app = header_app
   { let nm, args = app in
+    let ret, ret_type = ret in
     atomic, { hd_name = nm; hd_ret = ret; hd_args = header_args args; hd_implicit = header_implicit args;
-      hd_arg_types = header_arg_types args } }
+      hd_arg_types = header_arg_types args; hd_ret_type = ret_type } }
 | app = header_app
   { let nm, args = app in
     false, { hd_name = nm; hd_ret = [ Lwild ]; hd_args = header_args args; hd_implicit = header_implicit args;
-      hd_arg_types = header_arg_types args } }
+      hd_arg_types = header_arg_types args; hd_ret_type = None } }
 | ATOMIC app = header_app
   { let nm, args = app in
     true, { hd_name = nm; hd_ret = [ Lwild ]; hd_args = header_args args; hd_implicit = header_implicit args;
-      hd_arg_types = header_arg_types args } }
+      hd_arg_types = header_arg_types args; hd_ret_type = None } }
 ;
 
 binder_attribute:
@@ -1300,8 +1318,10 @@ ret_pat_:
 | UNDERSCORE { [ Lwild ] };
 
 ret_name:
-| l = separated_nonempty_list(COMMA, ret_value) { l }
-| l = ret_pat_ { l }
+| l = separated_nonempty_list(COMMA, ret_value) { l, None }
+| l = ret_pat_ { l, None }
+| LEFTPAR id=lident attributes = binder_attribute* COLON ty=typ RIGHTPAR
+  { [ Lvar (raw_binder id attributes) ], Some ty }
 
 cast:
 | COLON ty = ty_arg  { ty }

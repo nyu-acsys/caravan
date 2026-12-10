@@ -43,6 +43,9 @@ type t = {
           module. *)
   given_predicates : Caravan_spec.Spec_ast.given list;
       (** The predicates that the callers creating closures choose. *)
+  contract_variables : (string * Types.type_expr) list;
+      (** The type variables that its contract's given predicates and implicit parameters
+          name, where the function's type does not name them. *)
   carried : Types.type_expr;
       (** A type node of its own that stands for the closure module's [Carried] type. *)
   carries : bool;
@@ -129,6 +132,7 @@ let nested_worker worker callback =
       witness = None;
       callbacks = callback.callback_nested;
       given_predicates = [];
+      contract_variables = [];
       carried = fresh_carried ();
       carries = false;
       implicit_defaults = [];

@@ -863,11 +863,16 @@ let atomic_completion env ~at signature method_ args values =
     let* result_type = State.typ env.ctx ~at source_type in
     let universal = signature.au_universal in
     match method_ with
+    (* A raising return leaves its ghost results unspecified, as its result. *)
     | "commit_raise" | "raised" ->
-        State.return
-          ( values,
-            Option.some_if signature.au_returns_value
-              (Prelude.unspecified_value ~loc:l result_type) )
+        let+ ghosts =
+          State.all signature.au_ghost_outputs ~f:(fun t ->
+              let+ typ = State.typ env.ctx ~at t in
+              Prelude.unspecified_value ~loc:l typ)
+        in
+        ( values @ ghosts,
+          Option.some_if signature.au_returns_value
+            (Prelude.unspecified_value ~loc:l result_type) )
     | "commit" | "committed" ->
         begin match universal with
         | None -> State.return (values, None)
@@ -2013,6 +2018,23 @@ and application env (t : S.term) =
           State.of_result
             (error at "An AU operation is only allowed in a proof expression")
       end
+  | Tvar (Qid id), args
+    when Option.exists env.ctx.given.current_polymorphic ~f:(fun worker ->
+             List.exists worker.given_predicates ~f:(fun g ->
+                 String.equal g.S.given_name.pid_str id.pid_str
+                 && List.length g.given_params = List.length args)) ->
+      (* In its proof, the function's own given predicate takes its environments, as in
+         its contract. *)
+      let worker = Option.value_exn env.ctx.given.current_polymorphic in
+      let passed =
+        S.map_term
+          (S.environments_passed ~given:[ id.pid_str ]
+             ~parameters:
+               (List.map worker.callbacks ~f:(fun c ->
+                    S.mk_id ~loc:at (Ident.name c.callback_parameter))))
+          t
+      in
+      formula env passed
   | Tvar q, _
     when List.Assoc.mem env.ctx.given.preds (logical_key env q) ~equal:String.equal ->
       let key = logical_key env q in

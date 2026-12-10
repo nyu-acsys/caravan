@@ -1,0 +1,54 @@
+module type ELT = sig
+  type elt
+end
+
+module Spec (E : ELT) = struct
+  let contents_value : (E.elt t, E.elt list) Ghost.field = Ghost.field ()
+  let closed_value : (E.elt t, bool) Ghost.field = Ghost.field ()
+
+  predicate state (self : E.elt t) (xs [@implicit] : E.elt list) (closed [@implicit] : bool) =
+    own ~fraction:Permission.half (Ghost.at contents_value self) xs &&
+    own ~fraction:Permission.half (Ghost.at closed_value self) closed
+
+  lemma fields (self : E.elt t) (mutex [@implicit] : Mutex.t)
+      (condition [@implicit] : Condition.t)
+    returns (saved_mutex : Mutex.t) (saved_condition : Condition.t)
+    requires (own self.mutex mutex && own self.cond condition)
+    ensures (own self.mutex mutex && own self.cond condition &&
+      saved_mutex === mutex && saved_condition === condition) =
+    (mutex, condition)
+
+  module Resource : Ghost.MutexResource with type t = E.elt t = struct
+    type nonrec t = E.elt t
+    predicate resource (self : t) =
+      exists q : E.elt Queue.t. exists xs : E.elt list. exists closed : bool.
+        own ~fraction:Permission.half self.q q && Queue.queue q xs &&
+        own self.closed closed &&
+        own ~fraction:Permission.half (Ghost.at contents_value self) xs &&
+        own ~fraction:Permission.half (Ghost.at closed_value self) closed
+  end
+
+  module Guard = Ghost.Mutex (Resource)
+
+  predicate [@inline] is_queue (self : E.elt t) (mutex : Mutex.t) (condition : Condition.t)
+      (q : E.elt Queue.t) (share : Permission.t) =
+    own ~fraction:share self.mutex mutex && own ~fraction:share self.cond condition &&
+    own ~fraction:(Permission.halve share) self.q q &&
+    Guard.is_mutex mutex self && Guard.is_condition condition mutex
+
+
+  proof (result : E.elt t) = create ()
+    requires (Ghost.Mutex.context owner held)
+    ensures (is_queue result mutex condition q Permission.full &&
+      not (Finset.mem mutex held) && state result [] false) =
+    at ({ mutex = Mutex.create (); cond = Condition.create (); q = Queue.create ();
+          closed = false })
+      initializes [Ghost.init contents_value []; Ghost.init closed_value false];
+    on return begin
+      let (mutex, condition) = fields result in
+      fold state result [] false;
+      fold Resource.resource result;
+      Guard.initialize mutex result;
+      Guard.initialize_condition condition mutex
+    end
+end

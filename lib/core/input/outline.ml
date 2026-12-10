@@ -558,6 +558,7 @@ let loop_body definition (code : Parsetree.expression) ~at =
     match expression.pexp_desc with
     | Pexp_sequence (before, _) | Pexp_constraint (before, _) -> first before
     | Pexp_let (_, [ binding ], _) -> first binding.pvb_expr
+    | Pexp_ifthenelse (condition, _, _) -> first condition
     | _ -> expression
   in
   let bodies =
