@@ -105,7 +105,25 @@ let run (source : Source.t) : (t, error) Result.t =
       | Ok (Some choices) -> choices.choices_closure
       | Ok None | Error _ -> None
     in
-    Closure_values.run ~chosen
+    (* The parameters of the libraries' specifications, for their conformance checks. *)
+    let* conformances =
+      all source.library_closure_specs ~f:(fun (owner, spec) ->
+          let at = spec.closure_loc in
+          let* types =
+            Source.ocaml_types source.env ~at (List.map spec.closure_params ~f:snd)
+          in
+          let (closure, _), _ = Closure_specs.closure_parameter spec in
+          let typed = List.zip_exn spec.closure_params types in
+          let closure_type, others =
+            List.partition_tf typed ~f:(fun ((x, _), _) ->
+                String.equal x.S.pid_str closure.S.pid_str)
+          in
+          Ok
+            ( Closure_specs.apply_name { owner = Some owner; spec; role = Conform },
+              ( Ctype.expand_head source.env (snd (List.hd_exn closure_type)),
+                List.map others ~f:snd ) ))
+    in
+    Closure_values.run ~chosen ~conformances
       ~arity:(fun id -> List.Assoc.find arities id ~equal:Ident.same)
       typed
   in
@@ -117,14 +135,14 @@ let run (source : Source.t) : (t, error) Result.t =
           | Tstr_value (_, bindings) ->
               List.filter_map bindings ~f:(fun binding ->
                   match binding.vb_pat.pat_desc with
-                  | Tpat_var (id, _, _) when Closure_specs.is_apply (Ident.name id) ->
+                  | Tpat_var (id, _, _) when Closure_specs.is_generated (Ident.name id) ->
                       Some (Ident.name id)
                   | _ -> None)
           | _ -> [])
     in
     let kept (annotation : Annotation.t) =
       match Option.bind annotation.parsed ~f:(fun c -> c.header) with
-      | Some h when Closure_specs.is_apply h.hd_name.pid_str ->
+      | Some h when Closure_specs.is_generated h.hd_name.pid_str ->
           List.mem applying h.hd_name.pid_str ~equal:String.equal
       | _ -> true
     in
@@ -598,7 +616,7 @@ let run (source : Source.t) : (t, error) Result.t =
       (List.map (access_proofs @ return_proofs) ~f:(fun ((start, finish), annotation) ->
            let owners =
              List.filter funcs ~f:(fun f ->
-                 (not (Closure_specs.is_apply (Ident.name f.id)))
+                 (not (Closure_specs.is_generated (Ident.name f.id)))
                  && start >= f.body.exp_loc.loc_start.pos_cnum
                  && finish <= f.body.exp_loc.loc_end.pos_cnum)
            in

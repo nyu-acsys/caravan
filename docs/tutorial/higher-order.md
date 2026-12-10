@@ -184,6 +184,28 @@ let second (s : int Seq.t) =
 A program's own specifications come before its libraries' for the same type; a step
 names a library's, as `by persistent`, when the program also declares one.
 
+A program's own closure that a library's specification describes, by capturing its other
+parameters, holds the specification for those values, and the program checks it against
+the call clause. A recursive sequence capturing its list, as the standard library's
+`List.to_seq` builds, holds `Seq.persistent` for the list, given a contract stating the
+call clause:
+
+```caravan
+let rec counted l () =
+  match l with [] -> Seq.Nil | x :: tail -> Seq.Cons (x, counted tail)
+(*@ r = counted l ()
+    ensures match l with
+      | [] -> r === Seq.Nil
+      | v :: rest ->
+          (match r with
+           | Seq.Nil -> false
+           | Seq.Cons (x, tail) -> x === v && Seq.persistent tail rest) *)
+
+let make l = counted l
+(*@ result = make l
+    ensures Seq.persistent result l *)
+```
+
 ## Passing a callback on {#sec:passing-a-callback-on}
 
 A function can pass its own callback parameter to another higher-order function:

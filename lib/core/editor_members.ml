@@ -326,7 +326,10 @@ let collect (scopes : Program_scopes.t) =
         | _ -> functions)
   in
   let rec proof parent namespace declarations =
-    List.concat_map declarations ~f:(fun declaration ->
+    (* Which producers a library's closure specification describes is generated. *)
+    List.filter declarations ~f:(fun declaration ->
+        not (Closure_specs.is_describes (Proof_scopes.name declaration).pid_str))
+    |> List.concat_map ~f:(fun declaration ->
         let name = Proof_scopes.name declaration in
         let kind, group, locations = declaration_shape declaration in
         let extent = merge_extent name.pid_loc locations in

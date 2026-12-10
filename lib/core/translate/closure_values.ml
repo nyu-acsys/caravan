@@ -427,8 +427,8 @@ let rec matching env bindings pattern actual =
 
 (** The call [call] of the closure value [closure] written as a match on its variant, with
     a case calling each producer, if [closure]'s function type has a variant. *)
-let dispatch closures (call : Typedtree.expression) (closure : Typedtree.expression) args
-    =
+let dispatch ?delegate closures (call : Typedtree.expression)
+    (closure : Typedtree.expression) args =
   let env = call.exp_env in
   let at = call.exp_loc in
   let variant =
@@ -521,11 +521,41 @@ let dispatch closures (call : Typedtree.expression) (closure : Typedtree.express
           | description -> reference callee callee_type description
           | exception Stdlib.Not_found -> local callee callee_type
         in
+        let called = expression (Texp_apply (callee_value, applied)) call.exp_type in
+        let producer =
+          match Env.find_value (Path.Pident callee) env with
+          | description -> description.val_loc
+          | exception Stdlib.Not_found -> at
+        in
+        let rhs =
+          match delegate with
+          | Some (describes, through, _) when not (describes payload) -> through
+          | Some (_, _, establish) ->
+              (* The producer's instance of the specification, which the check uses. *)
+              begin match
+                establish ~producer
+                  (List.map variables ~f:(fun (id, typ) -> local id typ))
+              with
+              | None -> called
+              | Some (produced : Typedtree.expression) ->
+                  let binding =
+                    {
+                      Typedtree.vb_pat = pattern Typedtree.Tpat_any produced.exp_type;
+                      vb_expr = produced;
+                      vb_rec_kind = Dynamic;
+                      vb_attributes = [];
+                      vb_loc = at;
+                    }
+                  in
+                  expression (Texp_let (Nonrecursive, [ binding ], called)) call.exp_type
+              end
+          | None -> called
+        in
         {
           Typedtree.c_lhs = Typedtree.as_computation_pattern lhs;
           c_cont = None;
           c_guard = None;
-          c_rhs = expression (Texp_apply (callee_value, applied)) call.exp_type;
+          c_rhs = rhs;
         }
       in
       let cases =
@@ -535,7 +565,9 @@ let dispatch closures (call : Typedtree.expression) (closure : Typedtree.express
             | Tconstr (p, _, _) -> Path.same p path
             | _ -> false)
       in
-      (* A closure produced elsewhere satisfies no specification the call requires. *)
+      (* A closure produced elsewhere satisfies no specification the call requires, but
+         a library's, which the call then delegates to the library's function applying
+         closures, as for the closures that the specification does not describe. *)
       let outside =
         match
           List.find closures.externals ~f:(fun description ->
@@ -574,7 +606,10 @@ let dispatch closures (call : Typedtree.expression) (closure : Typedtree.express
                        variant_type);
                 c_cont = None;
                 c_guard = None;
-                c_rhs = expression (Texp_assert (false_, at)) call.exp_type;
+                c_rhs =
+                  (match delegate with
+                  | Some (_, through, _) -> through
+                  | None -> expression (Texp_assert (false_, at)) call.exp_type);
               };
             ]
       in
@@ -585,8 +620,85 @@ let dispatch closures (call : Typedtree.expression) (closure : Typedtree.express
 (** [structure] with each producer written as its constructor, and the calls of closure
     values in the functions applying closures under a specification dispatched to their
     producers. *)
-let rewrite ~chosen closures (structure : Typedtree.structure) =
+let rewrite ~chosen ~conformances closures (structure : Typedtree.structure) =
   let errors = ref [] in
+  let described = ref [] in
+  (* Whether a library's specification, at the closure type [closure_type] with the other
+     parameters [parameters], describes a closure of type [typ] capturing [payload]. *)
+  let describes env (closure_type, parameters) typ payload =
+    List.length payload = List.length parameters
+    && Option.is_some
+         (Option.bind (matching env [] closure_type typ) ~f:(fun bindings ->
+              List.fold2_exn parameters payload ~init:(Some bindings)
+                ~f:(fun bindings parameter captured ->
+                  Option.bind bindings ~f:(fun bindings ->
+                      matching env bindings parameter captured))))
+  in
+  (* The functions establishing a library's specification for the producers it
+     describes, with their types and the specification's parameters. *)
+  let produces =
+    List.concat_map structure.str_items ~f:(fun item ->
+        match item.str_desc with
+        | Tstr_value (_, bindings) ->
+            List.filter_map bindings ~f:(fun (binding : Typedtree.value_binding) ->
+                match binding.vb_pat.pat_desc with
+                | Tpat_var (id, _, _) when Closure_specs.is_produce (Ident.name id) ->
+                    let conformance =
+                      Closure_specs.conformance_prefix
+                      ^ String.chop_prefix_exn (Ident.name id)
+                          ~prefix:Closure_specs.produce_prefix
+                    in
+                    Option.map
+                      (List.Assoc.find conformances conformance ~equal:String.equal)
+                      ~f:(fun parameters -> (id, binding.vb_pat.pat_type, parameters))
+                | _ -> None)
+        | _ -> [])
+  in
+  (* The producer [e], built as [constructed] from the values [supplied], through the
+     function establishing the one library specification describing it, if any; only
+     with captured names or constants, which the call repeats. *)
+  let established (e : Typedtree.expression) constructed supplied =
+    let simple (a : Typedtree.expression) =
+      match a.exp_desc with Texp_ident _ | Texp_constant _ -> true | _ -> false
+    in
+    let payload = List.map supplied ~f:(fun (a : Typedtree.expression) -> a.exp_type) in
+    match
+      List.filter produces ~f:(fun (_, _, parameters) ->
+          describes e.exp_env parameters e.exp_type payload)
+    with
+    | [ (produce, scheme, _) ] when List.for_all supplied ~f:simple ->
+        let args =
+          List.map (constructed :: supplied) ~f:(fun a ->
+              (Asttypes.Nolabel, Typedtree.Arg a))
+        in
+        let callee_type =
+          List.fold_right args ~init:e.exp_type ~f:(fun (label, a) result ->
+              match a with
+              | Typedtree.Arg (a : Typedtree.expression) ->
+                  Btype.newgenty (Tarrow (label, a.exp_type, result, Types.commu_ok))
+              | Omitted _ -> result)
+        in
+        let callee =
+          {
+            e with
+            exp_desc =
+              Texp_ident
+                ( Path.Pident produce,
+                  Location.mkloc (Longident.Lident (Ident.name produce)) e.exp_loc,
+                  {
+                    Types.val_type = scheme;
+                    val_kind = Val_reg;
+                    val_loc = e.exp_loc;
+                    val_attributes = [];
+                    val_uid = Shape.Uid.internal_not_actually_unique;
+                  } );
+            exp_type = callee_type;
+            exp_extra = [];
+          }
+        in
+        { e with exp_desc = Texp_apply (callee, args); exp_extra = [] }
+    | _ -> constructed
+  in
   let expr (mapper : Tast_mapper.mapper) (e : Typedtree.expression) =
     match
       List.find closures.constructors ~f:(fun (producer, _) -> phys_equal producer e)
@@ -602,22 +714,15 @@ let rewrite ~chosen closures (structure : Typedtree.structure) =
           | _ -> []
         in
         let lid = Location.mkloc (Longident.Lident description.cstr_name) e.exp_loc in
-        { e with exp_desc = Texp_construct (lid, description, supplied) }
+        established e
+          { e with exp_desc = Texp_construct (lid, description, supplied) }
+          supplied
   in
   let mapper = { Tast_mapper.default with expr } in
   let arguments (mapper : Tast_mapper.mapper) args =
     List.map args ~f:(function
       | label, Typedtree.Arg a -> (label, Typedtree.Arg (mapper.expr mapper a))
       | argument -> argument)
-  in
-  (* In a function applying closures, the call of its closure dispatches to producers. *)
-  let dispatching (mapper : Tast_mapper.mapper) (e : Typedtree.expression) =
-    match e.exp_desc with
-    | Texp_apply (({ exp_desc = Texp_ident (Pident _, _, _); _ } as closure), args) ->
-        Option.value
-          (dispatch closures e closure (arguments mapper args))
-          ~default:(expr mapper e)
-    | _ -> expr mapper e
   in
   (* Elsewhere, a call of a closure value is a call of the function applying closures
      under the one specification for its function type. *)
@@ -637,6 +742,70 @@ let rewrite ~chosen closures (structure : Typedtree.structure) =
                         not (Library_functors.is_stub binding) )
                 | _ -> None)
         | _ -> [])
+  in
+  (* The call [e] of [closure] with [args] as a call of [applier], of type [scheme]. *)
+  let through (e : Typedtree.expression) (closure : Typedtree.expression) args applier
+      scheme =
+    let args = (Asttypes.Nolabel, Typedtree.Arg closure) :: args in
+    let callee_type =
+      List.fold_right args ~init:e.exp_type ~f:(fun (label, a) result ->
+          match a with
+          | Typedtree.Arg (a : Typedtree.expression) ->
+              Btype.newgenty (Tarrow (label, a.exp_type, result, Types.commu_ok))
+          | Omitted _ -> result)
+    in
+    let callee =
+      {
+        closure with
+        exp_desc =
+          Texp_ident
+            ( Path.Pident applier,
+              Location.mkloc (Longident.Lident (Ident.name applier)) closure.exp_loc,
+              {
+                Types.val_type = scheme;
+                val_kind = Val_reg;
+                val_loc = closure.exp_loc;
+                val_attributes = [];
+                val_uid = Shape.Uid.internal_not_actually_unique;
+              } );
+        exp_type = callee_type;
+        exp_extra = [];
+      }
+    in
+    { e with exp_desc = Texp_apply (callee, args) }
+  in
+  (* In a function applying closures, the call of its closure dispatches to producers; in
+     one checking them against a library's specification, to those it describes, and the
+     others to the library's function applying closures. *)
+  let dispatching name (mapper : Tast_mapper.mapper) (e : Typedtree.expression) =
+    match e.exp_desc with
+    | Texp_apply (({ exp_desc = Texp_ident (Pident _, _, _); _ } as closure), args) ->
+        let args = arguments mapper args in
+        let delegate =
+          Option.bind (List.Assoc.find conformances name ~equal:String.equal)
+            ~f:(fun (closure_type, parameters) ->
+              let library =
+                Closure_specs.apply_prefix
+                ^ String.chop_prefix_exn name ~prefix:Closure_specs.conformance_prefix
+              in
+              Option.map
+                (List.find appliers ~f:(fun (applier, _, _, _) ->
+                     String.equal (Ident.name applier) library))
+                ~f:(fun (applier, _, scheme, _) ->
+                  let establish ~producer captured =
+                    let produced = established closure closure captured in
+                    if phys_equal produced closure then None
+                    else begin
+                      described := producer :: !described;
+                      Some produced
+                    end
+                  in
+                  ( describes e.exp_env (closure_type, parameters) closure.exp_type,
+                    through e closure args applier scheme,
+                    establish )))
+        in
+        Option.value (dispatch ?delegate closures e closure args) ~default:(expr mapper e)
+    | _ -> expr mapper e
   in
   let functions = not_closures structure in
   let applying (mapper : Tast_mapper.mapper) (e : Typedtree.expression) =
@@ -675,45 +844,41 @@ let rewrite ~chosen closures (structure : Typedtree.structure) =
         in
         begin match fitting with
         | [ (applier, _, scheme, _) ] ->
-            let args =
-              (Asttypes.Nolabel, Typedtree.Arg closure) :: arguments mapper args
-            in
-            let callee_type =
-              List.fold_right args ~init:e.exp_type ~f:(fun (label, a) result ->
-                  match a with
-                  | Typedtree.Arg (a : Typedtree.expression) ->
-                      Btype.newgenty (Tarrow (label, a.exp_type, result, Types.commu_ok))
-                  | Omitted _ -> result)
-            in
-            let callee =
-              {
-                closure with
-                exp_desc =
-                  Texp_ident
-                    ( Path.Pident applier,
-                      Location.mkloc
-                        (Longident.Lident (Ident.name applier))
-                        closure.exp_loc,
-                      {
-                        Types.val_type = scheme;
-                        val_kind = Val_reg;
-                        val_loc = closure.exp_loc;
-                        val_attributes = [];
-                        val_uid = Shape.Uid.internal_not_actually_unique;
-                      } );
-                exp_type = callee_type;
-                exp_extra = [];
-              }
-            in
-            { e with exp_desc = Texp_apply (callee, args) }
+            through e closure (arguments mapper args) applier scheme
         | _ -> expr mapper e
         end
     | _ -> expr mapper e
   in
   let value_binding (m : Tast_mapper.mapper) (binding : Typedtree.value_binding) =
     match binding.vb_pat.pat_desc with
-    | Tpat_var (id, _, _) when Closure_specs.is_apply (Ident.name id) ->
-        Tast_mapper.default.value_binding { mapper with expr = dispatching } binding
+    | Tpat_var (id, _, _)
+      when Closure_specs.is_apply (Ident.name id)
+           && not (Library_functors.is_stub binding)
+           || Closure_specs.is_conformance (Ident.name id) -> begin
+        described := [];
+        let binding =
+          Tast_mapper.default.value_binding
+            { mapper with expr = dispatching (Ident.name id) }
+            binding
+        in
+        (* A check of one producer against a library's specification fails at the
+           producer's name, where no annotation lies. *)
+        match (!described, binding.vb_expr.exp_desc) with
+        | [ (producer : Location.t) ], Texp_function (params, Tfunction_body body) ->
+            let at = { producer with loc_ghost = true } in
+            {
+              binding with
+              vb_loc = at;
+              vb_expr =
+                {
+                  binding.vb_expr with
+                  exp_desc =
+                    Texp_function (params, Tfunction_body { body with exp_loc = at });
+                  exp_loc = at;
+                };
+            }
+        | _ -> binding
+      end
     | _ -> Tast_mapper.default.value_binding m binding
   in
   let is_applied (e : Typedtree.expression) =
@@ -743,7 +908,8 @@ let rewrite ~chosen closures (structure : Typedtree.structure) =
 (** The closure values of [structure], whose functions have the arities [arity], and
     [structure] with them written as constructors. [chosen at] is the closure
     specification that the call at [at] names. *)
-let run ?(chosen = fun _ -> None) ~arity (structure : Typedtree.structure) =
+let run ?(chosen = fun _ -> None) ?(conformances = []) ~arity
+    (structure : Typedtree.structure) =
   let env = structure.str_final_env in
   (* A library's specification applies the closures that the program calls or produces. *)
   let library_appliers =
@@ -763,10 +929,18 @@ let run ?(chosen = fun _ -> None) ~arity (structure : Typedtree.structure) =
                    _;
                  } as binding);
               ] )
-          when Closure_specs.is_apply (Ident.name id) && Library_functors.is_stub binding
-          ->
+          when (Closure_specs.is_apply (Ident.name id) && Library_functors.is_stub binding)
+               || Closure_specs.is_conformance (Ident.name id)
+               || Closure_specs.is_produce (Ident.name id) ->
             Some (item, Ctype.expand_head env closure.pat_type)
         | _ -> None)
+  in
+  let for_producers (item : Typedtree.structure_item) =
+    match item.str_desc with
+    | Tstr_value (_, [ { vb_pat = { pat_desc = Tpat_var (id, _, _); _ }; _ } ]) ->
+        Closure_specs.is_conformance (Ident.name id)
+        || Closure_specs.is_produce (Ident.name id)
+    | _ -> false
   in
   let others =
     List.filter structure.str_items ~f:(fun item ->
@@ -796,7 +970,15 @@ let run ?(chosen = fun _ -> None) ~arity (structure : Typedtree.structure) =
     || List.exists producers ~f:(fun p ->
         Option.is_some (matching env [] function_type p.expression.exp_type))
   in
-  let kept = List.filter library_appliers ~f:(fun (_, typ) -> used typ) in
+  (* Checking and establishing a library's specification needs the program's producers. *)
+  let produced function_type =
+    List.exists producers ~f:(fun p ->
+        Option.is_some (matching env [] function_type p.expression.exp_type))
+  in
+  let kept =
+    List.filter library_appliers ~f:(fun (item, typ) ->
+        if for_producers item then produced typ else used typ)
+  in
   let structure =
     {
       structure with
@@ -821,7 +1003,7 @@ let run ?(chosen = fun _ -> None) ~arity (structure : Typedtree.structure) =
       let* closures =
         declare ~declarations:!declarations ~called:(List.map kept ~f:snd) env producers
       in
-      Result.map (rewrite ~chosen closures structure) ~f:(fun structure ->
+      Result.map (rewrite ~chosen ~conformances closures structure) ~f:(fun structure ->
           (closures, structure))
 
 (** Whether the type [typ] uses a type named by one of [paths]. *)

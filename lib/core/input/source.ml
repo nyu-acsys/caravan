@@ -823,6 +823,27 @@ let defined_values signature interface =
                  offset loc >= start && offset loc < next)));
   }
 
+(** [interface] without its values' local attributes: a promise to clients, which a copy
+    of the standard library being checked does not need. *)
+let without_local interface =
+  let value (item : Parsetree.signature_item) =
+    match item.psig_desc with
+    | Psig_value description ->
+        {
+          item with
+          psig_desc =
+            Psig_value
+              {
+                description with
+                pval_attributes =
+                  List.filter description.pval_attributes ~f:(fun attribute ->
+                      not (String.equal attribute.attr_name.txt "caravan.local"));
+              };
+        }
+    | _ -> item
+  in
+  { interface with signature = List.map interface.signature ~f:value }
+
 (** Parses and type-checks [file], in the environment of the standard library and the
     libraries in its directory and [include_dirs]. The front end reports errors by
     raising; they are returned here. *)
@@ -994,7 +1015,7 @@ let load ?(include_dirs = []) ?(discover_dependencies = true) ?(origin = Disk)
       Option.map (sibling ~read file ".mli") ~f:(fun (file, text) ->
           let interface = parse_interface ~file text in
           match origin with
-          | Standard_module _ -> defined_values signature interface
+          | Standard_module _ -> without_local (defined_values signature interface)
           | Disk -> interface)
     in
     let* interface =
@@ -1549,6 +1570,7 @@ let load ?(include_dirs = []) ?(discover_dependencies = true) ?(origin = Disk)
                 interface;
                 proof;
                 closure_specs = proof_file_contents.closures;
+                library_closure_specs = imported;
                 proof_scopes;
                 libraries;
                 project_dependencies = project.dependencies;

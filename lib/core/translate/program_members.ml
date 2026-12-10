@@ -2397,8 +2397,9 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
                  ~f:(fun signature ->
                    proof_function types ~shared
                      ~closure:
-                       (List.exists scopes.source.closure_specs ~f:(fun spec ->
-                            String.equal spec.S.closure_name.pid_str declaration_name))
+                       (Closure_specs.is_describes declaration_name
+                       || List.exists scopes.source.closure_specs ~f:(fun spec ->
+                           String.equal spec.S.closure_name.pid_str declaration_name))
                      ~polymorphic_functions:
                        (polymorphic_registry
                           (declaration_context declaration_name).destination)

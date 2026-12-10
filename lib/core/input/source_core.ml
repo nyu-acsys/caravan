@@ -154,6 +154,8 @@ type t = {
   interface : interface option;
   proof : S.proof_decl list;  (** The declarations of the proof. *)
   closure_specs : S.closure_spec list;
+  library_closure_specs : (string * S.closure_spec) list;
+      (** The closure specifications of the libraries, by the names of their modules. *)
   proof_scopes : Proof_scopes.t;
   libraries : library list;
   project_dependencies : string list;

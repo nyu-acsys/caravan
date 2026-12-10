@@ -14,22 +14,54 @@ let ( let* ) = Result.( >>= )
 (** The prefix of the names of the functions that apply closures under a specification. *)
 let apply_prefix = "caravan_apply_"
 
-type t = { owner : string option; spec : S.closure_spec }
+(** The prefix of the names of the functions that check the program's producers against a
+    library's closure specification. *)
+let conformance_prefix = "caravan_conform_"
+
+let is_conformance name = String.is_prefix name ~prefix:conformance_prefix
+
+(** The prefix of the names of the functions through which the program's producers that a
+    library's closure specification describes establish it. *)
+let produce_prefix = "caravan_produce_"
+
+let is_produce name = String.is_prefix name ~prefix:produce_prefix
+
+(** The functions generated for a specification: one applying closures under it, and for a
+    library's, one checking the program's producers against it and one establishing it. *)
+type role = Apply | Conform | Produce
+
+type t = { owner : string option; spec : S.closure_spec; role : role }
 (** A closure specification: the program's own, or one that the library module [owner]
-    declares, whose producers the library verifies. *)
+    declares, for a function of [role]. *)
 
 (** The name by which programs refer to the library module [id]. *)
 let library_owner id =
   let name = Ident.name id in
   Option.value (String.chop_prefix name ~prefix:"Stdlib__") ~default:name
 
-let apply_name { owner; spec } =
-  apply_prefix
-  ^ Option.value_map owner ~default:"" ~f:(fun m -> String.uncapitalize m ^ "_")
+let qualified owner (spec : S.closure_spec) =
+  Option.value_map owner ~default:"" ~f:(fun m -> String.uncapitalize m ^ "_")
   ^ spec.closure_name.pid_str
+
+let apply_name { owner; spec; role } =
+  (match role with
+    | Apply -> apply_prefix
+    | Conform -> conformance_prefix
+    | Produce -> produce_prefix)
+  ^ qualified owner spec
+
+(** The logical function stating that a closure is one of the program's producers that the
+    library module [owner]'s specification describes, given the other parameters as the
+    captured values. *)
+let describes_name owner spec = "caravan_describes_" ^ qualified owner spec
+
+let is_describes name = String.is_prefix name ~prefix:"caravan_describes_"
 
 (** Whether [name] is a function applying closures under a specification. *)
 let is_apply name = String.is_prefix name ~prefix:apply_prefix
+
+(** Whether [name] is one of the functions generated for a specification. *)
+let is_generated name = is_apply name || is_conformance name || is_produce name
 
 (** The closure parameter of [spec], which its call clause applies, and the others. *)
 let closure_parameter (spec : S.closure_spec) =
@@ -48,7 +80,7 @@ let arguments (spec : S.closure_spec) =
 
 (** The program's function applying the closure, at the place [at] after the program: a
     stub, whose contract is assumed, for a library's specification. *)
-let definition ~(at : Location.t) ({ owner; spec } as declared) =
+let definition ~(at : Location.t) ({ owner; spec; role } as declared) =
   let closure = (header spec).hd_name.pid_str in
   let parameter (x, typ) =
     Ast_helper.Pat.constraint_ ~loc:at
@@ -65,19 +97,28 @@ let definition ~(at : Location.t) ({ owner; spec } as declared) =
       Ast_helper.Exp.construct ~loc:at (Location.mkloc (Longident.Lident "()") at) None
     else Ast_helper.Exp.ident ~loc:at (Location.mkloc (Longident.Lident x) at)
   in
-  (* Errors of the body, the conformance of the producers, are the call clause's. *)
+  (* Errors of the body, the conformance of the producers, are the call clause's; a
+     library's lies in another file, whose positions would collide with the program's. *)
   let clause =
-    { (header spec).hd_name.pid_loc with loc_end = spec.closure_loc.loc_end }
+    if Option.is_some owner then at
+    else { (header spec).hd_name.pid_loc with loc_end = spec.closure_loc.loc_end }
   in
   let body =
-    Ast_helper.Exp.apply ~loc:clause (value closure)
-      (List.map (arguments spec) ~f:(fun x -> (Asttypes.Nolabel, value x)))
+    match role with
+    | Produce -> value closure
+    | Apply | Conform ->
+        Ast_helper.Exp.apply ~loc:clause (value closure)
+          (List.map (arguments spec) ~f:(fun x -> (Asttypes.Nolabel, value x)))
   in
+  let closure_parameter, others = closure_parameter spec in
   let function_ =
     Ast_helper.Exp.function_ ~loc:clause
       (List.map
-         (parameter (fst (closure_parameter spec))
-         :: List.map (arguments spec) ~f:argument)
+         (parameter closure_parameter
+         ::
+         (match role with
+         | Produce -> List.map others ~f:parameter
+         | Apply | Conform -> List.map (arguments spec) ~f:argument))
          ~f:(fun pattern ->
            {
              Parsetree.pparam_loc = at;
@@ -89,7 +130,7 @@ let definition ~(at : Location.t) ({ owner; spec } as declared) =
     [
       Ast_helper.Vb.mk ~loc:clause
         ~attrs:
-          (if Option.is_none owner then []
+          (if Option.is_none owner || Poly.equal role Conform then []
            else
              [
                Ast_helper.Attr.mk
@@ -102,7 +143,7 @@ let definition ~(at : Location.t) ({ owner; spec } as declared) =
 
 (** The contract of the function applying the closure: the call clause, given that the
     closure satisfies the specification. *)
-let contract ({ owner; spec } as declared) =
+let apply_contract ({ owner; spec; _ } as declared) =
   let at = spec.closure_name.pid_loc in
   let h = header spec in
   let parameters = List.map spec.closure_params ~f:fst in
@@ -141,14 +182,43 @@ let contract ({ owner; spec } as declared) =
   }
   |> S.declare_implicit
 
+let names parameters = List.map parameters ~f:(fun (x, _) -> x.S.pid_str)
+
+(** The library specification [spec] of [owner] applied to [parameters], each a name. *)
+let library_holds owner (spec : S.closure_spec) parameters =
+  String.concat ~sep:" " ((owner ^ "." ^ spec.closure_name.pid_str) :: parameters)
+
+(** [describes] applied to the closure and the others, given by [name]. *)
+let describes_term owner (spec : S.closure_spec) name =
+  let (closure, _), others = closure_parameter spec in
+  String.concat ~sep:" "
+    (describes_name owner spec :: List.map (names others @ [ closure.S.pid_str ]) ~f:name)
+
+(** The contract of the function establishing a library's specification for a producer it
+    describes: the producer is its captured values' instance, which the program's
+    conformance check justifies. *)
+let produce_text owner (spec : S.closure_spec) =
+  let (closure, _), others = closure_parameter spec in
+  let result = "caravan_result" in
+  Printf.sprintf "%s = %s %s\nrequires %s\nensures %s === %s && %s\nopens {}" result
+    (apply_name { owner = Some owner; spec; role = Produce })
+    (String.concat ~sep:" " (closure.pid_str :: names others))
+    (describes_term (Some owner) spec Fn.id)
+    result closure.pid_str
+    (library_holds owner spec
+       (List.map (names spec.closure_params) ~f:(fun x ->
+            if String.equal x closure.pid_str then result else x)))
+
 (** [structure] and [proof] with the closure specifications of [proof] and [imported],
     those of library modules by their names, and the contracts of the functions applying
     closures. [text] is the program's. *)
 let desugar ?(imported = []) ~text (structure : Parsetree.structure)
     (proof : S.proof_file) =
   let declared =
-    List.map proof.closures ~f:(fun spec -> { owner = None; spec })
-    @ List.map imported ~f:(fun (owner, spec) -> { owner = Some owner; spec })
+    List.map proof.closures ~f:(fun spec -> { owner = None; spec; role = Apply })
+    @ List.concat_map imported ~f:(fun (owner, spec) ->
+        List.map [ Apply; Conform; Produce ] ~f:(fun role ->
+            { owner = Some owner; spec; role }))
   in
   match (declared, List.last structure) with
   | [], _ | _, None -> Ok (structure, proof, [])
@@ -179,29 +249,50 @@ let desugar ?(imported = []) ~text (structure : Parsetree.structure)
       let definitions =
         List.map placed ~f:(fun (at, declared) -> definition ~at declared)
       in
-      let contracts =
-        List.map placed ~f:(fun (at, declared) ->
-            let start = at.loc_end in
-            let h = header declared.spec in
+      let contract ((at : Location.t), declared) =
+        let start = at.loc_end in
+        let h = header declared.spec in
+        let text =
+          Printf.sprintf "%s = %s %s"
+            (String.concat ~sep:", "
+               (List.map h.hd_ret ~f:(function S.Lvar x -> x.pid_str | _ -> "_")))
+            (apply_name declared)
+            (String.concat ~sep:" "
+               ((fst (fst (closure_parameter declared.spec))).S.pid_str
+              :: arguments declared.spec))
+        in
+        let annotation text parsed =
+          {
+            Annotation.text;
+            loc = { loc_start = start; loc_end = start; loc_ghost = true };
+            origin = None;
+            outline = None;
+            parsed;
+          }
+        in
+        match (declared.role, declared.owner) with
+        | Produce, Some owner ->
+            let unparsed = annotation (produce_text owner declared.spec) None in
+            Result.map (Annotation.contract unparsed) ~f:(fun parsed ->
+                { unparsed with parsed = Some parsed })
+        | _ -> Ok (annotation text (Some (apply_contract declared)))
+      in
+      let* contracts = Result.all (List.map placed ~f:contract) in
+      (* A library's specification is the library's predicate; the program's own, and
+         which of its producers a library's describes, are defined by the translation from
+         its closure values. *)
+      let described =
+        List.map imported ~f:(fun (owner, spec) ->
+            let closure, others = closure_parameter spec in
             {
-              Annotation.text =
-                Printf.sprintf "%s = %s %s"
-                  (String.concat ~sep:", "
-                     (List.map h.hd_ret ~f:(function S.Lvar x -> x.pid_str | _ -> "_")))
-                  (apply_name declared)
-                  (String.concat ~sep:" "
-                     ((fst (fst (closure_parameter declared.spec))).S.pid_str
-                    :: arguments declared.spec));
-              loc = { loc_start = start; loc_end = start; loc_ghost = true };
-              origin = None;
-              outline = None;
-              parsed = Some (contract declared);
+              spec with
+              closure_name =
+                S.mk_id ~loc:spec.closure_name.pid_loc (describes_name (Some owner) spec);
+              closure_params = others @ [ closure ];
             })
       in
-      (* A library's specification is the library's predicate; the program's own are
-         defined by the translation from its closure values. *)
       let functions =
-        List.map proof.closures ~f:(fun spec ->
+        List.map (proof.closures @ described) ~f:(fun spec ->
             S.Proof_function
               {
                 function_name = spec.closure_name;

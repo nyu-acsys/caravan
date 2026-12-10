@@ -1,7 +1,6 @@
 (* The verified implementations of the supported subset of [Stdlib.List]: the standard
    library's own definitions, checked against the contracts of list.mli by
-   [caravan --check-stdlib]. The sequence conversions have no implementation here: their
-   contracts stay trusted. *)
+   [caravan --check-stdlib]. *)
 
 let rec length_aux len values =
   match values with [] -> len | _ :: rest -> length_aux (len + 1) rest
@@ -119,3 +118,24 @@ let rec for_all f xs = match xs with [] -> true | x :: rest -> f x && for_all f 
 let rec exists f xs = match xs with [] -> false | x :: rest -> f x || exists f rest
 (*@ with { seen = seen @ [x] } *)
 (*@ manual *)
+
+let rec to_seq_aux l () =
+  match l with [] -> Seq.Nil | x :: tail -> Seq.Cons (x, to_seq_aux tail)
+(*@ r = to_seq_aux l ()
+    ensures match l with
+      | [] -> r === Seq.Nil
+      | v :: rest ->
+          (match r with
+           | Seq.Nil -> false
+           | Seq.Cons (x, tail) -> x === v && Seq.persistent tail rest) *)
+
+let to_seq l = to_seq_aux l
+
+let[@tail_mod_cons] rec of_seq seq =
+  match seq () with
+  | Seq.Nil -> []
+  | Seq.Cons (x1, seq) ->
+      begin match seq () with
+      | Seq.Nil -> [ x1 ]
+      | Seq.Cons (x2, seq) -> x1 :: x2 :: of_seq seq
+      end

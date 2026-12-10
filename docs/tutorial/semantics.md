@@ -142,7 +142,11 @@ that establishes types, not imported behavioral contracts.
   most of `List`'s and `Option`'s, `caravan --check-stdlib` verifies it against those contracts, along
   with their mathematical models and auxiliary lemmas. That the copies behave as the
   standard library does is trusted, as are the contracts without one, like
-  `List.to_seq`.
+  `Seq.empty`.
+- A program's closure that an interface's closure specification describes, by capturing
+  its other parameters, is trusted to hold the specification for exactly those values,
+  as a sequence capturing its list does `Seq.persistent`. The program checks each such
+  closure against the specification's call clause.
 - Domain fork/join ownership transfer uses a trusted parameterized Raven interface.
   The task implementation is still verified against the operation contract;
   declaring a task facade does not make that implementation trusted.

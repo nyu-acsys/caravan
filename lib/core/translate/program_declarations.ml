@@ -1220,7 +1220,7 @@ let run ?(family_plan = Generic_family_plan.empty) (scopes : Program_scopes.t) :
       List.findi funcs ~f:(fun _ candidate -> Ident.same candidate.Procedures.id id)
       |> Option.value_map ~default:(-1) ~f:fst
     in
-    (not (Closure_specs.is_apply (Ident.name other))) && index other >= index f
+    (not (Closure_specs.is_generated (Ident.name other))) && index other >= index f
   in
   let* () =
     List.fold_result funcs ~init:() ~f:(fun () f ->

@@ -10,6 +10,8 @@ which clients use, is assumed.
   1
   $ grep -cE '\.(length|rev_append|rev)_impl$|\.(iter|iteri|fold_left|fold_right|map|for_all|exists\^0)$' list.fingerprints
   10
+  $ grep -cE '\.(to_seq_aux|to_seq|of_seq|caravan_conform_seq_persistent)$' list.fingerprints
+  4
   $ ! grep -q 'caravan_stdlib_list_' list.fingerprints
   $ caravan --shh --check-stdlib=Option --emit-rav > option.rav
   $ raven --shh --fingerprints option.rav > option.fingerprints
