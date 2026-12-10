@@ -334,6 +334,8 @@ type callback_choices = {
   choices_implicit : (id * term) list;
       (** Implicit arguments that the call passes, where inference cannot find them:
           [with { seen = seen @ [x] }]. *)
+  choices_closure : id option;
+      (** The closure specification of a call of a closure value: [by stream]. *)
 }
 (** The annotations of a call: its choices for a function with callback contracts, and
     implicit arguments. *)

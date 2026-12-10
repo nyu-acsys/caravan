@@ -52,6 +52,7 @@
         "atomic", ATOMIC;
         "begin", BEGIN;
         "commit", COMMIT;
+        "by", BY;
         "cut", CUT;
         "rec", REC;
         "fold", FOLD;

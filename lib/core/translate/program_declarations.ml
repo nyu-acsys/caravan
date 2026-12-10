@@ -1213,6 +1213,15 @@ let run ?(family_plan = Generic_family_plan.empty) (scopes : Program_scopes.t) :
                worker :: discovered)))
     |> Result.map ~f:List.rev
   in
+  (* Whether [other] comes at or after [f] in the program. Functions applying closures,
+     appended to it, call only the producers before them. *)
+  let later other f =
+    let index id =
+      List.findi funcs ~f:(fun _ candidate -> Ident.same candidate.Procedures.id id)
+      |> Option.value_map ~default:(-1) ~f:fst
+    in
+    (not (Closure_specs.is_apply (Ident.name other))) && index other >= index f
+  in
   let* () =
     List.fold_result funcs ~init:() ~f:(fun () f ->
         match function_worker polymorphic_functions f with
@@ -1226,7 +1235,7 @@ let run ?(family_plan = Generic_family_plan.empty) (scopes : Program_scopes.t) :
                         (List.exists funcs ~f:(fun candidate ->
                              Ident.same candidate.id other.id
                              && Option.is_some candidate.lexical_owner)))
-                  && other.loc.loc_start.pos_cnum >= f.loc.loc_start.pos_cnum
+                  && later other.id f.id
                   && List.mem references other.id ~equal:Ident.same)
             then unsupported f.loc "Mutually recursive polymorphic functions"
             else Ok ())

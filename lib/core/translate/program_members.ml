@@ -3046,8 +3046,12 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
     let open State.Syntax in
     let* signatures =
       State.all procedure_contexts ~f:(fun (f, given, _) ->
-          if not (Option.exists f.contract ~f:(fun contract -> contract.atomic)) then
-            State.return None
+          (* Earlier calls name their implicit arguments: [with { x = t }]. *)
+          if
+            not
+              (Option.exists f.contract ~f:(fun contract -> contract.atomic)
+              || Closure_specs.is_apply (Ident.name f.id))
+          then State.return None
           else
             let+ parameters =
               procedure_implicit_names ~given

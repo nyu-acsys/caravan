@@ -117,7 +117,13 @@ let choices_with_defaults ?(arguments = []) (annotations : Annotation.t list) ~a
   let* chosen = choices annotations ~at in
   let chosen =
     Option.value chosen
-      ~default:{ S.choices_carried = None; choices = []; choices_implicit = [] }
+      ~default:
+        {
+          S.choices_carried = None;
+          choices = [];
+          choices_implicit = [];
+          choices_closure = None;
+        }
   in
   let about_exception (g : S.given) =
     List.exists g.given_params ~f:(fun (_, pty) ->

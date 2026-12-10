@@ -87,7 +87,7 @@ let kind (annotation : t) =
       ~on:[ ' '; '\n'; '\t'; '\r'; '(' ]
   with
   | ("invariant" | "variant") :: _ -> Loop
-  | ("given" | "with") :: _ -> Choices
+  | ("given" | "with" | "by") :: _ -> Choices
   | "predicate" :: _ -> Predicate
   | "module" :: _ -> Ghost_module
   | ("fold" | "unfold" | "assert" | "cut" | "lemma") :: _ -> Ghost

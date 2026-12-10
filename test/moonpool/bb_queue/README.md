@@ -24,4 +24,4 @@ are written for the full applications `to_gen self ()` and `to_seq self ()`: eac
 the first element, or returns `None` or `Seq.Nil` from a closed, empty queue. The tail of
 `to_seq`'s `Seq.Cons` is a closure value, the partial application `to_seq self`, which
 the closure specification `stream self tail` describes: calling it is a call of `to_seq`
-again.
+again. The test's client takes the first two elements by forcing the sequence and its tail.

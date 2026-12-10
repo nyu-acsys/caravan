@@ -27,7 +27,7 @@ Calling a closure value found in data:
   [Error] File "call.ml", line 9, columns 34-41:
   9 |   | Seq.Cons (_, rest) -> ( match rest () with Seq.Nil -> 0 | Seq.Cons (y, _) -> y)
                                         ^^^^^^^
-  Unsupported Error: A call of a closure value is not supported yet.
+  Unsupported Error: A call of a closure value that no single closure specification describes is not supported yet.
   [1]
 
 A producer less polymorphic than the sequence storing it:
@@ -64,4 +64,36 @@ A call clause that a producer does not satisfy:
   4 |     | Nil -> n < 0
                    ^^^^^
   Related Location: This assertion may not hold.
+  [1]
+
+Two closure specifications for the closure type of a call:
+
+  $ caravan --shh ambiguous.ml
+  [Error] File "ambiguous.ml", line 14, columns 30-37:
+  14 |   | Cons (_, rest) -> ( match rest () with Nil -> 0 | Cons (y, _) -> y)
+                                     ^^^^^^^
+  Unsupported Error: A call of a closure value that no single closure specification describes is not supported yet.
+  [1]
+
+A call naming one of them, and the argument of its other parameter:
+
+  $ caravan --shh named.ml
+  Verification successful.
+
+A name that is not a closure specification for the call:
+
+  $ caravan --shh misnamed.ml
+  [Error] File "misnamed.mlp", line 11, columns 18-25:
+  11 |   at (rest ()) by countin
+                         ^^^^^^^
+  Type Error: No closure specification countin describes this call.
+  [1]
+
+A closure specification named at a call of a function:
+
+  $ caravan --shh misplaced.ml
+  [Error] File "misplaced.mlp", line 11, columns 21-29:
+  11 |   at (count 2 ()) by counting
+                            ^^^^^^^^
+  Type Error: A closure specification can be named only at a call of a closure value.
   [1]

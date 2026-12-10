@@ -143,8 +143,28 @@ let rec count n = fun () -> if n <= 0 then Nil else Cons (n, count (n - 1))
 ```
 
 It holds of the closures whose producer, here `count (n - 1)`, captures the specification's
-parameters. Caravan checks that each producer's contract gives the call clause. Calls of
-closures found in data are not supported yet.
+parameters. Caravan checks that each producer's contract gives the call clause.
+
+A call of a closure found in data is checked against the call clause of the
+specification for its type. Its other parameters are inferred from the facts that the
+caller knows, as `n` is here from `counting 1 rest`:
+
+```caravan
+let second () =
+  match count 2 () with
+  | Nil -> 0
+  | Cons (_, rest) -> ( match rest () with Nil -> 0 | Cons (y, _) -> y)
+(*@ r = second ()
+    ensures r = 1 *)
+```
+
+When several specifications describe the type, a step of the function's proof names the
+one for the call, and can give its other parameters where inference does not find them:
+
+```proof
+proof second () =
+  at (rest ()) by counting with { n = 1 }
+```
 
 ## Passing a callback on {#sec:passing-a-callback-on}
 

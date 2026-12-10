@@ -1,0 +1,11 @@
+closure counting (n : int) (s : stream) :
+  r = s ()
+  ensures match r with
+    | Nil -> n <= 0
+    | Cons (x, rest) -> x = n && counting (n - 1) rest
+
+closure anything (n : int) (s : stream) :
+  r = s ()
+
+proof second () =
+  at (rest ()) by countin

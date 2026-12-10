@@ -50,11 +50,11 @@
         },
         {
           "name": "keyword.other.caravan",
-          "match": "(?<![A-Za-z0-9_'])\\b(?:ensures|requires|opens|returns|returning|raises|atomic|invariant|variant|initially|consumes|continues|helps|on|wait|linearizes|performs|callback|given)(?![A-Za-z0-9_'])"
+          "match": "(?<![A-Za-z0-9_'])\\b(?:ensures|requires|opens|returns|returning|raises|atomic|invariant|variant|initially|consumes|continues|helps|on|wait|linearizes|performs|callback|given|by)(?![A-Za-z0-9_'])"
         },
         {
           "name": "storage.type.caravan",
-          "match": "(?<![A-Za-z0-9_'])\\b(?:action|lemma|list_segment|module|type|predicate|proof|view|struct|sig)(?![A-Za-z0-9_'])"
+          "match": "(?<![A-Za-z0-9_'])\\b(?:action|closure|lemma|list_segment|module|type|predicate|proof|view|struct|sig)(?![A-Za-z0-9_'])"
         },
         {
           "name": "storage.modifier.caravan",

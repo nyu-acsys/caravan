@@ -100,7 +100,12 @@ let run (source : Source.t) : (t, error) Result.t =
   let typed = without_partial_bindings (without_application_operators source.typed) in
   let* closures, typed =
     let arities = function_arities typed in
-    Closure_values.run
+    let chosen at =
+      match Callback_lifting.choices (Source.annotations source) ~at with
+      | Ok (Some choices) -> choices.choices_closure
+      | Ok None | Error _ -> None
+    in
+    Closure_values.run ~chosen
       ~arity:(fun id -> List.Assoc.find arities id ~equal:Ident.same)
       typed
   in
@@ -575,7 +580,8 @@ let run (source : Source.t) : (t, error) Result.t =
       (List.map (access_proofs @ return_proofs) ~f:(fun ((start, finish), annotation) ->
            let owners =
              List.filter funcs ~f:(fun f ->
-                 start >= f.body.exp_loc.loc_start.pos_cnum
+                 (not (Closure_specs.is_apply (Ident.name f.id)))
+                 && start >= f.body.exp_loc.loc_start.pos_cnum
                  && finish <= f.body.exp_loc.loc_end.pos_cnum)
            in
            match

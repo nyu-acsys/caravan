@@ -1,9 +1,10 @@
 (** Closure specifications. Each,
     [closure stream (self : 'a t) (s : 'a Seq.t) : r = s () ...], becomes the logical
     function [stream], whose definition the translation gives from the program's closure
-    values, and the function [caravan_apply_stream self s ()], appended to the program,
-    whose contract is the call clause given [stream self s] and whose call of [s] the
-    translation dispatches to the producers. *)
+    values, and the function [caravan_apply_stream s ()], appended to the program, whose
+    contract is the call clause given [stream self s], with the other parameters implicit,
+    and whose call of [s] the translation dispatches to the producers. Calls of closures
+    are calls of it. *)
 
 open Base
 module S = Caravan_spec.Spec_ast
@@ -17,6 +18,12 @@ let apply_name (spec : S.closure_spec) = apply_prefix ^ spec.closure_name.pid_st
 
 (** Whether [name] is a function applying closures under a specification. *)
 let is_apply name = String.is_prefix name ~prefix:apply_prefix
+
+(** The closure parameter of [spec], which its call clause applies, and the others. *)
+let closure_parameter (spec : S.closure_spec) =
+  let name = (Option.value_exn spec.closure_contract.header).hd_name.pid_str in
+  List.partition_tf spec.closure_params ~f:(fun (x, _) -> String.equal x.S.pid_str name)
+  |> fun (closure, others) -> (List.hd_exn closure, others)
 
 let header (spec : S.closure_spec) = Option.value_exn spec.closure_contract.header
 
@@ -56,8 +63,8 @@ let definition ~(at : Location.t) (spec : S.closure_spec) =
   let function_ =
     Ast_helper.Exp.function_ ~loc:clause
       (List.map
-         (List.map spec.closure_params ~f:parameter
-         @ List.map (arguments spec) ~f:argument)
+         (parameter (fst (closure_parameter spec))
+         :: List.map (arguments spec) ~f:argument)
          ~f:(fun pattern ->
            {
              Parsetree.pparam_loc = at;
@@ -78,6 +85,7 @@ let contract (spec : S.closure_spec) =
   let at = spec.closure_name.pid_loc in
   let h = header spec in
   let parameters = List.map spec.closure_params ~f:fst in
+  let (closure, _), others = closure_parameter spec in
   let holds =
     S.mk_term
       (S.mk_op_apply spec.closure_name
@@ -97,10 +105,15 @@ let contract (spec : S.closure_spec) =
         {
           h with
           hd_name = S.mk_id ~loc:h.hd_name.pid_loc (apply_name spec);
-          hd_args = List.map parameters ~f:(fun x -> S.Lvar x) @ named;
+          hd_args = S.Lvar closure :: named;
+          hd_implicit =
+            List.map others ~f:(fun (x, typ) ->
+                { S.implicit_name = x; implicit_type = Some typ; implicit_default = None })
+            @ h.hd_implicit;
         };
     requires = holds :: spec.closure_contract.requires;
   }
+  |> S.declare_implicit
 
 (** [structure] and [proof] with the closure specifications of [proof], and the contracts
     of the functions applying closures. [text] is the program's. *)
@@ -143,8 +156,7 @@ let desugar ~text (structure : Parsetree.structure) (proof : S.proof_file) =
                      (List.map h.hd_ret ~f:(function S.Lvar x -> x.pid_str | _ -> "_")))
                   (apply_name spec)
                   (String.concat ~sep:" "
-                     (List.map spec.closure_params ~f:(fun (x, _) -> x.S.pid_str)
-                     @ arguments spec));
+                     ((fst (fst (closure_parameter spec))).S.pid_str :: arguments spec));
               loc = { loc_start = start; loc_end = start; loc_ghost = true };
               origin = None;
               outline = None;

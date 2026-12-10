@@ -325,7 +325,7 @@
 %token REQUIRES ENSURES VARIANT OPENS PURE INVARIANT PREDICATE FOLD UNFOLD ASSERT CUT ATOMIC
 %token ATOMIC_REQUIRES ATOMIC_ENSURES ATOMIC_RAISES RAISES COMMIT RETURNING TYPE VIEW LEFTBRC RIGHTBRC
 %token ACTION INITIALLY PERFORMS CONSUMES LINEARIZES LEADSTO CONTINUES WAIT ON HELPS AS PROOF AT
-%token LIST_SEGMENT GIVEN CALLBACK CLOSURE
+%token LIST_SEGMENT GIVEN CALLBACK CLOSURE BY
 %token LEMMA RETURNS OF BEGIN END MODULE STRUCT SIG FUN SET_OF_PREDICATE FRACTION WRITER RELEASE
 
 (* Keywords *)
@@ -702,7 +702,7 @@ anchor_nonident_token:
 | PERFORMS | CONSUMES | LINEARIZES | LEADSTO | CONTINUES | WAIT | ON
 | HELPS | AS | PROOF | AT | LEMMA | RETURNS | OF
 | BEGIN | END | MODULE | STRUCT | SIG | FUN | SET_OF_PREDICATE | FRACTION | WRITER | RELEASE
-| GIVEN | CALLBACK | CLOSURE
+| GIVEN | CALLBACK | CLOSURE | BY
 | ELSE | EXISTS | FALSE | FORALL | IF | IN | LET
 | REC | NONREC | MATCH | NOT | OLD | THEN | TRUE | WITH
 | CONJ | AMPAMP | ARROW | BAR | BARBAR | COLON | COLONCOLON
@@ -1179,13 +1179,17 @@ callback_choices:
 ;
 
 choices_body:
-| cs = callback_choice+ { { choices_carried = None; choices = cs; choices_implicit = [] } }
+| cs = callback_choice+
+    { { choices_carried = None; choices = cs; choices_implicit = []; choices_closure = None } }
 | WITH s = lident carried = pat_arg cs = callback_choice+
     { if s.pid_str <> "carried" then
         raise (Syntax_error (s.pid_loc, "Expected with carried followed by a pattern"));
-      { choices_carried = Some carried; choices = cs; choices_implicit = [] } }
+      { choices_carried = Some carried; choices = cs; choices_implicit = [];
+        choices_closure = None } }
 | ws = ghost_witnesses cs = callback_choice*
-    { { choices_carried = None; choices = cs; choices_implicit = ws } }
+    { { choices_carried = None; choices = cs; choices_implicit = ws; choices_closure = None } }
+| BY n = lident ws = loption(ghost_witnesses)
+    { { choices_carried = None; choices = []; choices_implicit = ws; choices_closure = Some n } }
 ;
 
 callback_choice:
