@@ -429,7 +429,7 @@ Bundled annotated subsets of the standard library currently include:
 | `List.iter`, `List.iteri`, `List.map`, `List.fold_left`, `List.fold_right`, `List.exists`, `List.for_all` | Fully supplied calls, whose callers choose the invariant of their callback contracts. |
 | `Option.iter`, `Option.map` | Fully supplied calls, whose callers choose the callback's pre- and postcondition. |
 | `Fun.protect` | Fully supplied calls, whose callers choose the states before, between and after `work` and `finally`; `finally` may not raise. |
-| `Seq.empty`, `List.to_seq`, `List.of_seq` | Finite, reusable snapshots, described by `Seq.persistent sequence values`. |
+| `Seq.empty`, `List.to_seq`, `List.of_seq` | Finite, reusable snapshots, described by `Seq.persistent sequence values`, whose call clause describes calling them. |
 
 The runtime `List.length` contract requires the length to fit in an OCaml `int`:
 

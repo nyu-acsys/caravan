@@ -68,6 +68,7 @@ type kind =
   | Loop
   | Choices
   | Predicate
+  | Closure
   | Ghost_module
   | Ghost
   | Scope
@@ -89,6 +90,7 @@ let kind (annotation : t) =
   | ("invariant" | "variant") :: _ -> Loop
   | ("given" | "with" | "by") :: _ -> Choices
   | "predicate" :: _ -> Predicate
+  | "closure" :: _ -> Closure
   | "module" :: _ -> Ghost_module
   | ("fold" | "unfold" | "assert" | "cut" | "lemma") :: _ -> Ghost
   | ( "Ghost.scope" | "Ghost.Carry.scope" | "Ghost.frozen_scope"
@@ -129,6 +131,7 @@ let predicate (annotation : t) =
      else Spec_parser.predicate)
 
 let ghost_module (annotation : t) = parse annotation Spec_parser.ghost_module_declaration
+let closure (annotation : t) = parse annotation Spec_parser.closure_declaration
 let ghost_stmts (annotation : t) = parse annotation Spec_parser.ghost_stmts
 let linearization (annotation : t) = parse annotation Spec_parser.linearization
 let initially (annotation : t) = parse annotation Spec_parser.initially

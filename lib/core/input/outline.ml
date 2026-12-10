@@ -816,7 +816,8 @@ let annotations ~proof_text ~(structure : Parsetree.structure) ~annotations
     let proof (a : Annotation.t) =
       match Annotation.kind a with
       | Ghost | Scope | Returns | Proof | Manual | Linearization | Initializes -> true
-      | Contract | Loop | Choices | Predicate | Ghost_module | Initially | Trusted ->
+      | Contract | Loop | Choices | Predicate | Closure | Ghost_module | Initially
+      | Trusted ->
           false
     in
     match (outlines, List.filter annotations ~f:proof) with

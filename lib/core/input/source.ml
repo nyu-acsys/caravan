@@ -960,8 +960,18 @@ let load ?(include_dirs = []) ?(discover_dependencies = true) ?(origin = Disk)
     let* parsed, proof_file_contents, spawn_contracts, spawn_choices =
       Spawn_lifting.lift_all ~env ~text ~proof_text ~comments parsed proof_file_contents
     in
+    let* imported =
+      List.concat_map libraries ~f:(fun library ->
+          let owner = Closure_specs.library_owner library.library_id in
+          List.filter_map (Annotation.of_comments library.library.interface_comments)
+            ~f:(fun annotation ->
+              Option.some_if
+                (Poly.equal (Annotation.kind annotation) Closure)
+                (Result.map (Annotation.closure annotation) ~f:(fun spec -> (owner, spec)))))
+      |> Result.all
+    in
     let* parsed, proof_file_contents, closure_contracts =
-      Closure_specs.desugar ~text parsed proof_file_contents
+      Closure_specs.desugar ~imported ~text parsed proof_file_contents
     in
     let spawn_contracts = spawn_contracts @ closure_contracts in
     (* The functions applying closures follow the program, in its scope. *)

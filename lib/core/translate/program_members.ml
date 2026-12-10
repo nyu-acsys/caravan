@@ -360,7 +360,11 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
                 match Types.get_desc t with
                 | Tarrow (_, a, r, _) ->
                     let args, result = arrows r in
-                    (Datatypes.expand types a :: args, result)
+                    (* A closure type keeps its name, which contracts are typed with. *)
+                    let a =
+                      if Datatypes.is_closure types a then a else Datatypes.expand types a
+                    in
+                    (a :: args, result)
                 | Tpoly (t, []) -> arrows t
                 | _ -> ([], t)
               in

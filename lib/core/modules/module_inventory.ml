@@ -763,7 +763,7 @@ let build (source : Source.t) (structure : Typedtree.structure) :
                 Error
                   (Report.error Type annotation.loc
                      "This contract is outside a signature value declaration")
-          | Predicate | Ghost_module -> Ok ()
+          | Predicate | Closure | Ghost_module -> Ok ()
           | Loop when Annotation.invariant_declaration annotation -> Ok ()
           | Loop | Choices | Ghost | Scope | Returns | Proof | Manual | Linearization
           | Initially | Initializes | Trusted ->
@@ -2065,6 +2065,9 @@ let build (source : Source.t) (structure : Typedtree.structure) :
           | Ghost_module ->
               unavailable annotation.loc
                 "An abstract proof module outside a module signature"
+          | Closure ->
+              unavailable annotation.loc
+                "A closure specification outside a module interface or proof file"
           | Predicate | Loop | Choices | Ghost | Scope | Returns | Proof | Manual
           | Linearization | Initially | Initializes | Trusted ->
               Ok ())

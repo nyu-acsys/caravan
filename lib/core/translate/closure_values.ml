@@ -202,6 +202,38 @@ let check_instance env ~general (instance, (members : producer list)) =
         "A closure value whose producer is less polymorphic than the type storing it"
   | _ -> Ok ()
 
+(** The variables of [structure] that are not closure values: functions, and function
+    parameters of function types, which may be callbacks. A parameter of a named type of
+    closures is one. *)
+let not_closures (structure : Typedtree.structure) =
+  let found = ref [] in
+  let value_binding iterator (binding : Typedtree.value_binding) =
+    begin match (binding.vb_pat.pat_desc, binding.vb_expr.exp_desc) with
+    | Tpat_var (id, _, _), Texp_function _ -> found := id :: !found
+    | _ -> ()
+    end;
+    Tast_iterator.default_iterator.value_binding iterator binding
+  in
+  let expr iterator (e : Typedtree.expression) =
+    begin match e.exp_desc with
+    | Texp_function (params, _) ->
+        List.iter params ~f:(fun (p : Typedtree.function_param) ->
+            let named =
+              match p.fp_kind with
+              | Tparam_pat pattern | Tparam_optional_default (pattern, _) -> (
+                  match Types.get_desc pattern.pat_type with
+                  | Tconstr _ -> true
+                  | _ -> false)
+            in
+            if not named then found := p.fp_param :: !found)
+    | _ -> ()
+    end;
+    Tast_iterator.default_iterator.expr iterator e
+  in
+  let iterator = { Tast_iterator.default_iterator with value_binding; expr } in
+  iterator.structure iterator structure;
+  !found
+
 (** The constructor of the variant [index] for the closures that other compilation units
     produce, which no closure specification of the program describes. *)
 let external_constructor index =
@@ -213,7 +245,7 @@ let is_external_constructor name =
 
 (** The variant declarations for [producers], one per function type up to renaming of its
     type variables, typed in [env]. *)
-let declare ?(declarations = []) env (producers : producer list) =
+let declare ?(declarations = []) ?(called = []) env (producers : producer list) =
   let* () =
     Result.all_unit
       (List.map producers ~f:(fun p ->
@@ -237,6 +269,15 @@ let declare ?(declarations = []) env (producers : producer list) =
                 if same group then (typ, p :: members) else (typ, members))
         | None -> (p.expression.exp_type, [ p ]) :: groups)
     |> List.rev_map ~f:(fun (typ, members) -> (typ, List.rev members))
+  in
+  (* A type whose closures the program only calls has no producers of its own. *)
+  let groups =
+    List.fold called ~init:groups ~f:(fun groups typ ->
+        if
+          List.exists groups ~f:(fun (known, _) ->
+              Ctype.is_equal env true [ known ] [ typ ])
+        then groups
+        else groups @ [ (typ, []) ])
   in
   let constructor index (p : producer) =
     Printf.sprintf "Caravan_closure_%d_%s_%d" index (Ident.name p.callee)
@@ -589,33 +630,15 @@ let rewrite ~chosen closures (structure : Typedtree.structure) =
                 | ( Tpat_var (id, _, _),
                     Texp_function ({ fp_kind = Tparam_pat closure; _ } :: _, _) )
                   when Closure_specs.is_apply (Ident.name id) ->
-                    Some (id, closure.pat_type, binding.vb_pat.pat_type)
+                    Some
+                      ( id,
+                        closure.pat_type,
+                        binding.vb_pat.pat_type,
+                        not (Library_functors.is_stub binding) )
                 | _ -> None)
         | _ -> [])
   in
-  (* Functions and function parameters, which may be callbacks, are not closure values. *)
-  let functions =
-    let found = ref [] in
-    let value_binding iterator (binding : Typedtree.value_binding) =
-      begin match (binding.vb_pat.pat_desc, binding.vb_expr.exp_desc) with
-      | Tpat_var (id, _, _), Texp_function _ -> found := id :: !found
-      | _ -> ()
-      end;
-      Tast_iterator.default_iterator.value_binding iterator binding
-    in
-    let expr iterator (e : Typedtree.expression) =
-      begin match e.exp_desc with
-      | Texp_function (params, _) ->
-          List.iter params ~f:(fun (p : Typedtree.function_param) ->
-              found := p.fp_param :: !found)
-      | _ -> ()
-      end;
-      Tast_iterator.default_iterator.expr iterator e
-    in
-    let iterator = { Tast_iterator.default_iterator with value_binding; expr } in
-    iterator.structure iterator structure;
-    !found
-  in
+  let functions = not_closures structure in
   let applying (mapper : Tast_mapper.mapper) (e : Typedtree.expression) =
     match e.exp_desc with
     | Texp_apply (({ exp_desc = Texp_ident (Pident id, _, _); _ } as closure), args)
@@ -624,17 +647,22 @@ let rewrite ~chosen closures (structure : Typedtree.structure) =
                Option.is_some
                  (matching e.exp_env [] closure_type.function_type closure.exp_type)) ->
         let fitting =
-          List.filter appliers ~f:(fun (_, closure_type, _) ->
+          List.filter appliers ~f:(fun (_, closure_type, _, _) ->
               Option.is_some (matching e.exp_env [] closure_type closure.exp_type))
         in
         let fitting =
           match chosen e.exp_loc with
-          | None -> fitting
+          | None ->
+              (* The program's own specifications come before its libraries'. *)
+              let own = List.filter fitting ~f:(fun (_, _, _, own) -> own) in
+              if List.is_empty own then fitting else own
           | Some (name : Caravan_spec.Spec_ast.id) -> (
               match
-                List.filter fitting ~f:(fun (applier, _, _) ->
-                    String.equal (Ident.name applier)
-                      (Closure_specs.apply_prefix ^ name.pid_str))
+                List.filter fitting ~f:(fun (applier, _, _, own) ->
+                    let applier = Ident.name applier in
+                    if own then
+                      String.equal applier (Closure_specs.apply_prefix ^ name.pid_str)
+                    else String.is_suffix applier ~suffix:("_" ^ name.pid_str))
               with
               | [] ->
                   errors :=
@@ -646,7 +674,7 @@ let rewrite ~chosen closures (structure : Typedtree.structure) =
               | named -> named)
         in
         begin match fitting with
-        | [ (applier, _, scheme) ] ->
+        | [ (applier, _, scheme, _) ] ->
             let args =
               (Asttypes.Nolabel, Typedtree.Arg closure) :: arguments mapper args
             in
@@ -716,9 +744,73 @@ let rewrite ~chosen closures (structure : Typedtree.structure) =
     [structure] with them written as constructors. [chosen at] is the closure
     specification that the call at [at] names. *)
 let run ?(chosen = fun _ -> None) ~arity (structure : Typedtree.structure) =
-  match producers ~arity structure with
-  | [] -> Ok (empty, structure)
-  | producers ->
+  let env = structure.str_final_env in
+  (* A library's specification applies the closures that the program calls or produces. *)
+  let library_appliers =
+    List.filter_map structure.str_items ~f:(fun item ->
+        match item.str_desc with
+        | Tstr_value
+            ( _,
+              [
+                ({
+                   vb_pat = { pat_desc = Tpat_var (id, _, _); _ };
+                   vb_expr =
+                     {
+                       exp_desc =
+                         Texp_function ({ fp_kind = Tparam_pat closure; _ } :: _, _);
+                       _;
+                     };
+                   _;
+                 } as binding);
+              ] )
+          when Closure_specs.is_apply (Ident.name id) && Library_functors.is_stub binding
+          ->
+            Some (item, Ctype.expand_head env closure.pat_type)
+        | _ -> None)
+  in
+  let others =
+    List.filter structure.str_items ~f:(fun item ->
+        not
+          (List.exists library_appliers ~f:(fun (applier, _) -> phys_equal applier item)))
+  in
+  let producers = producers ~arity { structure with str_items = others } in
+  let excluded = not_closures structure in
+  let called_types =
+    let found = ref [] in
+    let expr iterator (e : Typedtree.expression) =
+      begin match e.exp_desc with
+      | Texp_apply ({ exp_desc = Texp_ident (Pident id, _, _); exp_type; _ }, _)
+        when not (List.mem excluded id ~equal:Ident.same) ->
+          found := exp_type :: !found
+      | _ -> ()
+      end;
+      Tast_iterator.default_iterator.expr iterator e
+    in
+    let iterator = { Tast_iterator.default_iterator with expr } in
+    List.iter others ~f:(iterator.structure_item iterator);
+    !found
+  in
+  let used function_type =
+    List.exists called_types ~f:(fun typ ->
+        Option.is_some (matching env [] function_type typ))
+    || List.exists producers ~f:(fun p ->
+        Option.is_some (matching env [] function_type p.expression.exp_type))
+  in
+  let kept = List.filter library_appliers ~f:(fun (_, typ) -> used typ) in
+  let structure =
+    {
+      structure with
+      str_items =
+        List.filter structure.str_items ~f:(fun item ->
+            not
+              (List.exists library_appliers ~f:(fun (applier, _) ->
+                   phys_equal applier item
+                   && not (List.exists kept ~f:(fun (k, _) -> phys_equal k item)))));
+    }
+  in
+  match (producers, kept) with
+  | [], [] -> Ok (empty, structure)
+  | producers, kept ->
       let declarations = ref [] in
       let type_declaration iterator (d : Typedtree.type_declaration) =
         declarations := d.typ_type :: !declarations;
@@ -727,7 +819,7 @@ let run ?(chosen = fun _ -> None) ~arity (structure : Typedtree.structure) =
       let iterator = { Tast_iterator.default_iterator with type_declaration } in
       iterator.structure iterator structure;
       let* closures =
-        declare ~declarations:!declarations structure.str_final_env producers
+        declare ~declarations:!declarations ~called:(List.map kept ~f:snd) env producers
       in
       Result.map (rewrite ~chosen closures structure) ~f:(fun structure ->
           (closures, structure))
@@ -790,37 +882,4 @@ let ordered closures (definitions : Module_inventory.type_definition list) =
   @ imports
 
 (** The name of [path] without the standard library's module prefixes. *)
-let external_name path =
-  let name = Path.name path in
-  let name = Option.value (String.chop_prefix name ~prefix:"Stdlib.") ~default:name in
-  Option.value (String.chop_prefix name ~prefix:"Stdlib__") ~default:name
-
-(** [library] without the values whose types use a type that closure values import: the
-    library models it differently. *)
-let without_imported_values closures (library : Library_modules.t) =
-  let imported =
-    List.map closures.imports ~f:(fun import -> external_name import.original)
-  in
-  let rec uses typ =
-    match Types.get_desc typ with
-    | Tconstr (path, arguments, _) ->
-        List.mem imported (external_name path) ~equal:String.equal
-        || List.exists arguments ~f:uses
-    | Tarrow (_, a, b, _) -> uses a || uses b
-    | Ttuple components -> List.exists components ~f:(fun (_, t) -> uses t)
-    | Tpoly (t, _) -> uses t
-    | _ -> false
-  in
-  if List.is_empty imported then library
-  else
-    {
-      library with
-      signature =
-        {
-          library.signature with
-          signature_values =
-            List.filter library.signature.signature_values
-              ~f:(fun (_, (value : Module_inventory.signature_value)) ->
-                not (uses value.declaration.val_val.val_type));
-        };
-    }
+let external_name = Datatypes.standard_name

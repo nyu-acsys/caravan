@@ -133,8 +133,9 @@ let instantiate ?environment ?(opaque = fun _ -> false)
       List.filter_map
         (List.zip_exn (List.take predicate.parameters (List.length actuals)) actuals)
         ~f:(fun (formal, actual) ->
-          (* A callback's arguments infer nothing that the others do not. *)
-          if is_function (expand formal) then None
+          (* A callback's arguments infer nothing that the others do not; a named type
+             of closure values is not a callback's. *)
+          if is_function formal then None
           else Option.map actual ~f:(fun actual -> (formal, actual)))
     in
     let formal, actual = List.unzip pairs in

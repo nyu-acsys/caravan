@@ -109,6 +109,27 @@ let run (source : Source.t) : (t, error) Result.t =
       ~arity:(fun id -> List.Assoc.find arities id ~equal:Ident.same)
       typed
   in
+  (* The contracts of the functions applying closures that the program no longer has. *)
+  let source =
+    let applying =
+      List.concat_map typed.str_items ~f:(fun item ->
+          match item.str_desc with
+          | Tstr_value (_, bindings) ->
+              List.filter_map bindings ~f:(fun binding ->
+                  match binding.vb_pat.pat_desc with
+                  | Tpat_var (id, _, _) when Closure_specs.is_apply (Ident.name id) ->
+                      Some (Ident.name id)
+                  | _ -> None)
+          | _ -> [])
+    in
+    let kept (annotation : Annotation.t) =
+      match Option.bind annotation.parsed ~f:(fun c -> c.header) with
+      | Some h when Closure_specs.is_apply h.hd_name.pid_str ->
+          List.mem applying h.hd_name.pid_str ~equal:String.equal
+      | _ -> true
+    in
+    { source with outline_annotations = List.filter source.outline_annotations ~f:kept }
+  in
   let* annotations = choice_annotations source typed (Source.annotations source) in
   let* linearizations = linearization_annotations source typed annotations in
   let* initializations = initialization_annotations source typed annotations in
@@ -323,9 +344,6 @@ let run (source : Source.t) : (t, error) Result.t =
   in
   let typed = inventory.structure in
   let* libraries = Library_modules.flatten inventory.library_signatures in
-  let libraries =
-    List.map libraries ~f:(Closure_values.without_imported_values closures)
-  in
 
   List.iter libraries ~f:(fun lib ->
       List.iter lib.Library_modules.signature.signature_types ~f:(fun (name, _) ->
@@ -595,9 +613,23 @@ let run (source : Source.t) : (t, error) Result.t =
                error annotation.loc "Ghost.scope cannot be used in a trusted function"
            | _ -> error annotation.loc "Ghost.scope requires a manual function proof"))
   in
+  (* A library type that closure values import is their abbreviation, not the model's. *)
+  let imported_abbreviation path =
+    List.exists closures.imports ~f:(fun import ->
+        import.abbreviation
+        && String.equal
+             (Closure_values.external_name import.original)
+             (Closure_values.external_name path))
+  in
   let* library_types =
     all libraries ~f:(fun (lib : Library_modules.t) ->
         let* declarations = Library_modules.type_declarations lib in
+        let declarations =
+          List.filter declarations ~f:(fun declaration ->
+              not
+                (imported_abbreviation
+                   (Path.Pdot (lib.library_path, declaration.Typedtree.typ_name.txt))))
+        in
         all declarations ~f:(fun declaration ->
             let path = Path.Pdot (lib.library_path, declaration.Typedtree.typ_name.txt) in
             match (declaration.typ_kind, declaration.typ_manifest) with
@@ -664,6 +696,25 @@ let run (source : Source.t) : (t, error) Result.t =
         List.exists closures.imports ~f:(fun import ->
             import.abbreviation
             && Option.exists data.Datatypes.id ~f:(Ident.same import.imported.typ_id)))
+  in
+  (* The library's own declarations name the abbreviation by its library path. *)
+  let abbreviations =
+    List.map abbreviations ~f:(fun data ->
+        let library_paths =
+          List.concat_map libraries ~f:(fun (lib : Library_modules.t) ->
+              List.filter_map lib.signature.signature_types ~f:(fun (name, _) ->
+                  let path = Path.Pdot (lib.library_path, name) in
+                  Option.some_if
+                    (List.exists closures.imports ~f:(fun import ->
+                         import.abbreviation
+                         && Option.exists data.Datatypes.id
+                              ~f:(Ident.same import.imported.typ_id)
+                         && String.equal
+                              (Closure_values.external_name import.original)
+                              (Closure_values.external_name path)))
+                    path))
+        in
+        Datatypes.with_paths data library_paths)
   in
   let types =
     abbreviations @ List.concat library_types @ types @ source.proof_types

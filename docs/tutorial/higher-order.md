@@ -166,6 +166,24 @@ proof second () =
   at (rest ()) by counting with { n = 1 }
 ```
 
+An interface can declare a closure specification for its own predicate. The standard
+library's `Seq.persistent sequence values` has the call clause that calling `sequence`
+returns the first of `values` and a tail persistent for the rest, so a sequence from
+`List.to_seq`, or one that a contract describes, can be called:
+
+```caravan
+let second (s : int Seq.t) =
+  match s () with
+  | Seq.Nil -> 0
+  | Seq.Cons (_, rest) -> ( match rest () with Seq.Nil -> 0 | Seq.Cons (y, _) -> y)
+(*@ r = second s
+    requires Seq.persistent s [ 5; 7 ]
+    ensures r = 7 *)
+```
+
+A program's own specifications come before its libraries' for the same type; a step
+names a library's, as `by persistent`, when the program also declares one.
+
 ## Passing a callback on {#sec:passing-a-callback-on}
 
 A function can pass its own callback parameter to another higher-order function:

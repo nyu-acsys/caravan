@@ -375,6 +375,7 @@
 %start <Spec_ast.callback_choices> callback_choices
 %start <Spec_ast.predicate> predicate
 %start <Spec_ast.predicate> invariant_declaration
+%start <Spec_ast.closure_spec> closure_declaration
 %start <Spec_ast.ghost_module> ghost_module_declaration
 %start <Spec_ast.proof_file> proof
 %start <Spec_ast.ghost_stmt list> ghost_stmts
@@ -538,10 +539,18 @@ proof_item:
         raise (Syntax_error (o.pid_loc, "Expected list_segment name over predicate"));
       `Segment (n, p, mk_loc $loc) }
 | o = outline(outline_steps) { `Outline o }
+| c = closure_spec { `Closure c }
+;
+
+closure_spec:
 | CLOSURE n = lident ps = pred_param+ COLON h = header items = contract_items
-    { `Closure { closure_name = n; closure_params = ps;
+    { { closure_name = n; closure_params = ps;
         closure_contract = pass_environments (declare_implicit (mk_contract (Some h) items));
         closure_loc = mk_loc $loc } }
+;
+
+closure_declaration:
+| c = closure_spec EOF { c }
 ;
 
 outline(steps):

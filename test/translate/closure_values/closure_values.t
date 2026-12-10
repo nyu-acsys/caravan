@@ -21,13 +21,16 @@ A client expecting the wrong first element:
   Related Location: This assertion may not hold.
   [1]
 
-Calling a closure value found in data:
+Calling a closure value found in data, which no closure specification of the program
+describes, through Seq.persistent's, which it is not known to satisfy:
 
   $ caravan --shh call.ml
   [Error] File "call.ml", line 9, columns 34-41:
   9 |   | Seq.Cons (_, rest) -> ( match rest () with Seq.Nil -> 0 | Seq.Cons (y, _) -> y)
                                         ^^^^^^^
-  Unsupported Error: A call of a closure value that no single closure specification describes is not supported yet.
+  Verification Error: A precondition may not hold for this call.
+  File "caravan/stdlib/seq.mli", line 7, columns 12-22:
+  Related Location: This predicate may not hold.
   [1]
 
 A producer less polymorphic than the sequence storing it:
@@ -42,11 +45,7 @@ A producer less polymorphic than the sequence storing it:
 A program that also uses the standard library's finite sequences:
 
   $ caravan --shh finite.ml
-  [Error] File "finite.ml", line 6, columns 14-42:
-  6 | let back xs = List.of_seq (List.to_seq xs)
-                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  Unsupported Error: A call of Stdlib__List.of_seq is not supported yet.
-  [1]
+  Verification successful.
 
 A closure specification, which the producers of its closures satisfy:
 

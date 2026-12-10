@@ -953,6 +953,19 @@ let rec expand_aliases (types : t list) (t : Types.type_expr) =
       | _ -> t
       end
 
+(** The name of [path] without the standard library's module prefixes, which tell apart
+    paths of the same type: [Stdlib.Seq.node] and [Stdlib__Seq.node]. *)
+let standard_name path =
+  let name = Path.name path in
+  let name = Option.value (String.chop_prefix name ~prefix:"Stdlib.") ~default:name in
+  Option.value (String.chop_prefix name ~prefix:"Stdlib__") ~default:name
+
+let same_path p q =
+  Path.same p q
+  || Ident.global (Path.head p)
+     && Ident.global (Path.head q)
+     && String.equal (standard_name p) (standard_name q)
+
 (** Whether [a] and [b] are the same type up to the abbreviations of [types]. *)
 let rec same_type (types : t list) a b =
   let a = expand_aliases types a and b = expand_aliases types b in
@@ -966,7 +979,7 @@ let rec same_type (types : t list) a b =
         (fun (l, x) (m, y) -> Option.equal String.equal l m && same_type types x y)
         xs ys
   | Tconstr (p, xs, _), Tconstr (q, ys, _) ->
-      Path.same p q && List.equal (same_type types) xs ys
+      same_path p q && List.equal (same_type types) xs ys
   | _ -> false
 
 (** The bindings of [pattern]'s type variables that make it [actual], extending
@@ -986,7 +999,7 @@ let rec match_type (types : t list) bindings pattern actual =
       List.fold2_exn xs ys ~init:(Some bindings) ~f:(fun bindings (_, x) (_, y) ->
           Option.bind bindings ~f:(fun bindings -> match_type types bindings x y))
   | Tconstr (p, xs, _), Tconstr (q, ys, _)
-    when Path.same p q && List.length xs = List.length ys ->
+    when same_path p q && List.length xs = List.length ys ->
       List.fold2_exn xs ys ~init:(Some bindings) ~f:(fun bindings x y ->
           Option.bind bindings ~f:(fun bindings -> match_type types bindings x y))
   | _ -> Option.some_if (same_type types pattern actual) bindings
