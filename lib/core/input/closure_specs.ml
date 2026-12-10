@@ -284,9 +284,13 @@ let rec longident (path : Path.t) =
           Longident.Ldot (Location.mknoloc p, Location.mknoloc s))
   | Papply _ | Pextra_ty _ -> None
 
-(** The monomorphic compiler type [typ] as written. *)
+(** The compiler type [typ] as written; a variable without a name is named by its id. *)
 let rec written ~at (typ : Types.type_expr) =
   match Types.get_desc typ with
+  | Tvar name ->
+      Some
+        (Ast_helper.Typ.var ~loc:at
+           (Option.value name ~default:("caravan_" ^ Int.to_string (Types.get_id typ))))
   | Tconstr (path, arguments, _) ->
       Option.map2 (longident path)
         (Option.all (List.map arguments ~f:(written ~at)))
@@ -303,12 +307,29 @@ let rec written ~at (typ : Types.type_expr) =
   | Tpoly (t, []) -> written ~at t
   | _ -> None
 
-(** The function type that the monomorphic type [typ] stands for, through the declarations
-    [locals] of the signature, those of the module [own] among them, and [env]. *)
+(** [typ] with the variables [parameters] replaced by [arguments]. *)
+let instantiated ~parameters ~arguments (typ : Parsetree.core_type) =
+  let bound =
+    List.filter_map (List.zip_exn parameters arguments) ~f:(fun (parameter, argument) ->
+        match parameter.Parsetree.ptyp_desc with
+        | Ptyp_var name -> Some (name, argument)
+        | _ -> None)
+  in
+  let typ_ (mapper : Ast_mapper.mapper) (t : Parsetree.core_type) =
+    match t.ptyp_desc with
+    | Ptyp_var name ->
+        Option.value (List.Assoc.find bound name ~equal:String.equal) ~default:t
+    | _ -> Ast_mapper.default_mapper.typ mapper t
+  in
+  let mapper = { Ast_mapper.default_mapper with typ = typ_ } in
+  mapper.typ mapper typ
+
+(** The function type that the type [typ] stands for, through the declarations [locals] of
+    the signature, those of the module [own] among them, and [env]. *)
 let rec function_type ~env ~own ~locals (typ : Parsetree.core_type) =
   match typ.ptyp_desc with
   | Ptyp_arrow _ -> Some typ
-  | Ptyp_constr ({ txt; loc }, []) -> (
+  | Ptyp_constr ({ txt; loc }, arguments) -> (
       let local =
         match txt with
         | Lident name -> Some name
@@ -322,13 +343,22 @@ let rec function_type ~env ~own ~locals (typ : Parsetree.core_type) =
             List.find locals ~f:(fun (d : Parsetree.type_declaration) ->
                 String.equal d.ptype_name.txt name))
       with
-      | Some { ptype_params = []; ptype_manifest = Some manifest; _ } ->
-          function_type ~env ~own ~locals manifest
+      | Some { ptype_params; ptype_manifest = Some manifest; _ }
+        when List.length ptype_params = List.length arguments ->
+          function_type ~env ~own ~locals
+            (instantiated ~parameters:(List.map ptype_params ~f:fst) ~arguments manifest)
       | Some _ -> None
       | None -> (
           match Env.find_type_by_name txt env with
-          | _, { type_params = []; type_manifest = Some manifest; _ } ->
-              Option.bind (written ~at:loc manifest) ~f:(function_type ~env ~own ~locals)
+          | _, { type_params; type_manifest = Some manifest; _ }
+            when List.length type_params = List.length arguments ->
+              Option.bind
+                (Option.both
+                   (Option.all (List.map type_params ~f:(written ~at:loc)))
+                   (written ~at:loc manifest))
+                ~f:(fun (parameters, manifest) ->
+                  function_type ~env ~own ~locals
+                    (instantiated ~parameters ~arguments manifest))
           | _ -> None
           | exception Stdlib.Not_found -> None))
   | _ -> None
@@ -362,8 +392,8 @@ let declarations visit =
   !found
 
 (** The member applying closures under the closure specification [annotation] states, at
-    its place, if its closure is of a monomorphic function type, through [locals], those
-    of the module [own] among them, and [env]; an error otherwise if [required]. *)
+    its place, if its closure is of a function type, through [locals], those of the module
+    [own] among them, and [env]; an error otherwise if [required]. *)
 let member ~env ~own ~locals ~required (annotation : Annotation.t) =
   let* spec = Annotation.closure annotation in
   let at = { annotation.loc with loc_end = annotation.loc.loc_start; loc_ghost = true } in
@@ -385,8 +415,7 @@ let member ~env ~own ~locals ~required (annotation : Annotation.t) =
   match split (List.length (arguments spec)) written with
   | None when required ->
       Report.unsupported spec.closure_name.pid_loc
-        "A closure specification in a module type whose closure is not of a monomorphic \
-         function type"
+        "A closure specification in a module type whose closure is not of a function type"
   | None -> Ok None
   | Some (arguments, result) ->
       let typ =

@@ -959,6 +959,10 @@ let rec formula (env : env) (t : S.term) : R.Expr.t State.t =
     if opaque_module_types env && not (names_exception_by_key t) then
       State.of_result
         (Signature_contract.expression ~logical_types:env.data
+           ~annotation:(fun ~at ~expected:_ typ ->
+             Source.ocaml_type
+               ~variables:(annotation_variables env.ctx.given)
+               ~closed:false env.ctx.given.env ~at typ)
            ~environment:env.ctx.given.env
            ~predicates:(fun q ->
              Option.map

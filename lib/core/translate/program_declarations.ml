@@ -930,6 +930,26 @@ let run ?(family_plan = Generic_family_plan.empty) (scopes : Program_scopes.t) :
           (List.filter binding.Module_inventory.expected.signature_values
              ~f:(fun (_, signature) -> not (higher_order signature)))
           ~f:(fun (member, signature) ->
+            (* Translating unifies the operation's type variables: each pass has a copy. *)
+            let signature =
+              let declaration = signature.Module_inventory.declaration in
+              let val_val =
+                {
+                  declaration.val_val with
+                  val_type =
+                    (* Only parameters keep their variables' names. *)
+                    Ctype.with_level ~level:Btype.generic_level (fun () ->
+                        match
+                          Ctype.instance_parameterized_type ~keep_names:true
+                            [ declaration.val_val.val_type ]
+                            declaration.val_val.val_type
+                        with
+                        | [ typ ], _ -> typ
+                        | _, typ -> typ);
+                }
+              in
+              { signature with declaration = { declaration with val_val } }
+            in
             let* contract = signature_contract signature in
             let* () =
               match contract with
@@ -971,7 +991,9 @@ let run ?(family_plan = Generic_family_plan.empty) (scopes : Program_scopes.t) :
                     witness = None;
                     callbacks = [];
                     given_predicates = [];
-                    contract_variables = [];
+                    contract_variables =
+                      Signature_contract.named_variables
+                        signature.declaration.val_val.val_type;
                     carried = Polymorphic_functions.fresh_carried ();
                     carries = false;
                     implicit_defaults = [];

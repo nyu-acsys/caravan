@@ -343,6 +343,33 @@ let is_external_constructor name =
   String.is_prefix name ~prefix:"Caravan_closure_"
   && String.is_suffix name ~suffix:"_external"
 
+(** The closure type of the producer [p] and the types of the values it captures: for a
+    partial application, those of an instance of its function's scheme, so that a producer
+    at an instance stores its closures at the function's own type. *)
+let general_types env (p : producer) =
+  let occurrence () =
+    (p.expression.exp_type, List.map p.supplied ~f:(fun a -> a.Typedtree.exp_type))
+  in
+  let rec split n typ =
+    if n = 0 then Some ([], typ)
+    else
+      match Types.get_desc (Ctype.expand_head env typ) with
+      | Tarrow (Nolabel, argument, result, _) ->
+          Option.map
+            (split (n - 1) result)
+            ~f:(fun (arguments, result) -> (argument :: arguments, result))
+      | _ -> None
+  in
+  match p.expression.exp_desc with
+  | Texp_apply ({ exp_desc = Texp_ident (_, _, declaration); _ }, _) ->
+      begin match
+        split (List.length p.supplied) (Ctype.generic_instance declaration.val_type)
+      with
+      | Some (supplied, typ) -> (typ, supplied)
+      | None -> occurrence ()
+      end
+  | _ -> occurrence ()
+
 (** The variant declarations for [producers], one per function type up to renaming of its
     type variables, typed in [env]. *)
 let declare ?(declarations = []) ?(called = []) env (producers : producer list) =
@@ -362,11 +389,11 @@ let declare ?(declarations = []) ?(called = []) env (producers : producer list) 
   let* () =
     Result.all_unit
       (List.map producers ~f:(fun p ->
-           let own = variables p.expression.exp_type in
+           let typ, supplied = general_types env p in
+           let own = variables typ in
            if
-             List.for_all p.supplied ~f:(fun a ->
-                 List.for_all (variables a.Typedtree.exp_type) ~f:(fun v ->
-                     List.mem own v ~equal:Int.equal))
+             List.for_all supplied ~f:(fun a ->
+                 List.for_all (variables a) ~f:(fun v -> List.mem own v ~equal:Int.equal))
            then Ok ()
            else
              Report.unsupported p.expression.exp_loc
@@ -375,12 +402,13 @@ let declare ?(declarations = []) ?(called = []) env (producers : producer list) 
   in
   let groups =
     List.fold producers ~init:[] ~f:(fun groups p ->
-        let same (typ, _) = Ctype.is_equal env true [ typ ] [ p.expression.exp_type ] in
+        let general, _ = general_types env p in
+        let same (typ, _) = Ctype.is_equal env true [ typ ] [ general ] in
         match List.find groups ~f:same with
         | Some _ ->
             List.map groups ~f:(fun ((typ, members) as group) ->
                 if same group then (typ, p :: members) else (typ, members))
-        | None -> (p.expression.exp_type, [ p ]) :: groups)
+        | None -> (general, [ p ]) :: groups)
     |> List.rev_map ~f:(fun (typ, members) -> (typ, List.rev members))
   in
   (* A type whose closures the program only calls has no producers of its own. *)
@@ -411,17 +439,16 @@ let declare ?(declarations = []) ?(called = []) env (producers : producer list) 
           String.compare (constructor index a) (constructor index b))
     in
     let case (p : producer) =
+      let typ, supplied = general_types env p in
       (* The producer's variables, named as the family's that they stand for. *)
       let renaming =
-        List.zip_exn (variables p.expression.exp_type) parameters
+        List.zip_exn (variables typ) parameters
         |> List.map ~f:(fun (own, family) ->
             (own, List.Assoc.find_exn names family ~equal:Int.equal))
       in
       Ast_helper.Type.constructor
         (Location.mknoloc (constructor index p))
-        ~args:
-          (Pcstr_tuple
-             (List.map p.supplied ~f:(fun a -> source_type renaming a.Typedtree.exp_type)))
+        ~args:(Pcstr_tuple (List.map supplied ~f:(source_type renaming)))
     in
     Ast_helper.Type.mk
       ~params:
@@ -1256,8 +1283,25 @@ let run ?(chosen = fun _ -> None) ?(conformances = []) ~arity
           when (Closure_specs.is_apply (Ident.name id) && Library_functors.is_stub binding)
                || Closure_specs.is_conformance (Ident.name id)
                || Closure_specs.is_produce (Ident.name id) ->
-            Some (item, Ctype.expand_head env closure.pat_type)
+            Some (item, closure.pat_type)
         | _ -> None)
+  in
+  (* A local library's closure type is one even where the program does not use it. *)
+  let local typ =
+    let rec root = function
+      | Path.Pident id -> Some id
+      | Pdot (path, _) | Papply (path, _) | Pextra_ty (path, _) -> root path
+    in
+    match Types.get_desc typ with
+    | Tconstr (path, _, _) ->
+        Option.exists (root path) ~f:(fun id ->
+            let name = Ident.name id in
+            not (String.equal name "Stdlib" || String.is_prefix name ~prefix:"Stdlib__"))
+    | _ -> false
+  in
+  let library_appliers =
+    List.map library_appliers ~f:(fun (item, typ) ->
+        (item, Ctype.expand_head env typ, local typ))
   in
   let for_producers (item : Typedtree.structure_item) =
     match item.str_desc with
@@ -1269,7 +1313,8 @@ let run ?(chosen = fun _ -> None) ?(conformances = []) ~arity
   let others =
     List.filter structure.str_items ~f:(fun item ->
         not
-          (List.exists library_appliers ~f:(fun (applier, _) -> phys_equal applier item)))
+          (List.exists library_appliers ~f:(fun (applier, _, _) ->
+               phys_equal applier item)))
   in
   let producers = producers ~arity { structure with str_items = others } in
   let excluded = not_closures structure in
@@ -1300,8 +1345,10 @@ let run ?(chosen = fun _ -> None) ?(conformances = []) ~arity
         Option.is_some (matching env [] function_type p.expression.exp_type))
   in
   let kept =
-    List.filter library_appliers ~f:(fun (item, typ) ->
-        if for_producers item then produced typ else used typ)
+    List.filter_map library_appliers ~f:(fun (item, typ, local) ->
+        Option.some_if
+          (if for_producers item then produced typ else local || used typ)
+          (item, typ))
   in
   let structure =
     {
@@ -1309,7 +1356,7 @@ let run ?(chosen = fun _ -> None) ?(conformances = []) ~arity
       str_items =
         List.filter structure.str_items ~f:(fun item ->
             not
-              (List.exists library_appliers ~f:(fun (applier, _) ->
+              (List.exists library_appliers ~f:(fun (applier, _, _) ->
                    phys_equal applier item
                    && not (List.exists kept ~f:(fun (k, _) -> phys_equal k item)))));
     }

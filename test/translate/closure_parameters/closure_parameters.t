@@ -57,12 +57,3 @@ An argument without the specification:
                         ^^^^^^^^^^^^^
   Type Error: This module argument declares no closure specification below, which its parameter's interface does.
   [1]
-
-A specification of a polymorphic closure type in a module type:
-
-  $ caravan --shh polymorphic_parameter.ml
-  [Error] File "polymorphic_parameter.ml", line 5, columns 14-21:
-  5 |   (*@ closure at_most (s : 'a Seq.t) (n : int) :
-                    ^^^^^^^
-  Unsupported Error: A closure specification in a module type whose closure is not of a monomorphic function type is not supported yet.
-  [1]

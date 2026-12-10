@@ -198,7 +198,7 @@ let all_variables typ =
   List.rev variables
 
 (** Projection selects dictionary-bearing arguments without changing source schemes. *)
-let discover ?(excluded = []) ?(additional = []) ?(expand = Fn.id)
+let discover ?(excluded = []) ?(quantified = []) ?(additional = []) ?(expand = Fn.id)
     ?(project = source_arguments) ~at typ =
   let excluded = List.concat_map excluded ~f:all_variables in
   let unsupported () =
@@ -213,7 +213,8 @@ let discover ?(excluded = []) ?(additional = []) ?(expand = Fn.id)
       match Types.get_desc typ with
       | Tvar _ ->
           let quantified =
-            Types.get_level typ = Btype.generic_level
+            (Types.get_level typ = Btype.generic_level
+            || List.mem quantified typ ~equal:same_variable)
             && not (List.mem excluded typ ~equal:same_variable)
           in
           Ok (seen, if quantified then typ :: variables else variables)
@@ -312,9 +313,12 @@ let instantiate ?(expand = Fn.id) ?(project = source_arguments) ~at scheme ~decl
   in
   let mono = monomorphic ~expand in
   let equal = same_type ~expand ~project in
-  let* declared = discover ~expand ~project ~at declaration in
+  (* The scheme's variables, though elaboration may have lowered their levels. *)
+  let* declared =
+    discover ~quantified:scheme.variables ~expand ~project ~at declaration
+  in
   let* _ = discover ~expand ~project ~at occurrence in
-  let* native = discover ~expand ~project ~at scheme.typ in
+  let* native = discover ~quantified:scheme.variables ~expand ~project ~at scheme.typ in
   let inferred =
     List.filter native.variables ~f:(fun variable ->
         List.mem scheme.variables variable ~equal:same_variable)

@@ -770,8 +770,9 @@ let terms ?expected ?(logical_types = []) ?(restricted = false) ?(proof_ids = []
                 check_expected variables expected term typ))))
     ~f:(fun _ -> ())
 
-let expression ?(logical_types = []) ?predicates ~environment ~variables term =
-  terms ~logical_types ?predicates ~environment ~variables [ term ]
+let expression ?(logical_types = []) ?predicates ?annotation ~environment ~variables term
+    =
+  terms ~logical_types ?predicates ?annotation ~environment ~variables [ term ]
 
 (** The named type variables of [typ], by their names. *)
 let named_variables typ =
@@ -1038,7 +1039,16 @@ let lowerable ?(value_paths = Path_bindings.empty) source
               | Lvar id -> Ok (Some id.pid_str)
               | Lwild | Lunit _ -> Ok None))
         in
-        Ok ("result" :: List.filter_opt names)
+        let* implicit =
+          Result.all
+            (List.map header.hd_implicit ~f:(fun p ->
+                 let* () =
+                   Option.value_map p.S.implicit_type ~default:(Ok ())
+                     ~f:(check_type p.implicit_name.pid_loc)
+                 in
+                 Ok p.implicit_name.pid_str))
+        in
+        Ok (("result" :: List.filter_opt names) @ implicit)
   in
   terms names
     (contract.requires @ contract.ensures @ contract.atomic_requires

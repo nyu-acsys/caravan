@@ -264,7 +264,10 @@ module Applied = Clamp (Bounded)
 
 An application passes a module whose specification has a call clause that gives the
 parameter's, such as a library's. The client's producers conform to the library's
-specification, as above. The closure's type must be a monomorphic function type.
+specification, as above. The closure's type may be polymorphic, such as `'a Seq.t`: the
+functor's body is then verified for all types, and a partial application of a
+polymorphic function at an instance, such as `const 3`, is a closure of the function's
+own type.
 
 ## Passing a callback on {#sec:passing-a-callback-on}
 

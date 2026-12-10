@@ -585,8 +585,10 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
       | None -> Ok ()
       | Some contract ->
           let* () = Signature_contract.lowerable source signature ~environment contract in
-          Signature_contract.check ~logical_types:source.logical_types ~restricted:true
-            ~predicates ~environment source signature contract
+          (* Closure values in a contract are of the program's closure variants. *)
+          Signature_contract.check
+            ~logical_types:(source.logical_types @ ctx.given.types)
+            ~restricted:true ~predicates ~environment source signature contract
     in
     let args, result =
       Signature_contract.arguments signature.declaration.val_val.val_type
