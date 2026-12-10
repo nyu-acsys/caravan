@@ -1,6 +1,6 @@
 Each variant changes the verified part of the upstream queue.
 
-  $ sed '/^let to_gen/,$d' bb_queue_.ml > verified.ml
+  $ sed '/^let rec to_seq/,$d' bb_queue_.ml > verified.ml
 
 Closing without setting the flag breaks the queue's resource.
 

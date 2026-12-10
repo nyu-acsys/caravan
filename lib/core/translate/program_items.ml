@@ -3899,7 +3899,7 @@ let closure_module ~(given : inputs) (request : closure_request) =
         (* The passed function's procedure, in the functor member its worker's instance. *)
         let procedure =
           match nested_members with
-          | None -> lambda.lambda_procedure
+          | None -> lambda.lambda_target
           | Some _ ->
               String.concat ~sep:"."
                 (functor_path

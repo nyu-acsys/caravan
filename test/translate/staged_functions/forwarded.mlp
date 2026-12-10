@@ -1,0 +1,2 @@
+proof paired k =
+  at (apply p a) given post x r = (r === (m, x))

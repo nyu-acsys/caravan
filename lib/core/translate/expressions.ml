@@ -125,6 +125,19 @@ let cleared_value ctx (expression : Typedtree.expression) =
       (ident ~loc:l x),
     value )
 
+(** The type of an occurrence of the variable [id] in [e]. *)
+let occurrence_type (e : Typedtree.expression) id =
+  let found = ref None in
+  let expr iterator (e : Typedtree.expression) =
+    (match e.exp_desc with
+    | Texp_ident (Path.Pident x, _, _) when Ident.same x id -> found := Some e.exp_type
+    | _ -> ());
+    Tast_iterator.default_iterator.expr iterator e
+  in
+  let iterator = { Tast_iterator.default_iterator with expr } in
+  iterator.expr iterator e;
+  !found
+
 (** The statements evaluating [e], and the value of [e] after them; [tail] if the value is
     the function's result. *)
 let rec expr ?(tail = false) ?(continue_state = false) ?(keep_scope = false)
@@ -2442,6 +2455,23 @@ and closure_application ?callback ctx (e : Typedtree.expression) path
                    "A callback argument other than a lambda, a function or its partial \
                     application")
         in
+        (* A polymorphic function is called at its instance for the argument's type. *)
+        let* target =
+          let instance path (declaration : Types.value_description)
+              (occurrence : Typedtree.expression) =
+            State.polymorphic_call ~environment:occurrence.exp_env ctx
+              ~at:argument.exp_loc ~path ~declaration:declaration.val_type
+              ~occurrence:occurrence.exp_type ~target:procedure
+          in
+          match (target_worker, argument.exp_desc) with
+          | None, Texp_ident (path, _, declaration) when forwarded ->
+              instance path declaration argument
+          | ( None,
+              Texp_apply
+                (({ exp_desc = Texp_ident (path, _, declaration); _ } as callee), _) ) ->
+              instance path declaration callee
+          | _ -> State.return procedure
+        in
         let* captured =
           State.all captured ~f:(fun id ->
               (* A forwarded callback has the type its environment type is bound to. *)
@@ -2455,11 +2485,15 @@ and closure_application ?callback ctx (e : Typedtree.expression) path
               | None -> (
                   match Env.find_value (Path.Pident id) argument.exp_env with
                   | value -> State.return (id, value.val_type)
-                  | exception Stdlib.Not_found ->
-                      State.of_result
-                        (error argument.exp_loc
-                           (Printf.sprintf "The type of %s is unknown here"
-                              (Ident.name id)))))
+                  | exception Stdlib.Not_found -> (
+                      (* A variable Caravan introduced has its type at its occurrences. *)
+                      match occurrence_type argument id with
+                      | Some typ -> State.return (id, typ)
+                      | None ->
+                          State.of_result
+                            (error argument.exp_loc
+                               (Printf.sprintf "The type of %s is unknown here"
+                                  (Ident.name id))))))
         in
         let* (s : State.state) = State.get in
         let* environment =
@@ -2479,6 +2513,7 @@ and closure_application ?callback ctx (e : Typedtree.expression) path
             {
               lambda_callback = callback;
               lambda_procedure = procedure;
+              lambda_target = target;
               lambda_captured = captured;
               lambda_forwarded = forwarded;
               lambda_worker = target_worker;

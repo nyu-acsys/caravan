@@ -19,6 +19,10 @@ resource holds the other halves of the same ghost fields with the runtime fields
 `to_iter` passes each element to a callback, with a given predicate `inv` over the
 elements seen so far, until the queue is closed and empty.
 
-`to_gen` and `to_seq` are not verified: they return closures, which Caravan does not
-support yet. The tests check the file up to `to_gen`, and that the complete file
-reports this.
+`to_gen` returns a closure without effects before it, so its contract is written for
+the full application `to_gen self ()`: it pops the first element, or returns `None` from
+a closed, empty queue.
+
+`to_seq` is not verified: its closures are stored in the sequence it returns, which
+Caravan does not support yet. The tests check the file up to `to_seq`, and that the
+complete file reports this.

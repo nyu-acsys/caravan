@@ -3008,10 +3008,17 @@ let argument_value_type t =
   match Types.get_desc t with Tpoly _ -> Btype.tpoly_get_mono_opt t | _ -> Some t
 
 (** The parameters and body of the function [e]: as written, or, for
-    [function p1 -> e1 | ...], with its last parameter and a match on it. *)
-let function_parts (e : Typedtree.expression) =
+    [function p1 -> e1 | ...], with its last parameter and a match on it. A body that is
+    itself a function, as in [let f x : t = fun y -> e], adds its parameters. *)
+let rec function_parts (e : Typedtree.expression) =
   match e.exp_desc with
-  | Texp_function (params, Tfunction_body body) -> Some (params, body)
+  | Texp_function (params, Tfunction_body body) ->
+      begin match body.exp_desc with
+      | Texp_function _ ->
+          Option.map (function_parts body) ~f:(fun (staged, body) ->
+              (params @ staged, body))
+      | _ -> Some (params, body)
+      end
   | Texp_function (params, Tfunction_cases { cases; partial; param; loc; _ }) -> begin
       (* The type of the last parameter, and the result's, after the others. *)
       let rec after n (t : Types.type_expr) =
@@ -3082,6 +3089,133 @@ let function_parts (e : Typedtree.expression) =
           Some (params @ [ fp ], body)
     end
   | _ -> None
+
+(** The number of parameters of each function [structure] defines, by its identifier,
+    counting those of a body that is itself a function. *)
+let function_arities (structure : Typedtree.structure) =
+  let arities = ref [] in
+  let value_binding iterator (binding : Typedtree.value_binding) =
+    (match (binding.vb_pat.pat_desc, function_parts binding.vb_expr) with
+    | Tpat_var (id, _, _), Some (params, _) ->
+        arities := (id, List.length params) :: !arities
+    | _ -> ());
+    Tast_iterator.default_iterator.value_binding iterator binding
+  in
+  let iterator = { Tast_iterator.default_iterator with value_binding } in
+  iterator.structure iterator structure;
+  !arities
+
+(** [structure] with each partial application of a function it defines that a [let] binds,
+    as [let g = f a in body], written out at its uses: [g b] as [f a b], and [g] alone as
+    [f a]. Arguments other than variables and constants are bound first, so they are
+    evaluated once, where the partial application evaluates them. *)
+let without_partial_bindings (structure : Typedtree.structure) =
+  let arities = function_arities structure in
+  let arity = function
+    | Path.Pident id -> List.Assoc.find arities id ~equal:Ident.same
+    | _ -> None
+  in
+  let partial (e : Typedtree.expression) =
+    match e.exp_desc with
+    | Texp_apply (({ exp_desc = Texp_ident (path, _, _); _ } as callee), args)
+      when List.for_all args ~f:(function
+             | Asttypes.Nolabel, Typedtree.Arg _ -> true
+             | _ -> false) ->
+        Option.bind (arity path) ~f:(fun n ->
+            Option.some_if (List.length args < n) (callee, args))
+    | _ -> None
+  in
+  let simple (e : Typedtree.expression) =
+    match e.exp_desc with Texp_ident _ | Texp_constant _ -> true | _ -> false
+  in
+  (* [value] bound to a fresh variable, and that variable. *)
+  let bind (value : Typedtree.expression) =
+    let id = Ident.create_local "caravan_argument" in
+    let loc = value.exp_loc in
+    let name = Location.mkloc (Ident.name id) loc in
+    let uid = Shape.Uid.internal_not_actually_unique in
+    let pattern : Typedtree.pattern =
+      {
+        pat_desc = Tpat_var (id, name, uid);
+        pat_loc = loc;
+        pat_extra = [];
+        pat_type = value.exp_type;
+        pat_env = value.exp_env;
+        pat_attributes = [];
+      }
+    in
+    let binding : Typedtree.value_binding =
+      {
+        vb_pat = pattern;
+        vb_expr = value;
+        vb_rec_kind = Dynamic;
+        vb_attributes = [];
+        vb_loc = loc;
+      }
+    in
+    let variable : Typedtree.expression =
+      {
+        value with
+        exp_desc =
+          Texp_ident
+            ( Pident id,
+              Location.mkloc (Longident.Lident (Ident.name id)) loc,
+              {
+                val_type = value.exp_type;
+                val_kind = Val_reg;
+                val_loc = loc;
+                val_attributes = [];
+                val_uid = uid;
+              } );
+        exp_extra = [];
+      }
+    in
+    (binding, variable)
+  in
+  let expr (mapper : Tast_mapper.mapper) (e : Typedtree.expression) =
+    let e = Tast_mapper.default.expr mapper e in
+    match e.exp_desc with
+    | Texp_let
+        ( Nonrecursive,
+          [ { vb_pat = { pat_desc = Tpat_var (g, _, _); _ }; vb_expr; _ } ],
+          body ) ->
+        begin match partial vb_expr with
+        | None -> e
+        | Some (callee, args) ->
+            let bound =
+              List.map args ~f:(function
+                | label, Typedtree.Arg value when not (simple value) ->
+                    let binding, variable = bind value in
+                    (Some binding, (label, Typedtree.Arg variable))
+                | arg -> (None, arg))
+            in
+            let captured = List.map bound ~f:snd in
+            let use (mapper : Tast_mapper.mapper) (u : Typedtree.expression) =
+              match u.exp_desc with
+              | Texp_apply ({ exp_desc = Texp_ident (Pident id, _, _); _ }, more)
+                when Ident.same id g ->
+                  let more =
+                    List.map more ~f:(fun (label, arg) ->
+                        (label, Typedtree.map_apply_arg (mapper.expr mapper) arg))
+                  in
+                  { u with exp_desc = Texp_apply (callee, captured @ more) }
+              | Texp_ident (Pident id, _, _) when Ident.same id g ->
+                  { u with exp_desc = Texp_apply (callee, captured) }
+              | _ -> Tast_mapper.default.expr mapper u
+            in
+            let substitute = { Tast_mapper.default with expr = use } in
+            let body = substitute.expr substitute body in
+            List.fold_right bound ~init:body
+              ~f:(fun (binding, _) (body : Typedtree.expression) ->
+                match binding with
+                | None -> body
+                | Some binding ->
+                    { body with exp_desc = Texp_let (Nonrecursive, [ binding ], body) })
+        end
+    | _ -> e
+  in
+  let mapper = { Tast_mapper.default with expr } in
+  mapper.structure mapper structure
 
 (** [structure] with the applications by [@@] and [|>] written out, as [f x] for [f @@ x]
     and [x |> f]. *)

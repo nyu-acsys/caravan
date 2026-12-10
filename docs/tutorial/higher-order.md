@@ -88,6 +88,27 @@ A named function is verified against its own contract, as any other function.
 At the call, Caravan checks that `bump`'s contract, with `total` supplied, meets
 the callback clause under the chosen invariant.
 
+A function whose body is a function, as in `let adder n = fun x -> x + n`, takes the
+parameters of both, and its contract is written for the full application:
+
+```caravan
+let adder n = fun x -> x + n
+(*@ r = adder n x
+    requires 0 <= n && n <= 100 && 0 <= x && x <= 100
+    ensures r = x + n *)
+
+let sums k =
+  let add = adder (k + 1) in
+  add 4 + add 5
+(*@ r = sums k
+    requires 0 <= k && k <= 10
+    ensures r = 2 * k + 11 *)
+```
+
+A partial application bound by `let`, such as `add`, can be called later, or passed for
+a callback; each call is checked against `adder`'s contract with the argument that
+`add` captured where it was bound.
+
 ## Passing a callback on {#sec:passing-a-callback-on}
 
 A function can pass its own callback parameter to another higher-order function:
