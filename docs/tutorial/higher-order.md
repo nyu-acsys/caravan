@@ -237,6 +237,35 @@ proof c, [r : int ref] = make ()
 A call clause that requires a resource without giving it back describes a one-shot
 closure: a second call lacks the resource.
 
+A module type can declare a closure specification with its predicate, so that a
+functor's parameter provides one. The functor's body calls closures through the
+parameter's call clause and is verified once, against that clause alone. Here
+`bounded.mli` declares the type `gen = unit -> int option`, the predicate `below` and
+the same specification:
+
+```caravan
+module type BOUNDED = sig
+  (*@ invariant below (g : Bounded.gen) (n [@implicit] : int) *)
+
+  (*@ closure below (g : Bounded.gen) (n : int) :
+        r = g ()
+        ensures match r with None -> true | Some x -> 0 <= x && x < n *)
+end
+
+module Clamp (B : BOUNDED) = struct
+  let next (g : Bounded.gen) = match g () with None -> 0 | Some x -> x
+  (*@ r = next g [n [@implicit] : int]
+      requires B.below g n && 0 < n
+      ensures 0 <= r && r < n *)
+end
+
+module Applied = Clamp (Bounded)
+```
+
+An application passes a module whose specification has a call clause that gives the
+parameter's, such as a library's. The client's producers conform to the library's
+specification, as above. The closure's type must be a monomorphic function type.
+
 ## Passing a callback on {#sec:passing-a-callback-on}
 
 A function can pass its own callback parameter to another higher-order function:

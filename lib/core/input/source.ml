@@ -934,6 +934,7 @@ let load ?(include_dirs = []) ?(discover_dependencies = true) ?(origin = Disk)
     let env, libraries =
       List.fold libraries ~init:(env, [])
         ~f:(fun (env, libraries) (library_name, library) ->
+          let library = Closure_specs.library_members ~env ~own:library_name library in
           let declaration =
             Ast_helper.Sig.module_
               (Ast_helper.Md.mk
@@ -958,6 +959,12 @@ let load ?(include_dirs = []) ?(discover_dependencies = true) ?(origin = Disk)
           ( typed.sig_final_env,
             { library_name; library_id; library; library_proof = None } :: libraries ))
     in
+    (* Module types' closure specifications become members applying closures. *)
+    let* parsed, member_comments =
+      Closure_specs.program_members ~env ~comments:own_comments parsed
+    in
+    let own_comments = own_comments @ member_comments
+    and comments = comments @ member_comments in
     let libraries = standard_libraries @ List.rev libraries in
     Env.set_current_unit
       (Unit_info.make ~check_modname:false ~source_file:file Impl
@@ -1581,7 +1588,7 @@ let load ?(include_dirs = []) ?(discover_dependencies = true) ?(origin = Disk)
               }))
   with exn -> (
     match Report.of_exn exn with
-    | Some error -> Error error
+    | Some error -> Error (Closure_specs.explained error)
     | None ->
         Error (Report.error Type (Location.in_file file) (Stdlib.Printexc.to_string exn)))
 

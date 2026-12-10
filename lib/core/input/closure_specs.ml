@@ -4,15 +4,15 @@
     values, and the function [caravan_apply_stream s ()], appended to the program, whose
     contract is the call clause given [stream self s], with the other parameters implicit,
     and whose call of [s] the translation dispatches to the producers. Calls of closures
-    are calls of it. *)
+    are calls of it. In a signature, a specification gets a member applying closures,
+    [caravan_apply_stream], whose contract the specification states: a functor's body
+    calls closures through its parameter's. *)
 
 open Base
 module S = Caravan_spec.Spec_ast
 
 let ( let* ) = Result.( >>= )
-
-(** The prefix of the names of the functions that apply closures under a specification. *)
-let apply_prefix = "caravan_apply_"
+let apply_prefix = Closure_contract.apply_prefix
 
 (** The prefix of the names of the functions that check the program's producers against a
     library's closure specification. *)
@@ -63,20 +63,9 @@ let is_apply name = String.is_prefix name ~prefix:apply_prefix
 (** Whether [name] is one of the functions generated for a specification. *)
 let is_generated name = is_apply name || is_conformance name || is_produce name
 
-(** The closure parameter of [spec], which its call clause applies, and the others. *)
-let closure_parameter (spec : S.closure_spec) =
-  let name = (Option.value_exn spec.closure_contract.header).hd_name.pid_str in
-  List.partition_tf spec.closure_params ~f:(fun (x, _) -> String.equal x.S.pid_str name)
-  |> fun (closure, others) -> (List.hd_exn closure, others)
-
-let header (spec : S.closure_spec) = Option.value_exn spec.closure_contract.header
-
-(** The arguments of the call clause, each named. *)
-let arguments (spec : S.closure_spec) =
-  List.mapi (header spec).hd_args ~f:(fun i -> function
-    | S.Lunit _ -> "()"
-    | Lvar x -> x.pid_str
-    | Lwild | Lghost _ -> Printf.sprintf "caravan_argument_%d" i)
+let closure_parameter = Closure_contract.closure_parameter
+let header = Closure_contract.header
+let arguments = Closure_contract.arguments
 
 (** The program's function applying the closure, at the place [at] after the program: a
     stub, whose contract is assumed, for a library's specification. *)
@@ -144,43 +133,13 @@ let definition ~(at : Location.t) ({ owner; spec; role } as declared) =
 (** The contract of the function applying the closure: the call clause, given that the
     closure satisfies the specification. *)
 let apply_contract ({ owner; spec; _ } as declared) =
-  let at = spec.closure_name.pid_loc in
-  let h = header spec in
-  let parameters = List.map spec.closure_params ~f:fst in
-  let (closure, _), others = closure_parameter spec in
   let holds =
-    let name =
-      match owner with
-      | None -> S.Qid spec.closure_name
-      | Some m -> S.Qdot (S.Qid (S.mk_id ~loc:at m), spec.closure_name)
-    in
-    List.fold parameters ~init:(S.mk_term (Tvar name) at) ~f:(fun f x ->
-        S.mk_term (Tapply (f, S.mk_term (Tvar (Qid x)) at)) at)
+    match owner with
+    | None -> S.Qid spec.closure_name
+    | Some m ->
+        S.Qdot (S.Qid (S.mk_id ~loc:spec.closure_name.pid_loc m), spec.closure_name)
   in
-  let named =
-    List.map2_exn h.hd_args (arguments spec) ~f:(fun argument name ->
-        match argument with
-        | S.Lwild | Lghost _ -> S.Lvar (S.mk_id ~loc:at name)
-        | Lunit _ | Lvar _ -> argument)
-  in
-  {
-    spec.closure_contract with
-    header =
-      Some
-        {
-          h with
-          hd_name = S.mk_id ~loc:h.hd_name.pid_loc (apply_name declared);
-          hd_args = S.Lvar closure :: named;
-          hd_implicit =
-            List.map others ~f:(fun (x, typ) ->
-                { S.implicit_name = x; implicit_type = Some typ; implicit_default = None })
-            @ h.hd_implicit;
-        };
-    requires = holds :: spec.closure_contract.requires;
-    (* A call clause states what it opens. *)
-    opens = Some (Option.value spec.closure_contract.opens ~default:(at, []));
-  }
-  |> S.declare_implicit
+  Closure_contract.apply ~name:(apply_name declared) ~holds spec
 
 let names parameters = List.map parameters ~f:(fun (x, _) -> x.S.pid_str)
 
@@ -308,3 +267,239 @@ let desugar ?(imported = []) ~text (structure : Parsetree.structure)
         ( structure @ definitions,
           { proof with declarations = functions @ proof.declarations },
           contracts )
+
+(** The path [path] as written in a program. *)
+let rec longident (path : Path.t) =
+  match path with
+  | Pident id -> (
+      let name = Ident.name id in
+      match String.chop_prefix name ~prefix:"Stdlib__" with
+      | Some m ->
+          Some
+            (Longident.Ldot
+               (Location.mknoloc (Longident.Lident "Stdlib"), Location.mknoloc m))
+      | None -> Some (Longident.Lident name))
+  | Pdot (p, s) ->
+      Option.map (longident p) ~f:(fun p ->
+          Longident.Ldot (Location.mknoloc p, Location.mknoloc s))
+  | Papply _ | Pextra_ty _ -> None
+
+(** The monomorphic compiler type [typ] as written. *)
+let rec written ~at (typ : Types.type_expr) =
+  match Types.get_desc typ with
+  | Tconstr (path, arguments, _) ->
+      Option.map2 (longident path)
+        (Option.all (List.map arguments ~f:(written ~at)))
+        ~f:(fun lid arguments ->
+          Ast_helper.Typ.constr ~loc:at (Location.mkloc lid at) arguments)
+  | Tarrow (Nolabel, a, b, _) ->
+      Option.map2 (written ~at a) (written ~at b) ~f:(fun a b ->
+          Ast_helper.Typ.arrow ~loc:at Nolabel a b)
+  | Ttuple components ->
+      Option.map
+        (Option.all (List.map components ~f:(fun (_, t) -> written ~at t)))
+        ~f:(fun components ->
+          Ast_helper.Typ.tuple ~loc:at (List.map components ~f:(fun t -> (None, t))))
+  | Tpoly (t, []) -> written ~at t
+  | _ -> None
+
+(** The function type that the monomorphic type [typ] stands for, through the declarations
+    [locals] of the signature, those of the module [own] among them, and [env]. *)
+let rec function_type ~env ~own ~locals (typ : Parsetree.core_type) =
+  match typ.ptyp_desc with
+  | Ptyp_arrow _ -> Some typ
+  | Ptyp_constr ({ txt; loc }, []) -> (
+      let local =
+        match txt with
+        | Lident name -> Some name
+        | Ldot ({ txt = Lident m; _ }, { txt = name; _ })
+          when Option.exists own ~f:(String.equal m) ->
+            Some name
+        | _ -> None
+      in
+      match
+        Option.bind local ~f:(fun name ->
+            List.find locals ~f:(fun (d : Parsetree.type_declaration) ->
+                String.equal d.ptype_name.txt name))
+      with
+      | Some { ptype_params = []; ptype_manifest = Some manifest; _ } ->
+          function_type ~env ~own ~locals manifest
+      | Some _ -> None
+      | None -> (
+          match Env.find_type_by_name txt env with
+          | _, { type_params = []; type_manifest = Some manifest; _ } ->
+              Option.bind (written ~at:loc manifest) ~f:(function_type ~env ~own ~locals)
+          | _ -> None
+          | exception Stdlib.Not_found -> None))
+  | _ -> None
+
+(** [typ] with the types of the module [own] named as within it. *)
+let unqualified ~own (typ : Parsetree.core_type) =
+  let typ_ (mapper : Ast_mapper.mapper) (t : Parsetree.core_type) =
+    let t = Ast_mapper.default_mapper.typ mapper t in
+    match (t.ptyp_desc, own) with
+    | Ptyp_constr ({ txt = Ldot ({ txt = Lident m; _ }, name); loc }, arguments), Some own
+      when String.equal m own ->
+        { t with ptyp_desc = Ptyp_constr ({ txt = Lident name.txt; loc }, arguments) }
+    | _ -> t
+  in
+  let mapper = { Ast_mapper.default_mapper with typ = typ_ } in
+  mapper.typ mapper typ
+
+(** The type declarations that [visit] reaches with an iterator. *)
+let declarations visit =
+  let found = ref [] in
+  let iterator =
+    {
+      Ast_iterator.default_iterator with
+      type_declaration =
+        (fun iterator d ->
+          found := d :: !found;
+          Ast_iterator.default_iterator.type_declaration iterator d);
+    }
+  in
+  visit iterator;
+  !found
+
+(** The member applying closures under the closure specification [annotation] states, at
+    its place, if its closure is of a monomorphic function type, through [locals], those
+    of the module [own] among them, and [env]; an error otherwise if [required]. *)
+let member ~env ~own ~locals ~required (annotation : Annotation.t) =
+  let* spec = Annotation.closure annotation in
+  let at = { annotation.loc with loc_end = annotation.loc.loc_start; loc_ghost = true } in
+  let (_, closure_type), _ = closure_parameter spec in
+  let written = unqualified ~own (Source_core.core_type ~at closure_type) in
+  (* The call clause's arguments, and its result. *)
+  let rec split n (typ : Parsetree.core_type) =
+    if n = 0 then Some ([], typ)
+    else
+      match
+        Option.map (function_type ~env ~own ~locals typ) ~f:(fun t -> t.ptyp_desc)
+      with
+      | Some (Ptyp_arrow (Nolabel, argument, result)) ->
+          Option.map
+            (split (n - 1) result)
+            ~f:(fun (arguments, result) -> (argument :: arguments, result))
+      | _ -> None
+  in
+  match split (List.length (arguments spec)) written with
+  | None when required ->
+      Report.unsupported spec.closure_name.pid_loc
+        "A closure specification in a module type whose closure is not of a monomorphic \
+         function type"
+  | None -> Ok None
+  | Some (arguments, result) ->
+      let typ =
+        List.fold_right (written :: arguments) ~init:result ~f:(fun argument result ->
+            Ast_helper.Typ.arrow ~loc:at Nolabel argument result)
+      in
+      Ok
+        (Some
+           (Ast_helper.Sig.value ~loc:at
+              (Ast_helper.Val.mk ~loc:at
+                 (Location.mkloc (apply_prefix ^ spec.closure_name.pid_str) at)
+                 typ)))
+
+(** [items], within [within], with a member applying closures right before each closure
+    specification among [comments] between them, and the comments stating the members'
+    contracts. *)
+let members ~env ~own ~locals ~required ~within ~comments (items : Parsetree.signature) =
+  let between (loc : Location.t) =
+    within loc
+    && not
+         (List.exists items ~f:(fun item ->
+              item.Parsetree.psig_loc.loc_start.pos_cnum <= loc.loc_start.pos_cnum
+              && loc.loc_end.pos_cnum <= item.psig_loc.loc_end.pos_cnum))
+  in
+  let* placed =
+    List.filter (Annotation.of_comments comments) ~f:(fun annotation ->
+        Poly.equal (Annotation.kind annotation) Closure && between annotation.loc)
+    |> List.map ~f:(fun (annotation : Annotation.t) ->
+        Result.map
+          (member ~env ~own ~locals ~required annotation)
+          ~f:
+            (Option.map ~f:(fun member ->
+                 ( annotation.loc,
+                   member,
+                   ("@" ^ Closure_contract.applying annotation.text, annotation.loc) ))))
+    |> Result.all
+  in
+  let placed = List.filter_opt placed in
+  let before (item : Parsetree.signature_item) ((loc : Location.t), _, _) =
+    loc.loc_end.pos_cnum <= item.psig_loc.loc_start.pos_cnum
+  in
+  let rec place placed = function
+    | [] -> List.map placed ~f:(fun (_, member, _) -> member)
+    | item :: rest ->
+        let here, later = List.partition_tf placed ~f:(before item) in
+        List.map here ~f:(fun (_, member, _) -> member) @ (item :: place later rest)
+  in
+  Ok (place placed items, List.map placed ~f:(fun (_, _, comment) -> comment))
+
+(** [interface] of the library [own] with members applying closures under its closure
+    specifications whose closures are of monomorphic function types. A specification that
+    does not parse is reported where the program uses the library's. *)
+let library_members ~env ~own (interface : Source_core.interface) =
+  let locals =
+    declarations (fun iterator ->
+        List.iter interface.signature ~f:(iterator.signature_item iterator))
+  in
+  match
+    members ~env ~own:(Some own) ~locals ~required:false
+      ~within:(fun _ -> true)
+      ~comments:interface.interface_comments interface.signature
+  with
+  | Ok (signature, comments) ->
+      {
+        interface with
+        signature;
+        interface_comments = interface.interface_comments @ comments;
+      }
+  | Error _ -> interface
+
+(** [structure], whose comments are [comments], with members applying closures under the
+    closure specifications of its module types, and the comments stating their contracts.
+*)
+let program_members ~env ~comments (structure : Parsetree.structure) =
+  let locals = declarations (fun iterator -> iterator.structure iterator structure) in
+  let added = ref [] and errors = ref [] in
+  let module_type (mapper : Ast_mapper.mapper) (mty : Parsetree.module_type) =
+    let mty = Ast_mapper.default_mapper.module_type mapper mty in
+    match mty.pmty_desc with
+    | Pmty_signature items -> begin
+        let within (loc : Location.t) =
+          mty.pmty_loc.loc_start.pos_cnum <= loc.loc_start.pos_cnum
+          && loc.loc_end.pos_cnum <= mty.pmty_loc.loc_end.pos_cnum
+        in
+        match members ~env ~own:None ~locals ~required:true ~within ~comments items with
+        | Ok (items, comments) ->
+            added := comments @ !added;
+            { mty with pmty_desc = Pmty_signature items }
+        | Error error ->
+            errors := error :: !errors;
+            mty
+      end
+    | _ -> mty
+  in
+  let mapper = { Ast_mapper.default_mapper with module_type } in
+  let structure = mapper.structure mapper structure in
+  match List.last !errors with Some error -> Error error | None -> Ok (structure, !added)
+
+(** [error], a compiler's, with a missing member applying closures told as the missing
+    closure specification. *)
+let explained (error : Report.error) =
+  let pattern = "The value " ^ apply_prefix in
+  match String.substr_index error.message ~pattern with
+  | None -> error
+  | Some at ->
+      let rest = String.drop_prefix error.message (at + String.length pattern) in
+      let name = List.hd_exn (String.split rest ~on:' ') in
+      {
+        error with
+        message =
+          Printf.sprintf
+            "This module argument declares no closure specification %s, which its \
+             parameter's interface does"
+            name;
+        related = [];
+      }

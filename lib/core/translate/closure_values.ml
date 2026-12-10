@@ -125,6 +125,11 @@ let producers ~arity (structure : Typedtree.structure) =
         List.iteri args ~f:(fun i -> function
           | _, Typedtree.Arg a ->
               begin match (partial ~arity a, a.exp_desc) with
+              | Some (producer, supplied), _ when named callee.exp_type i ->
+                  found :=
+                    { expression = a; callee = producer; supplied; lambda = None }
+                    :: !found;
+                  List.iter supplied ~f:(iterator.expr iterator)
               | Some (_, supplied), _ -> List.iter supplied ~f:(iterator.expr iterator)
               | None, Texp_function _ when not (named callee.exp_type i) ->
                   defining iterator a
@@ -996,9 +1001,10 @@ let rewrite ~chosen ~conformances closures (structure : Typedtree.structure) =
                 | _ -> None)
         | _ -> [])
   in
-  (* The call [e] of [closure] with [args] as a call of [applier], of type [scheme]. *)
-  let through (e : Typedtree.expression) (closure : Typedtree.expression) args applier
-      scheme =
+  (* The call [e] of [closure] with [args] as a call of [applier], of type [scheme]: a
+     function of the program or a member of a functor's parameter. *)
+  let through_path (e : Typedtree.expression) (closure : Typedtree.expression) args
+      (applier : Path.t) scheme =
     let args = (Asttypes.Nolabel, Typedtree.Arg closure) :: args in
     let callee_type =
       List.fold_right args ~init:e.exp_type ~f:(fun (label, a) result ->
@@ -1012,8 +1018,8 @@ let rewrite ~chosen ~conformances closures (structure : Typedtree.structure) =
         closure with
         exp_desc =
           Texp_ident
-            ( Path.Pident applier,
-              Location.mkloc (Longident.Lident (Ident.name applier)) closure.exp_loc,
+            ( applier,
+              Location.mkloc (Untypeast.lident_of_path applier) closure.exp_loc,
               {
                 Types.val_type = scheme;
                 val_kind = Val_reg;
@@ -1026,6 +1032,50 @@ let rewrite ~chosen ~conformances closures (structure : Typedtree.structure) =
       }
     in
     { e with exp_desc = Texp_apply (callee, args) }
+  in
+  let through e closure args applier scheme =
+    through_path e closure args (Path.Pident applier) scheme
+  in
+  (* The members applying closures of the functor parameters in scope, by their paths, with
+     their closure types and their types. *)
+  let parameters = ref [] in
+  let module_expr (mapper : Tast_mapper.mapper) (m : Typedtree.module_expr) =
+    match m.mod_desc with
+    | Tmod_functor (Named (Some id, _, parameter), _) ->
+        let rec signature (mty : Types.module_type) =
+          match mty with
+          | Mty_signature items -> items
+          | Mty_ident path -> (
+              match Env.find_modtype_expansion path m.mod_env with
+              | mty -> signature mty
+              | exception Stdlib.Not_found -> [])
+          | Mty_alias _ | Mty_functor _ -> []
+        in
+        let members =
+          List.filter_map (signature parameter.mty_type) ~f:(function
+            | Sig_value (member, description, _)
+              when Closure_specs.is_apply (Ident.name member) -> begin
+                let rec monomorphic typ =
+                  match Types.get_desc typ with
+                  | Tpoly (t, []) -> monomorphic t
+                  | _ -> typ
+                in
+                match Types.get_desc (monomorphic description.val_type) with
+                | Tarrow (_, closure_type, _, _) ->
+                    Some
+                      ( Path.Pdot (Pident id, Ident.name member),
+                        monomorphic closure_type,
+                        description.val_type )
+                | _ -> None
+              end
+            | _ -> None)
+        in
+        let outer = !parameters in
+        parameters := members @ outer;
+        let m = Tast_mapper.default.module_expr mapper m in
+        parameters := outer;
+        m
+    | _ -> Tast_mapper.default.module_expr mapper m
   in
   (* In a function applying closures, the call of its closure dispatches to producers; in
      one checking them against a library's specification, to those it describes, and the
@@ -1072,11 +1122,21 @@ let rewrite ~chosen ~conformances closures (structure : Typedtree.structure) =
            && List.exists closures.types ~f:(fun closure_type ->
                Option.is_some
                  (matching e.exp_env [] closure_type.function_type closure.exp_type)) ->
-        let fitting =
-          List.filter appliers ~f:(fun (_, closure_type, _, _) ->
-              Option.is_some (matching e.exp_env [] closure_type closure.exp_type))
+        (* A functor's parameter's specifications come first. *)
+        let members =
+          List.filter !parameters ~f:(fun (path, closure_type, _) ->
+              Option.is_some (matching e.exp_env [] closure_type closure.exp_type)
+              && Option.for_all (chosen e.exp_loc)
+                   ~f:(fun (name : Caravan_spec.Spec_ast.id) ->
+                     String.equal (Path.last path)
+                       (Closure_specs.apply_prefix ^ name.pid_str)))
         in
-        let fitting =
+        (* The program's functions applying closures fitting the call. *)
+        let fitting () =
+          let fitting =
+            List.filter appliers ~f:(fun (_, closure_type, _, _) ->
+                Option.is_some (matching e.exp_env [] closure_type closure.exp_type))
+          in
           match chosen e.exp_loc with
           | None ->
               (* The program's own specifications come before its libraries'. *)
@@ -1099,10 +1159,16 @@ let rewrite ~chosen ~conformances closures (structure : Typedtree.structure) =
                   []
               | named -> named)
         in
-        begin match fitting with
-        | [ (applier, _, scheme, _) ] ->
-            through e closure (arguments mapper args) applier scheme
-        | _ -> expr mapper e
+        begin match members with
+        | [ (member, _, scheme) ] ->
+            through_path e closure (arguments mapper args) member scheme
+        | _ :: _ :: _ -> expr mapper e
+        | [] ->
+            begin match fitting () with
+            | [ (applier, _, scheme, _) ] ->
+                through e closure (arguments mapper args) applier scheme
+            | _ -> expr mapper e
+            end
         end
     | _ -> expr mapper e
   in
@@ -1140,8 +1206,8 @@ let rewrite ~chosen ~conformances closures (structure : Typedtree.structure) =
   in
   let is_applied (e : Typedtree.expression) =
     match e.exp_desc with
-    | Texp_apply ({ exp_desc = Texp_ident (Pident id, _, _); _ }, _) ->
-        Closure_specs.is_apply (Ident.name id)
+    | Texp_apply ({ exp_desc = Texp_ident (path, _, _); _ }, _) ->
+        Closure_specs.is_apply (Path.last path)
     | _ -> false
   in
   (* A closure specification is named only at a call of a closure value. *)
@@ -1159,7 +1225,7 @@ let rewrite ~chosen ~conformances closures (structure : Typedtree.structure) =
   in
   let mapper = { mapper with expr = applying_named } in
   elsewhere := mapper;
-  let mapper = { mapper with value_binding } in
+  let mapper = { mapper with value_binding; module_expr } in
   let structure = mapper.structure mapper structure in
   match List.last !errors with Some error -> Error error | None -> Ok structure
 

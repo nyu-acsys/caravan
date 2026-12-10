@@ -169,6 +169,9 @@ let loop_spec (annotation : t) : (Spec_ast.loop_spec, Report.error) Result.t =
 let contract (annotation : t) : (Spec_ast.contract, Report.error) Result.t =
   match annotation.parsed with
   | Some contract -> Ok contract
+  | None when Closure_contract.is_applies annotation.text ->
+      let text = Closure_contract.restated annotation.text in
+      Result.map (closure { annotation with text }) ~f:Closure_contract.member
   | None -> (
       let lexbuf = lexbuf annotation in
       try
