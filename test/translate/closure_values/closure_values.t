@@ -96,3 +96,67 @@ A closure specification named at a call of a function:
                             ^^^^^^^^
   Type Error: A closure specification can be named only at a call of a closure value.
   [1]
+
+A lambda is a producer too, capturing the variables it uses; one capturing the
+specification's parameters conforms:
+
+  $ caravan --shh lambda.ml
+  Verification successful.
+  $ caravan --shh wrong_lambda.ml
+  [Error] File "wrong_lambda.mlp", line 5, columns 54-54:
+  5 |     | Cons (x, rest) -> x = n && counting (n - 1) rest
+                                                            ^
+  Verification Error: A postcondition may not hold at this return point.
+  File "wrong_lambda.mlp", line 4, columns 13-19:
+  4 |     | Nil -> n <= 0
+                   ^^^^^^
+  Related Location: This assertion may not hold.
+  File "wrong_lambda.mlp", line 5, columns 24-29:
+  5 |     | Cons (x, rest) -> x = n && counting (n - 1) rest
+                              ^^^^^
+  Related Location: This assertion may not hold.
+  [1]
+
+A closure whose first stage creates state, exposed through the specification's
+parameters:
+
+  $ caravan --shh counter.ml
+  Verification successful.
+  $ caravan --shh wrong_counter.ml
+  [Error] File "wrong_counter.mlp", line 4, columns 45-45:
+  4 |   ensures own r.contents (n + 1) && k = n + 1
+                                                   ^
+  Verification Error: A postcondition may not hold at this return point.
+  File "wrong_counter.mlp", line 4, columns 10-32:
+  4 |   ensures own r.contents (n + 1) && k = n + 1
+                ^^^^^^^^^^^^^^^^^^^^^^
+  Related Location: This own predicate may not hold.
+  [1]
+
+A one-shot closure, whose call clause consumes a resource:
+
+  $ caravan --shh once.ml
+  Verification successful.
+  $ caravan --shh twice.ml
+  [Error] File "twice.ml", line 14, columns 10-14:
+  14 |   let b = t () in
+                 ^^^^
+  Verification Error: A precondition may not hold for this call.
+  File "twice.ml", line 14, columns 10-14:
+  14 |   let b = t () in
+                 ^^^^
+  Related Location: No witness could be computed for $bind_r&2, so the value of the instance held since line 12 was used.
+  File "twice.mlp", line 3, columns 11-27:
+  3 |   requires own r.contents v
+                 ^^^^^^^^^^^^^^^^
+  Related Location: This own predicate may not hold.
+  [1]
+
+A lambda capturing a local function:
+
+  $ caravan --shh local_function.ml
+  [Error] File "local_function.ml", line 6, columns 2-18:
+  6 |   fun () -> step 0
+        ^^^^^^^^^^^^^^^^
+  Unsupported Error: A closure value from a lambda using a local function is not supported yet.
+  [1]

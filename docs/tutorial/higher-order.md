@@ -206,6 +206,37 @@ let make l = counted l
     ensures Seq.persistent result l *)
 ```
 
+A lambda stored in data or returned is a producer too, capturing the variables it uses;
+one capturing the specification's parameters conforms, as `fun () -> count m ()` does
+with `let m = n - 1`. Its body is checked against the call clause.
+
+A closure whose first stage creates state exposes it through the specification's
+parameters, and its call clause says what a call does to it:
+
+```caravan
+type counter = unit -> int
+
+let make () : counter =
+  let r = ref 0 in
+  fun () ->
+    r := !r + 1;
+    !r
+```
+
+```proof
+closure count (r : int ref) (c : counter) :
+  k = c () [n [@implicit] : int]
+  requires own r.contents n && 0 <= n && n < 1000
+  ensures own r.contents (n + 1) && k = n + 1
+
+proof c, [r : int ref] = make ()
+  ensures count r c && own r.contents 0 =
+  on return Ghost.returns (fun c () -> r)
+```
+
+A call clause that requires a resource without giving it back describes a one-shot
+closure: a second call lacks the resource.
+
 ## Passing a callback on {#sec:passing-a-callback-on}
 
 A function can pass its own callback parameter to another higher-order function:

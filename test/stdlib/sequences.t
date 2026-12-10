@@ -55,3 +55,8 @@ are checked against its call clause:
   File "caravan/stdlib/seq.mli", line 14, columns 46-70:
   Related Location: This predicate may not hold.
   [1]
+
+So do sequences that lambdas produce:
+
+  $ caravan --shh sequence_lambda.ml
+  Verification successful.

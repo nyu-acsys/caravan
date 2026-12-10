@@ -601,7 +601,9 @@ let run (source : Source.t) : (t, error) Result.t =
         List.iter cases ~f:(fun c -> collect_tail c.Typedtree.c_rhs)
     | _ -> ()
   in
-  List.iter funcs ~f:(fun f -> collect_tail f.body);
+  (* A generated function takes no return adapter, though it inlines lambdas' bodies. *)
+  List.iter funcs ~f:(fun f ->
+      if not (Closure_specs.is_generated (Ident.name f.id)) then collect_tail f.body);
   let* return_proofs =
     attached_annotations ~all_expressions:true ~innermost:true source typed annotations
       ~kind:Annotation.Returns

@@ -1,0 +1,8 @@
+closure count (r : int ref) (c : counter) :
+  k = c () [n [@implicit] : int]
+  requires own r.contents n && 0 <= n && n < 1000
+  ensures own r.contents (n + 1) && k = n + 1
+
+proof c, [r : int ref] = make ()
+  ensures count r c && own r.contents 0 =
+  on return Ghost.returns (fun c () -> r)
