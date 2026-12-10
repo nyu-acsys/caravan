@@ -33,9 +33,11 @@ type t = {
           variants, and abbreviations of function types. *)
   callees : (Data_types.constructor_description * Ident.t) list;
       (** Each constructor, with the function its closure values apply. *)
+  externals : Data_types.constructor_description list;
+      (** Each variant's constructor for closures that other compilation units produce. *)
 }
 
-let empty = { types = []; constructors = []; imports = []; callees = [] }
+let empty = { types = []; constructors = []; imports = []; callees = []; externals = [] }
 
 (** The partial application [e] of a function with arity [arity]: its function and the
     supplied arguments. *)
@@ -200,6 +202,15 @@ let check_instance env ~general (instance, (members : producer list)) =
         "A closure value whose producer is less polymorphic than the type storing it"
   | _ -> Ok ()
 
+(** The constructor of the variant [index] for the closures that other compilation units
+    produce, which no closure specification of the program describes. *)
+let external_constructor index =
+  String.capitalize (Printf.sprintf "caravan_closure_%d" index) ^ "_external"
+
+let is_external_constructor name =
+  String.is_prefix name ~prefix:"Caravan_closure_"
+  && String.is_suffix name ~suffix:"_external"
+
 (** The variant declarations for [producers], one per function type up to renaming of its
     type variables, typed in [env]. *)
 let declare ?(declarations = []) env (producers : producer list) =
@@ -231,6 +242,13 @@ let declare ?(declarations = []) env (producers : producer list) =
     Printf.sprintf "Caravan_closure_%d_%s_%d" index (Ident.name p.callee)
       (List.length p.supplied)
   in
+  let external_case index =
+    Ast_helper.Type.constructor
+      (Location.mknoloc (external_constructor index))
+      ~args:
+        (Pcstr_tuple
+           [ Ast_helper.Typ.constr (Location.mknoloc (Longident.Lident "int")) [] ])
+  in
   let declaration index (function_type, members) =
     let parameters = variables function_type in
     let names = List.mapi parameters ~f:(fun i v -> (v, "v" ^ Int.to_string i)) in
@@ -255,7 +273,7 @@ let declare ?(declarations = []) env (producers : producer list) =
       ~params:
         (List.map names ~f:(fun (_, name) ->
              (Ast_helper.Typ.var name, (Asttypes.NoVariance, Asttypes.NoInjectivity))))
-      ~kind:(Ptype_variant (List.map members ~f:case))
+      ~kind:(Ptype_variant (List.map members ~f:case @ [ external_case index ]))
       (Location.mknoloc (Printf.sprintf "caravan_closure_%d" index))
   in
   let at =
@@ -328,7 +346,20 @@ let declare ?(declarations = []) env (producers : producer list) =
     List.map constructors ~f:(fun ((p : producer), description) ->
         (p.expression, description))
   in
-  Ok { types; constructors; imports; callees }
+  let* externals =
+    Result.all
+      (List.mapi groups ~f:(fun index _ ->
+           match
+             Env.find_constructor_by_name
+               (Longident.Lident (external_constructor index))
+               env
+           with
+           | description -> Ok description
+           | exception Stdlib.Not_found ->
+               Report.internal at
+                 "The closure type's external constructor is not declared"))
+  in
+  Ok { types; constructors; imports; callees; externals }
 
 (** The bindings of the type variables of [pattern] that make it [actual]. *)
 let rec matching env bindings pattern actual =
@@ -463,7 +494,52 @@ let dispatch closures (call : Typedtree.expression) (closure : Typedtree.express
             | Tconstr (p, _, _) -> Path.same p path
             | _ -> false)
       in
-      expression (Texp_match (closure, List.map cases ~f:case, [], Total)) call.exp_type)
+      (* A closure produced elsewhere satisfies no specification the call requires. *)
+      let outside =
+        match
+          List.find closures.externals ~f:(fun description ->
+              match Types.get_desc description.cstr_res with
+              | Tconstr (p, _, _) -> Path.same p path
+              | _ -> false)
+        with
+        | None -> []
+        | Some description ->
+            let constructor =
+              {
+                description with
+                cstr_res = variant_type;
+                cstr_args = [ Predef.type_int ];
+              }
+            in
+            let false_ =
+              let description =
+                Env.find_constructor_by_name (Longident.Lident "false") env
+              in
+              expression
+                (Texp_construct
+                   (Location.mkloc (Longident.Lident "false") at, description, []))
+                Predef.type_bool
+            in
+            [
+              {
+                Typedtree.c_lhs =
+                  Typedtree.as_computation_pattern
+                    (pattern
+                       (Typedtree.Tpat_construct
+                          ( Location.mkloc (Longident.Lident description.cstr_name) at,
+                            constructor,
+                            [ pattern Typedtree.Tpat_any Predef.type_int ],
+                            None ))
+                       variant_type);
+                c_cont = None;
+                c_guard = None;
+                c_rhs = expression (Texp_assert (false_, at)) call.exp_type;
+              };
+            ]
+      in
+      expression
+        (Texp_match (closure, List.map cases ~f:case @ outside, [], Total))
+        call.exp_type)
 
 (** [structure] with each producer written as its constructor, and the calls of closure
     values in the functions applying closures under a specification dispatched to their

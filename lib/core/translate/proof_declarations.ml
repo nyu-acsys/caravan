@@ -1219,7 +1219,8 @@ let closure_holds ctx ~ocaml_env ~at params =
       in
       let* closure_typ = State.typ ctx ~at closure_type in
       let conforming (data : Datatypes.t) (ctor : Datatypes.ctor) =
-        List.length ctor.args = List.length captured
+        (not (Closure_values.is_external_constructor ctor.ocaml))
+        && List.length ctor.args = List.length captured
         && List.for_all2_exn ctor.args captured ~f:(fun argument (_, _, typ, _) ->
             Datatypes.same_type types
               (Ctype.apply ocaml_env data.parameters argument arguments)
