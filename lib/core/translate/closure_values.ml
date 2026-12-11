@@ -936,49 +936,50 @@ let rewrite ~chosen ~conformances closures (structure : Typedtree.structure) =
         | _ -> [])
   in
   (* The producer [e], built as [constructed] from the values [supplied], through the
-     function establishing the one library specification describing it, if any; only
-     with captured names or constants, which the call repeats. *)
+     functions establishing the library specifications describing it, each passing the
+     closure on; only with captured names or constants, which the calls repeat. *)
   let established (e : Typedtree.expression) constructed supplied =
     let simple (a : Typedtree.expression) =
       match a.exp_desc with Texp_ident _ | Texp_constant _ -> true | _ -> false
     in
     let payload = List.map supplied ~f:(fun (a : Typedtree.expression) -> a.exp_type) in
-    match
+    let establish constructed (produce, scheme, _) =
+      let args =
+        List.map (constructed :: supplied) ~f:(fun a ->
+            (Asttypes.Nolabel, Typedtree.Arg a))
+      in
+      let callee_type =
+        List.fold_right args ~init:e.exp_type ~f:(fun (label, a) result ->
+            match a with
+            | Typedtree.Arg (a : Typedtree.expression) ->
+                Btype.newgenty (Tarrow (label, a.exp_type, result, Types.commu_ok))
+            | Omitted _ -> result)
+      in
+      let callee =
+        {
+          e with
+          exp_desc =
+            Texp_ident
+              ( Path.Pident produce,
+                Location.mkloc (Longident.Lident (Ident.name produce)) e.exp_loc,
+                {
+                  Types.val_type = scheme;
+                  val_kind = Val_reg;
+                  val_loc = e.exp_loc;
+                  val_attributes = [];
+                  val_uid = Shape.Uid.internal_not_actually_unique;
+                } );
+          exp_type = callee_type;
+          exp_extra = [];
+        }
+      in
+      { e with exp_desc = Texp_apply (callee, args); exp_extra = [] }
+    in
+    if List.for_all supplied ~f:simple then
       List.filter produces ~f:(fun (_, _, parameters) ->
           describes e.exp_env parameters e.exp_type payload)
-    with
-    | [ (produce, scheme, _) ] when List.for_all supplied ~f:simple ->
-        let args =
-          List.map (constructed :: supplied) ~f:(fun a ->
-              (Asttypes.Nolabel, Typedtree.Arg a))
-        in
-        let callee_type =
-          List.fold_right args ~init:e.exp_type ~f:(fun (label, a) result ->
-              match a with
-              | Typedtree.Arg (a : Typedtree.expression) ->
-                  Btype.newgenty (Tarrow (label, a.exp_type, result, Types.commu_ok))
-              | Omitted _ -> result)
-        in
-        let callee =
-          {
-            e with
-            exp_desc =
-              Texp_ident
-                ( Path.Pident produce,
-                  Location.mkloc (Longident.Lident (Ident.name produce)) e.exp_loc,
-                  {
-                    Types.val_type = scheme;
-                    val_kind = Val_reg;
-                    val_loc = e.exp_loc;
-                    val_attributes = [];
-                    val_uid = Shape.Uid.internal_not_actually_unique;
-                  } );
-            exp_type = callee_type;
-            exp_extra = [];
-          }
-        in
-        { e with exp_desc = Texp_apply (callee, args); exp_extra = [] }
-    | _ -> constructed
+      |> List.fold ~init:constructed ~f:establish
+    else constructed
   in
   let expr (mapper : Tast_mapper.mapper) (e : Typedtree.expression) =
     match

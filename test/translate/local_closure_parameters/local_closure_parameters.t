@@ -38,3 +38,17 @@ A module whose specification's call clause does not give the parameter's:
          ^
   Related Location: The actual module operation.
   [1]
+
+A nested module declaring the specification:
+
+  $ caravan --shh nested.ml
+  Verification successful.
+
+A specification in a functor's body:
+
+  $ caravan --shh functor_body.ml
+  [Error] File "functor_body.ml", line 21, column 2 to line 23, column 72:
+  21 |   (*@ closure below (g : gen) (n : int) :
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  Unsupported Error: A closure specification in a functor's body is not supported yet.
+  [1]

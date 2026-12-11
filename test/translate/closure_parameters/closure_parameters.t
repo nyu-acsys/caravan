@@ -57,3 +57,9 @@ An argument without the specification:
                         ^^^^^^^^^^^^^
   Type Error: This module argument declares no closure specification below, which its parameter's interface does.
   [1]
+
+A program module's specification of the same function type as the library's, both of
+which the producer establishes:
+
+  $ caravan --shh alongside_library.ml
+  Verification successful.
