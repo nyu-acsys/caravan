@@ -23,6 +23,7 @@ All notable changes to this project will be documented in this file.
 - Partial applications and lambdas can be stored in data, such as the tails of `Seq.t` sequences.
 - Closure specifications in proof files, interfaces and module types, such as `Seq.persistent`, describe what calling a closure does.
 - An atomic function can linearize with `at (f x) commit` at a call of a function with an atomic contract.
+- An atomic function's ordinary `ensures` and `raises` clauses are private: they see its implicit parameters at its linearization point and may describe results and exceptions computed afterwards.
 
 ### Changed
 
@@ -35,6 +36,8 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- `at (e) commit` linearizes at `e` itself, not at an enclosing application such as `f @@ e`.
+- Contracts in an imported interface can name other imported libraries' exceptions, such as `Kcas.Retry.Later`.
 - Quantifiers in interface contracts can range over the interface's type variables.
 - Functor bodies calling parameter operations whose contracts own fields are verified in their applications, instead of failing on an undefined procedure.
 - Polymorphic mutex resources whose predicates name library predicates, such as `Queue.queue`, instantiate them before the mutex facade.

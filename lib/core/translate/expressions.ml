@@ -623,6 +623,8 @@ and expr_body ~tail ~keep_scope ~raw (ctx : context) (e : Typedtree.expression) 
                   ~outcome:
                     (Raised
                        (v, Exceptions.named ~key:(Exceptions.key ctx.given.types) argument))
+            (* An outcome that the atomic contract leaves open may come after the commit. *)
+            | Some Committed when au.private_outcome -> State.return []
             | _ ->
                 State.of_result
                   (error at
@@ -2947,6 +2949,7 @@ and call_prepared ?actual_target ?universal ?(trailing = []) ?(callback = false)
   (* The retry commits with its result. *)
   let closing value outcome =
     Option.value_map retry ~default:(State.return []) ~f:(fun (au, _, _) ->
+        let value = if au.private_result then au.placeholder else value in
         au.close Commit_call ~value
           ~outcome:(Option.value_map outcome ~default:Returned ~f:(fun o -> Outcome o)))
   in
@@ -3036,8 +3039,11 @@ and call_prepared ?actual_target ?universal ?(trailing = []) ?(callback = false)
            linearizes it does, or a commit that waits for the outcome. *)
         let* () =
           match (ctx.au, retry, handlers) with
-          | Some _, None, [] when not (commits || Poly.equal au_state (Some Committing))
-            ->
+          | Some au, None, []
+            when not
+                   (commits
+                   || Poly.equal au_state (Some Committing)
+                   || (au.private_outcome && Poly.equal au_state (Some Committed))) ->
               State.of_result
                 (unsupported e.exp_loc
                    "A call that may raise, other than a retry, in a function with an \
@@ -3088,24 +3094,38 @@ and call_prepared ?actual_target ?universal ?(trailing = []) ?(callback = false)
               | _ -> R.Expr.tuple ~loc:l []
             in
             let* typ = State.typ ctx ~at:e.exp_loc outcome_type in
-            let* close = au.close Commit ~value:result ~outcome:(Outcome raised) in
-            let* () = put_au_state Committing in
             let set =
               Option.value_map (List.Assoc.find ctx.given.raising f ~equal:String.equal)
                 ~default:State.Raises_any ~f:(fun set ->
                   Option.value witness_set ~default:set)
             in
-            let+ leave =
+            (* A call that raises one exception commits with what its clause ensures. *)
+            let outcome : Translate_context.au_outcome =
+              match set with
+              | State.Raises [ raised_name ] ->
+                  Raised
+                    (R.Expr.field ~loc:l raised (name ~loc:l "value"), Some raised_name)
+              | _ -> Outcome raised
+            in
+            let* close = au.close Commit ~value:result ~outcome in
+            let* () = put_au_state Committing in
+            let* leave =
               propagate ?procedure:ctx.given.current_procedure ~at:e.exp_loc ~certain:true
                 ~typ raised set
             in
+            (* A private result does not wait: the call returning decides the outcome. *)
+            let+ returned =
+              if au.private_result then
+                let* () = put_au_state Committed in
+                au.close Commit ~value:au.placeholder ~outcome:Returned
+              else State.return []
+            in
             Some
-              [
-                R.Stmt.if_ ~loc:l
-                  (R.Expr.not_ ~loc:l
-                     (R.Expr.binary ~loc:l Eq raised (no_exception ~loc:l typ)))
-                  (close @ leave) [];
-              ]
+              (R.Stmt.if_ ~loc:l
+                 (R.Expr.not_ ~loc:l
+                    (R.Expr.binary ~loc:l Eq raised (no_exception ~loc:l typ)))
+                 (close @ leave) []
+              :: returned)
         | _ -> State.return None)
     | _ -> State.return None
   in

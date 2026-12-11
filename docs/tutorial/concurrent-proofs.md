@@ -140,6 +140,22 @@ On failure, neither changes on behalf of this invocation, and the call retries.
 The read needs no state-changing action. Its `commit` annotation establishes the
 atomic postcondition at `Atomic.get`, using the observed contents as its result.
 
+An atomic contract can also have ordinary `ensures` and `raises` clauses, which hold
+when the function returns. These private postconditions see the implicit parameters
+as they were at the linearization point, and may describe a result or an exception
+that the function computes after it. Here the list is reversed after the exchange that
+linearizes `pop_all`:
+
+```ocaml
+val pop_all : 'a t -> 'a list
+(*@ r = atomic pop_all t
+    atomic requires stack t xs
+    atomic ensures stack t []
+    ensures r === Stdlib_model.List.reverse xs *)
+
+let pop_all t = Atomic.exchange t [] |> List.rev
+```
+
 Caravan generates the invariant-opening, restoration, and atomic-update plumbing.
 It still checks that the chosen steps establish the contracts. The proof establishes
 partial correctness of completed operations, not eventual CAS success.

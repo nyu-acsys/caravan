@@ -1,0 +1,10 @@
+predicate stack (t : 'a t) (xs [@implicit] : 'a list) = own t xs
+
+proof create = on return fold stack t []
+proof to_list t = at (Atomic.get t) commit
+proof pop_all t = at (Atomic.exchange t []) commit
+proof top_opt t = at (Atomic.get t) commit
+
+proof r = of_option o
+  ensures (o === Some r)
+  raises Empty -> (o === None) = ()

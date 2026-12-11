@@ -37,10 +37,18 @@ let environment (source : Source.t) library =
     | Pdot (parent, _) -> root parent
     | Papply _ | Pextra_ty _ -> library.library_id
   in
-  let root = root library.library_path in
-  let declaration = Env.find_module (Pident root) source.env in
+  (* Its contracts may name the other imported libraries, as Kcas.Retry.Later. *)
+  let roots =
+    root library.library_path
+    :: List.map source.libraries ~f:(fun (l : Source.library) -> l.library_id)
+  in
   let lexical =
-    Env.add_module_declaration ~check:false root Mp_present declaration lexical
+    List.fold (List.dedup_and_sort roots ~compare:Ident.compare) ~init:lexical
+      ~f:(fun lexical root ->
+        match Env.find_module (Pident root) source.env with
+        | exception Stdlib.Not_found -> lexical
+        | declaration ->
+            Env.add_module_declaration ~check:false root Mp_present declaration lexical)
   in
   let lexical = Source.annotation_env source lexical in
   let open_module path environment =

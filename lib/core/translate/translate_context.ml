@@ -708,6 +708,12 @@ type au = {
       (** The ghost results witnessing facts about earlier states, which the update
           commits with. *)
   has_result : bool;
+  private_result : bool;
+      (** Whether its result is private: its atomic contract leaves it to its ordinary
+          postconditions, so it commits with [placeholder] for it. *)
+  private_outcome : bool;
+      (** Whether its outcome is private as well: no atomic raises clause decides it. *)
+  placeholder : R.Expr.t;  (** The value it commits with for a private result. *)
   implicit_names : string list;
   open_ :
     invariants_open:bool ->

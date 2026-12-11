@@ -2079,17 +2079,23 @@ let unit_linearization ctx (expression : Typedtree.expression) =
       State.of_result (error at "A unit expression supports only a commit annotation")
 
 (** The statements committing the open update [au], opened by the step at [step], of a
-    function that linearized: at once if it has no result, and otherwise at the end of the
-    arm whose value is its result. *)
+    function that linearized: at once if its result and outcome are private or absent, and
+    otherwise at the end of the arm whose value is its result. *)
 let commit_now (au : au) ~(step : Location.t) =
   let open State.Syntax in
   (* The commit waits for the result, or for the outcome, which a raise may decide. *)
-  if au.has_result || Option.is_some au.raising then
+  if
+    (au.has_result && not au.private_result)
+    || (Option.is_some au.raising && not au.private_outcome)
+  then
     let+ () = put_au_state Committing in
     []
   else
     let* () = put_au_state Committed in
-    au.close Commit ~value:(R.Expr.tuple ~loc:(loc step) []) ~outcome:Returned
+    let value =
+      if au.has_result then au.placeholder else R.Expr.tuple ~loc:(loc step) []
+    in
+    au.close Commit ~value ~outcome:Returned
 
 (** The open structure with a pending field among the invariants of the function, with its
     invariant's arguments and open state; [message] at [at] if there is none. *)

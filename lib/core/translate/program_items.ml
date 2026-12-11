@@ -2655,10 +2655,14 @@ let prepare_callable ?(validate = false) ?in_range ?raising ctx ~(at : Location.
   let* atomic_ensures =
     contract_postconditions ?in_range env ~at ~atomic:true
       (on_return (Option.value_map contract ~default:[] ~f:(fun c -> c.atomic_ensures))
-      @ Option.value_map outcome ~default:[] ~f:(fun _ ->
+      @ Option.value_map outcome ~default:[] ~f:(fun (set, _, _) ->
           Exceptions.raises_postconditions ~only:false ctx.given.types ~at
             (List.map atomic_raises ~f:(fun (p, t) -> (p, Some t)))
-            (State.Raises [])))
+            (State.Raises [])
+          (* Its outcome is committed with the update: it raises none but its exceptions. *)
+          @
+          if List.is_empty atomic_raises then []
+          else Exceptions.raises_postconditions ctx.given.types ~at [] set))
   in
   (* Implicit parameters standing for the function's values are in their types' ranges. *)
   let values = Callback_lifting.value_implicits contract in

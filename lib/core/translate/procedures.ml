@@ -1213,12 +1213,12 @@ let rec uses ctx env ~(at : Location.t) make (t : S.term) =
     are [implicit]; [result] is the contract's name for the result, if there is one; and
     the update. A step inside the update unfolds the predicates of [pres], and folds those
     of [posts] if it commits, and those of [pres] if it aborts. *)
-let atomic_update ctx env ~at ~self ~role ~result ~raising ~raised_posts implicit ~pres
-    ~posts ~past_results =
+let atomic_update ctx env ~at ~self ~role ~result ~private_result ~private_outcome
+    ~raising ~raised_posts implicit ~pres ~posts ~past_results =
   let open State.Syntax in
   let* exceptional_result =
     match (result, raising) with
-    | Some result, Some _ ->
+    | Some result, _ when private_result || Option.is_some raising ->
         let* typ =
           State.of_result
             (Report.expect ~at "The atomic operation's result type"
@@ -1288,6 +1288,10 @@ let atomic_update ctx env ~at ~self ~role ~result ~raising ~raised_posts implici
       ghost_results =
         List.concat_map past_results ~f:(fun (_, _, _, (snapshot, k)) -> [ snapshot; k ]);
       has_result = Option.is_some result;
+      private_result;
+      private_outcome;
+      placeholder =
+        Option.value exceptional_result ~default:(R.Expr.tuple ~loc:(loc at) []);
       implicit_names = List.map implicit ~f:(fun (name, _, _, _) -> name);
       open_;
       close;
@@ -2456,23 +2460,44 @@ let proc ~given ~past_structures ~proc_name ~pure ?declaration_name ?pure_name (
   let atomic_posts =
     Option.value_map f.contract ~default:[] ~f:(fun c -> c.atomic_ensures)
   in
+  let atomic_raised =
+    Option.value_map f.contract ~default:[] ~f:(fun c -> c.atomic_raises)
+  in
+  (* A result that the atomic contract leaves to the ordinary postconditions is private:
+     the function commits without it, and computes it afterwards. So is its outcome if no
+     atomic raises clause decides it: its atomic postconditions then hold however it
+     leaves. *)
+  let private_result =
+    atomic
+    && (not (List.is_empty returns))
+    && not
+         (List.exists
+            (atomic_posts @ List.map atomic_raised ~f:snd)
+            ~f:(fun t -> List.mem (term_names t) result_name ~equal:String.equal))
+  in
+  let private_outcome = private_result && List.is_empty atomic_raised in
   let* atomic_ensures =
     match raising with
     | None -> postconditions ~atomic:true atomic_posts
-    | Some _ ->
+    | Some _ when private_outcome -> postconditions ~atomic:true atomic_posts
+    | Some (set, _) ->
         (* As the postconditions: when it returns, and when it raises, what its atomic
-           raises clauses say. *)
+           raises clauses say, and with those, that it raises none but its exceptions: its
+           outcome is committed with the update. *)
         let* normal =
           postconditions ~atomic:true (List.map atomic_posts ~f:Exceptions.on_return)
         in
         let+ exceptional =
           postconditions ~atomic:true
             (Exceptions.raises_postconditions ~only:false ctx.given.types ~at:f.loc
-               (List.map
-                  (Option.value_map f.contract ~default:[] ~f:(fun c -> c.atomic_raises))
-                  ~f:(fun (p, t) -> (p, Some t)))
+               (List.map atomic_raised ~f:(fun (p, t) -> (p, Some t)))
                (State.Raises [])
-            @ if atomic then witness_raises_terms else [])
+            @
+            if atomic then
+              (if List.is_empty atomic_raised then []
+               else Exceptions.raises_postconditions ctx.given.types ~at:f.loc [] set)
+              @ witness_raises_terms
+            else [])
         in
         normal @ exceptional
   in
@@ -2482,7 +2507,7 @@ let proc ~given ~past_structures ~proc_name ~pure ?declaration_name ?pure_name (
         atomic_update ctx env ~at:f.loc ~self:proc_name
           ~role:(Option.value f.role ~default:f.id)
           ~result:(Option.some_if (not (List.is_empty returns)) result_name)
-          ~raising:(Option.map raising ~f:snd)
+          ~private_result ~private_outcome ~raising:(Option.map raising ~f:snd)
           ~raised_posts:
             (Option.value_map f.contract ~default:[] ~f:(fun c -> c.atomic_raises))
           (List.filter implicit_decls ~f:(fun (x, _, _, _) ->

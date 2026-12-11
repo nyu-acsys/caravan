@@ -659,8 +659,9 @@ let rec outline_annotations ~proof_text definitions (outline : S.outline) =
             let annotation =
               let target =
                 match action with
-                | Scope | Wrapped_scope | Loop | Choices | Return -> Some code.pexp_loc
-                | Linearize | Initializes -> None
+                | Scope | Wrapped_scope | Loop | Choices | Return | Linearize ->
+                    Some code.pexp_loc
+                | Initializes -> None
               in
               synthesized ~prefix
                 ~outline:{ context with target; export }
