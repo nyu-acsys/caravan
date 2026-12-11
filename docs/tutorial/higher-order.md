@@ -269,6 +269,22 @@ functor's body is then verified for all types, and a partial application of a
 polymorphic function at an instance, such as `const 3`, is a closure of the function's
 own type.
 
+The argument can also be a top-level module of the program, declaring the invariant and
+the specification as an interface does; the program's producers conform to it as to a
+library's. Here `gen` is the program's own `unit -> int option`, which no library
+specifies, and `BOUNDED` names it in place of `Bounded.gen`:
+
+```ocaml
+module Local = struct
+  (*@ invariant below (g : gen) (n [@implicit] : int) *)
+  (*@ closure below (g : gen) (n : int) :
+        r = g ()
+        ensures match r with None -> true | Some x -> 0 <= x && x < n *)
+end
+
+module Applied = Clamp (Local)
+```
+
 ## Passing a callback on {#sec:passing-a-callback-on}
 
 A function can pass its own callback parameter to another higher-order function:

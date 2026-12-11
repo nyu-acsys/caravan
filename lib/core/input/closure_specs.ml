@@ -69,7 +69,7 @@ let arguments = Closure_contract.arguments
 
 (** The program's function applying the closure, at the place [at] after the program: a
     stub, whose contract is assumed, for a library's specification. *)
-let definition ~(at : Location.t) ({ owner; spec; role } as declared) =
+let definition ?name ~(at : Location.t) ({ owner; spec; role } as declared) =
   let closure = (header spec).hd_name.pid_str in
   let parameter (x, typ) =
     Ast_helper.Pat.constraint_ ~loc:at
@@ -126,7 +126,8 @@ let definition ~(at : Location.t) ({ owner; spec; role } as declared) =
                  (Location.mknoloc Library_functors.stub_attribute)
                  (Parsetree.PStr []);
              ])
-        (Ast_helper.Pat.var ~loc:at (Location.mkloc (apply_name declared) at))
+        (Ast_helper.Pat.var ~loc:at
+           (Location.mkloc (Option.value name ~default:(apply_name declared)) at))
         function_;
     ]
 
@@ -485,6 +486,136 @@ let library_members ~env ~own (interface : Source_core.interface) =
         interface_comments = interface.interface_comments @ comments;
       }
   | Error _ -> interface
+
+(** [structure] with, in each of its modules [M] given by a structure, a member applying
+    closures right before each closure specification of [M] among [comments], a stub as a
+    library's is; the comments stating the members' contracts; the specifications, by
+    their modules, which the program's producers establish as libraries' are; and the
+    abstract invariants of those modules, as an interface's are. *)
+let module_members ~comments (structure : Parsetree.structure) =
+  let specification (m : Parsetree.module_binding) items =
+    let within (loc : Location.t) =
+      m.pmb_expr.pmod_loc.loc_start.pos_cnum <= loc.loc_start.pos_cnum
+      && loc.loc_end.pos_cnum <= m.pmb_expr.pmod_loc.loc_end.pos_cnum
+      && not
+           (List.exists items ~f:(fun (item : Parsetree.structure_item) ->
+                item.pstr_loc.loc_start.pos_cnum <= loc.loc_start.pos_cnum
+                && loc.loc_end.pos_cnum <= item.pstr_loc.loc_end.pos_cnum))
+    in
+    List.filter (Annotation.of_comments comments) ~f:(fun annotation ->
+        within annotation.loc
+        && (Poly.equal (Annotation.kind annotation) Closure
+           || Annotation.invariant_declaration annotation))
+  in
+  let module_ (item : Parsetree.structure_item) =
+    match item.pstr_desc with
+    | Pstr_module ({ pmb_name = { txt = Some owner; _ }; pmb_expr; _ } as m) ->
+        begin match pmb_expr.pmod_desc with
+        | Pmod_structure items -> begin
+            let annotations, invariants =
+              List.partition_tf (specification m items) ~f:(fun annotation ->
+                  Poly.equal (Annotation.kind annotation) Closure)
+            in
+            match annotations with
+            | [] -> Ok (item, [], [], [])
+            | annotations ->
+                let* invariants =
+                  Result.all (List.map invariants ~f:Annotation.predicate)
+                in
+                let* placed =
+                  Result.all
+                    (List.map annotations ~f:(fun (annotation : Annotation.t) ->
+                         let* spec = Annotation.closure annotation in
+                         let at =
+                           {
+                             annotation.loc with
+                             loc_end = annotation.loc.loc_start;
+                             loc_ghost = true;
+                           }
+                         in
+                         let member =
+                           definition
+                             ~name:(apply_prefix ^ spec.closure_name.pid_str)
+                             ~at
+                             { owner = Some owner; spec; role = Apply }
+                         in
+                         Ok
+                           ( annotation.loc,
+                             member,
+                             ( "@" ^ Closure_contract.applying annotation.text,
+                               annotation.loc ),
+                             (owner, spec) )))
+                in
+                let before (item : Parsetree.structure_item) ((loc : Location.t), _, _, _)
+                    =
+                  loc.loc_end.pos_cnum <= item.pstr_loc.loc_start.pos_cnum
+                in
+                let rec place placed = function
+                  | [] -> List.map placed ~f:(fun (_, member, _, _) -> member)
+                  | item :: rest ->
+                      let here, later = List.partition_tf placed ~f:(before item) in
+                      List.map here ~f:(fun (_, member, _, _) -> member)
+                      @ (item :: place later rest)
+                in
+                let items = place placed items in
+                Ok
+                  ( {
+                      item with
+                      pstr_desc =
+                        Pstr_module
+                          {
+                            m with
+                            pmb_expr = { pmb_expr with pmod_desc = Pmod_structure items };
+                          };
+                    },
+                    List.map placed ~f:(fun (_, _, comment, _) -> comment),
+                    List.map placed ~f:(fun (_, _, _, imported) -> imported),
+                    if List.is_empty invariants then [] else [ (owner, invariants) ] )
+          end
+        | _ -> Ok (item, [], [], [])
+        end
+    | _ -> Ok (item, [], [], [])
+  in
+  let* modules = Result.all (List.map structure ~f:module_) in
+  Ok
+    ( List.map modules ~f:(fun (item, _, _, _) -> item),
+      List.concat_map modules ~f:(fun (_, comments, _, _) -> comments),
+      List.concat_map modules ~f:(fun (_, _, imported, _) -> imported),
+      List.concat_map modules ~f:(fun (_, _, _, invariants) -> invariants) )
+
+(** [proof] with the abstract [invariants] of each module in its proof block. *)
+let with_invariants invariants (proof : S.proof_file) =
+  let add declarations (owner, predicates) =
+    let predicates = List.map predicates ~f:(fun p -> S.Proof_predicate p) in
+    let found = ref false in
+    let declarations =
+      List.map declarations ~f:(function
+        | S.Proof_module m when String.equal m.module_name.pid_str owner ->
+            found := true;
+            S.Proof_module
+              { m with module_declarations = predicates @ m.module_declarations }
+        | declaration -> declaration)
+    in
+    if !found then declarations
+    else
+      let at =
+        Option.value_map (List.hd predicates) ~default:Location.none ~f:(function
+          | S.Proof_predicate p -> p.pred_name.pid_loc
+          | _ -> Location.none)
+      in
+      declarations
+      @ [
+          S.Proof_module
+            {
+              module_name = S.mk_id ~loc:at owner;
+              module_parameters = [];
+              module_declarations = predicates;
+              module_outlines = [];
+              module_loc = at;
+            };
+        ]
+  in
+  { proof with declarations = List.fold invariants ~init:proof.declarations ~f:add }
 
 (** [structure], whose comments are [comments], with members applying closures under the
     closure specifications of its module types, and the comments stating their contracts.

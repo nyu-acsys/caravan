@@ -2065,9 +2065,12 @@ let build (source : Source.t) (structure : Typedtree.structure) :
           | Ghost_module ->
               unavailable annotation.loc
                 "An abstract proof module outside a module signature"
+          (* A top-level module's specification has a member as a library's has. *)
+          | Closure when List.length namespace = 1 -> Ok ()
           | Closure ->
               unavailable annotation.loc
-                "A closure specification outside a module interface or proof file"
+                "A closure specification outside a module interface, a top-level module \
+                 or a proof file"
           | Predicate | Loop | Choices | Ghost | Scope | Returns | Proof | Manual
           | Linearization | Initially | Initializes | Trusted ->
               Ok ())

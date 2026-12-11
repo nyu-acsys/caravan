@@ -963,6 +963,10 @@ let load ?(include_dirs = []) ?(discover_dependencies = true) ?(origin = Disk)
     let* parsed, member_comments =
       Closure_specs.program_members ~env ~comments:own_comments parsed
     in
+    let* parsed, module_comments, module_specifications, module_invariants =
+      Closure_specs.module_members ~comments:own_comments parsed
+    in
+    let member_comments = member_comments @ module_comments in
     let own_comments = own_comments @ member_comments
     and comments = comments @ member_comments in
     let libraries = standard_libraries @ List.rev libraries in
@@ -976,6 +980,9 @@ let load ?(include_dirs = []) ?(discover_dependencies = true) ?(origin = Disk)
         ~f:load_proof
     in
     let proof_text = Option.value_map proof_file ~default:"" ~f:snd in
+    let proof_file_contents =
+      Closure_specs.with_invariants module_invariants proof_file_contents
+    in
     let spec_contracts =
       Spec_functors.spec_contracts parsed proof_file_contents.declarations
     in
@@ -998,6 +1005,7 @@ let load ?(include_dirs = []) ?(discover_dependencies = true) ?(origin = Disk)
                 (Result.map (Annotation.closure annotation) ~f:(fun spec -> (owner, spec)))))
       |> Result.all
     in
+    let imported = imported @ module_specifications in
     let* parsed, proof_file_contents, closure_contracts =
       Closure_specs.desugar ~imported ~text parsed proof_file_contents
     in
