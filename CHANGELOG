@@ -22,6 +22,7 @@ All notable changes to this project will be documented in this file.
 - A function whose body is a function has contracts for the full application, and partial applications bound by `let` can be called later.
 - Partial applications and lambdas can be stored in data, such as the tails of `Seq.t` sequences.
 - Closure specifications in proof files, interfaces and module types, such as `Seq.persistent`, describe what calling a closure does.
+- An atomic function can linearize with `at (f x) commit` at a call of a function with an atomic contract.
 
 ### Changed
 
@@ -30,6 +31,7 @@ All notable changes to this project will be documented in this file.
 - `--check-stdlib` also verifies the bundled standard-library implementations against their contracts, optionally of named modules only.
 - `List.fold_left` is verified through its callback contract: callers choose `given inv` instead of a loop invariant.
 - Highlighting covers `own`, attributes, and the contextual words `on return`, `with carried`, `over` and `initializes`.
+- Library contracts state that the values they return or bind are in their types' ranges, at the linearization point too.
 
 ### Fixed
 
@@ -39,6 +41,7 @@ All notable changes to this project will be documented in this file.
 - Atomic functions with ghost results can raise; a raising return leaves the ghost results unspecified.
 - Functions named `fold` or `unfold` can have contracts and proofs.
 - Predicates can use polymorphic pure library functions.
+- Calls written `f ~l:x @@ y` are supported.
 
 ## [0.2.0]
 

@@ -1325,6 +1325,7 @@ let run ?(family_plan = Generic_family_plan.empty) (scopes : Program_scopes.t) :
               procedure_raw = raw;
               procedure_physical_atomic = Callable_contract.physically_atomic f.contract;
               procedure_pure = is_pure f;
+              procedure_logical = None;
               procedure_execution =
                 scopes.mutex_execution || Source.visibility_required source;
             } ))
@@ -1390,6 +1391,10 @@ let run ?(family_plan = Generic_family_plan.empty) (scopes : Program_scopes.t) :
                        procedure_physical_atomic =
                          Callable_contract.physically_atomic (Some contract);
                        procedure_pure = contract.pure;
+                       procedure_logical =
+                         Option.some_if
+                           (contract.pure && List.is_empty contract.requires)
+                           (library_pure_name member);
                        (* A function with callbacks runs them in the caller's thread. *)
                        procedure_execution =
                          execution || not (List.is_empty contract.callbacks);
@@ -1440,6 +1445,7 @@ let run ?(family_plan = Generic_family_plan.empty) (scopes : Program_scopes.t) :
                   Callable_contract.physically_atomic operation.operation_contract;
                 procedure_pure =
                   Option.exists operation.operation_contract ~f:(fun c -> c.S.pure);
+                procedure_logical = None;
                 procedure_execution =
                   (not
                      (Option.exists operation.operation_contract ~f:(fun c -> c.S.pure)))

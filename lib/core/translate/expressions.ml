@@ -2903,6 +2903,17 @@ and call_prepared ?actual_target ?universal ?(trailing = []) ?(callback = false)
   (* A recursive call before the function linearizes is a retry, which linearizes it in
      its place, with the atomic update's values of the implicit parameters, as does a call
      of a function that continues the update, or of another atomic function. *)
+  (* A call that [commit] follows linearizes the function at its callee's atomic step. *)
+  let* commits =
+    let* annotation = State.of_result (linearization ctx e) in
+    match annotation with
+    | None -> State.return false
+    | Some S.Commit -> State.return true
+    | Some _ ->
+        State.of_result
+          (error e.exp_loc
+             "Only commit follows a call, of a function with an atomic contract")
+  in
   let* au_state = au_state in
   let* retry =
     match ctx.au with
@@ -2915,7 +2926,8 @@ and call_prepared ?actual_target ?universal ?(trailing = []) ?(callback = false)
        to it, as Saturn's [let pop_opt t = pop_as t Backoff.default Option]. *)
     | Some au
       when List.Assoc.mem ctx.given.atomic_procedures f ~equal:String.equal
-           && Poly.equal au_state (Some Pending) ->
+           && Poly.equal au_state (Some Pending)
+           && not commits ->
         let forward =
           Option.exists
             (Option.bind
@@ -2992,6 +3004,14 @@ and call_prepared ?actual_target ?universal ?(trailing = []) ?(callback = false)
             List.Assoc.find sets cstr.cstr_name ~equal:String.equal
         | _ -> None)
   in
+  let* () =
+    if commits && Option.is_some retry then
+      State.of_result (error e.exp_loc "This call linearizes the function without commit")
+    else State.return ()
+  in
+  let linearizing call =
+    if commits then linearize ctx ~at:e.exp_loc `Commit call else State.return call
+  in
   let* outcome =
     match
       Option.map (List.Assoc.find ctx.given.raising f ~equal:String.equal) ~f:(fun set ->
@@ -3012,10 +3032,12 @@ and call_prepared ?actual_target ?universal ?(trailing = []) ?(callback = false)
             ] )
     | Some set ->
         let* handlers = State.gets (fun (s : State.state) -> s.carried.handlers) in
-        (* Leaving the function must commit its atomic update: only a retry does. *)
+        (* Leaving the function must commit its atomic update: a retry or a call that
+           linearizes it does, or a commit that waits for the outcome. *)
         let* () =
           match (ctx.au, retry, handlers) with
-          | Some _, None, [] ->
+          | Some _, None, [] when not (commits || Poly.equal au_state (Some Committing))
+            ->
               State.of_result
                 (unsupported e.exp_loc
                    "A call that may raise, other than a retry, in a function with an \
@@ -3048,56 +3070,122 @@ and call_prepared ?actual_target ?universal ?(trailing = []) ?(callback = false)
   let propagation, after_call =
     if capture_outcome then ([], propagation) else (propagation, [])
   in
-  if is_unit e.exp_type && not returns_value then
-    let+ closing = closing (unit_value ~loc:l) outcome_value in
-    let call =
-      match ghosts with
-      | [] -> [ R.Stmt.call ~loc:l callee ]
-      | _ -> ghost_decls @ [ R.Stmt.assign ~loc:l ghosts (R.Stmt.expr_rhs callee) ]
-    in
-    ( stmts @ opening @ call @ closing @ propagation,
-      unit_value ~loc:l,
-      public_values,
-      after_call )
-  else
-    (* A call of a universal procedure returns its universal result, of which the value
-       is the case of the call's witness. *)
-    let* typ =
-      State.typ ctx ~at:e.exp_loc
-        (if raw_result then Predef.type_option e.exp_type
-         else Option.value_map universal ~default:e.exp_type ~f:fst)
-    in
-    let* x = State.fresh "tmp" in
-    let result = R.Expr.var ~loc:l (name ~loc:l x) in
-    let v =
-      Option.value_map universal ~default:result ~f:(fun (_, field) ->
-          Option.value_map field ~default:result ~f:(fun field ->
-              R.Expr.field ~loc:l result (qualified_name ~loc:l field)))
-    in
-    let def =
-      match ghosts with
-      | [] -> R.Stmt.local ~loc:l ~typ ~init:(R.Stmt.expr_rhs callee) (ident ~loc:l x)
-      | _ ->
-          R.Stmt.local ~loc:l ~typ (ident ~loc:l x)
-          @ ghost_decls
-          @ [ R.Stmt.assign ~loc:l (result :: ghosts) (R.Stmt.expr_rhs callee) ]
-    in
-    let* closing = closing v outcome_value in
-    if not raw_result then
+  (* A raise from the call leaves the function, which commits its update if the commit
+     waits for the outcome. *)
+  let raise_commit () =
+    match (ctx.au, outcome) with
+    | Some au, Some (_, raised, _) -> (
+        let* (carried : State.carried) =
+          State.gets (fun (s : State.state) -> s.carried)
+        in
+        let* state = Atomic_proofs.au_state in
+        match (state, carried.handlers) with
+        | Some Committing, [] ->
+            let* () = put_au_state Committed in
+            let result =
+              match (au.has_result, carried.exit) with
+              | true, Some { results = r :: _; _ } -> r
+              | _ -> R.Expr.tuple ~loc:l []
+            in
+            let* typ = State.typ ctx ~at:e.exp_loc outcome_type in
+            let* close = au.close Commit ~value:result ~outcome:(Outcome raised) in
+            let* () = put_au_state Committing in
+            let set =
+              Option.value_map (List.Assoc.find ctx.given.raising f ~equal:String.equal)
+                ~default:State.Raises_any ~f:(fun set ->
+                  Option.value witness_set ~default:set)
+            in
+            let+ leave =
+              propagate ?procedure:ctx.given.current_procedure ~at:e.exp_loc ~certain:true
+                ~typ raised set
+            in
+            Some
+              [
+                R.Stmt.if_ ~loc:l
+                  (R.Expr.not_ ~loc:l
+                     (R.Expr.binary ~loc:l Eq raised (no_exception ~loc:l typ)))
+                  (close @ leave) [];
+              ]
+        | _ -> State.return None)
+    | _ -> State.return None
+  in
+  (* After the function linearizes, its update stays open until it returns: a pure
+     library function is then applied as its logical function, which takes no step. *)
+  let logical =
+    match
+      (au_state, List.Assoc.find ctx.given.procedure_signatures f ~equal:String.equal)
+    with
+    | Some Committing, Some { procedure_logical = Some logical; _ }
+      when List.is_empty ghosts && Option.is_none outcome && (not raw_result)
+           && Option.is_none universal ->
+        let target = Qualified_name.of_string (Option.value actual_target ~default:f) in
+        Some (Qualified_name.to_string { target with name = logical })
+    | _ -> None
+  in
+  match logical with
+  | Some logical ->
       State.return
-        (stmts @ opening @ def @ closing @ propagation, v, public_values, after_call)
-    else
-      let* typ = State.typ ctx ~at:e.exp_loc e.exp_type in
-      let* projected_name = State.fresh "raw_result" in
-      let projected = R.Expr.var ~loc:l (name ~loc:l projected_name) in
-      let+ () = State.register_raw projected result in
-      ( stmts @ opening @ def @ closing @ propagation
-        @ R.Stmt.local ~loc:l ~const:true ~typ
-            ~init:(R.Stmt.expr_rhs (State.raw_project ~loc:l result))
-            (ident ~loc:l projected_name),
-        projected,
-        public_values,
-        after_call )
+        ( stmts,
+          R.Expr.call ~loc:l (qualified_name ~loc:l logical) explicit_args,
+          public_values,
+          after_call )
+  | None ->
+      if is_unit e.exp_type && not returns_value then
+        let* closing = closing (unit_value ~loc:l) outcome_value in
+        let* call =
+          linearizing
+            (match ghosts with
+            | [] -> [ R.Stmt.call ~loc:l callee ]
+            | _ -> ghost_decls @ [ R.Stmt.assign ~loc:l ghosts (R.Stmt.expr_rhs callee) ])
+        in
+        let+ raise_commit = raise_commit () in
+        let propagation = Option.value raise_commit ~default:propagation in
+        ( stmts @ opening @ call @ closing @ propagation,
+          unit_value ~loc:l,
+          public_values,
+          after_call )
+      else
+        (* A call of a universal procedure returns its universal result, of which the value
+       is the case of the call's witness. *)
+        let* typ =
+          State.typ ctx ~at:e.exp_loc
+            (if raw_result then Predef.type_option e.exp_type
+             else Option.value_map universal ~default:e.exp_type ~f:fst)
+        in
+        let* x = State.fresh "tmp" in
+        let result = R.Expr.var ~loc:l (name ~loc:l x) in
+        let v =
+          Option.value_map universal ~default:result ~f:(fun (_, field) ->
+              Option.value_map field ~default:result ~f:(fun field ->
+                  R.Expr.field ~loc:l result (qualified_name ~loc:l field)))
+        in
+        let def =
+          match ghosts with
+          | [] -> R.Stmt.local ~loc:l ~typ ~init:(R.Stmt.expr_rhs callee) (ident ~loc:l x)
+          | _ ->
+              R.Stmt.local ~loc:l ~typ (ident ~loc:l x)
+              @ ghost_decls
+              @ [ R.Stmt.assign ~loc:l (result :: ghosts) (R.Stmt.expr_rhs callee) ]
+        in
+        let* def = linearizing def in
+        let* raise_commit = raise_commit () in
+        let propagation = Option.value raise_commit ~default:propagation in
+        let* closing = closing v outcome_value in
+        if not raw_result then
+          State.return
+            (stmts @ opening @ def @ closing @ propagation, v, public_values, after_call)
+        else
+          let* typ = State.typ ctx ~at:e.exp_loc e.exp_type in
+          let* projected_name = State.fresh "raw_result" in
+          let projected = R.Expr.var ~loc:l (name ~loc:l projected_name) in
+          let+ () = State.register_raw projected result in
+          ( stmts @ opening @ def @ closing @ propagation
+            @ R.Stmt.local ~loc:l ~const:true ~typ
+                ~init:(R.Stmt.expr_rhs (State.raw_project ~loc:l result))
+                (ident ~loc:l projected_name),
+            projected,
+            public_values,
+            after_call )
 
 (** The constructor argument [arg], with value [value], named and checked admissible if it
     is a nested constructor application. A literal's admissibility is then established one

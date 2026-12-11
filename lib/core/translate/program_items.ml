@@ -1200,8 +1200,8 @@ let choice_annotations source typed annotations =
 let linearization_annotations source typed annotations =
   let is_target (expression : Typedtree.expression) =
     match expression.exp_desc with
-    | Texp_apply ({ exp_desc = Texp_ident (path, _, _); _ }, _) ->
-        Option.is_some (atomic_name path)
+    (* A call of a function with an atomic contract can linearize as well. *)
+    | Texp_apply ({ exp_desc = Texp_ident _; _ }, _) -> true
     | Texp_construct (_, { cstr_name = "()"; _ }, []) -> true
     | _ -> false
   in
@@ -2427,13 +2427,16 @@ type prepared_callable = {
   prepared_requires : R.Spec.t list;
   prepared_ensures : R.Spec.t list;
   prepared_logical_ensures : R.Spec.t list;
+  prepared_atomic_result : R.Spec.t list;
+      (** For an atomic contract, that its result is in its type's range at the
+          linearization point. *)
   prepared_pre_formulas : R.Expr.t list;
   prepared_post_formulas : R.Expr.t list;
 }
 (** The contract declaration shared by imports and checked forwarding procedures. *)
 
-let prepare_callable ?(validate = false) ?raising ctx ~(at : Location.t) ~args ~result
-    (contract : S.contract option) =
+let prepare_callable ?(validate = false) ?in_range ?raising ctx ~(at : Location.t) ~args
+    ~result (contract : S.contract option) =
   let ctx = { ctx with given = { ctx.given with execution_types = result :: args } } in
   let l = loc at in
   let header = Option.bind contract ~f:(fun c -> c.header) in
@@ -2640,7 +2643,7 @@ let prepare_callable ?(validate = false) ?raising ctx ~(at : Location.t) ~args ~
   let requires = List.map logical_requires ~f:R.Spec.make in
   let* atomic_requires = clauses ~atomic:true atomic_requires in
   let* logical_ensures =
-    contract_postcondition_formulas env ~at
+    contract_postcondition_formulas ?in_range env ~at
       (on_return (Option.value_map contract ~default:[] ~f:(fun c -> c.ensures))
       @ Option.value_map outcome ~default:[] ~f:(fun (set, _, _) ->
           Exceptions.raises_postconditions ctx.given.types ~at raises set))
@@ -2650,7 +2653,7 @@ let prepare_callable ?(validate = false) ?raising ctx ~(at : Location.t) ~args ~
       contract
   in
   let* atomic_ensures =
-    contract_postconditions env ~at ~atomic:true
+    contract_postconditions ?in_range env ~at ~atomic:true
       (on_return (Option.value_map contract ~default:[] ~f:(fun c -> c.atomic_ensures))
       @ Option.value_map outcome ~default:[] ~f:(fun _ ->
           Exceptions.raises_postconditions ~only:false ctx.given.types ~at
@@ -2693,13 +2696,13 @@ let prepare_callable ?(validate = false) ?raising ctx ~(at : Location.t) ~args ~
           (List.fold_right (input_domains @ logical_requires) ~init:post
              ~f:(fun pre post -> R.Expr.binary ~loc:l Impl pre post)))
   in
-  let result_in_range =
+  let result_in_range ?atomic () =
     match outcome with
-    | None -> List.map (Option.to_list result_domain) ~f:R.Spec.make
+    | None -> List.map (Option.to_list result_domain) ~f:(R.Spec.make ?atomic)
     | Some (_, raised, typ) ->
         Option.to_list
           (Option.map result_domain ~f:(fun admissible ->
-               R.Spec.make
+               R.Spec.make ?atomic
                  (R.Expr.binary ~loc:l Impl
                     (R.Expr.binary ~loc:l Eq
                        (R.Expr.var ~loc:l (name ~loc:l raised))
@@ -2735,9 +2738,13 @@ let prepare_callable ?(validate = false) ?raising ctx ~(at : Location.t) ~args ~
     prepared_requires =
       in_range @ requires @ atomic_requires @ List.map execution.resources ~f:R.Spec.make;
     prepared_ensures =
-      result_in_range @ ensures @ atomic_ensures
+      result_in_range () @ ensures @ atomic_ensures
       @ List.map execution_ensures ~f:R.Spec.make;
     prepared_logical_ensures;
+    prepared_atomic_result =
+      (if Option.exists contract ~f:(fun c -> c.S.atomic) then
+         result_in_range ~atomic:true ()
+       else []);
     prepared_pre_formulas = input_domains @ logical_requires @ execution.resources;
     prepared_post_formulas =
       Option.to_list result_domain @ logical_ensures @ execution_ensures;
@@ -3000,7 +3007,9 @@ let library_function ?raising ?opens ?(callback_masks = []) ctx ~(at : Location.
       State.of_result
         (unsupported at "A contract of a library's value other than a function")
   | _ ->
-      let* prepared = prepare_callable ?raising ctx ~at ~args ~result contract in
+      let* prepared =
+        prepare_callable ~in_range:true ?raising ctx ~at ~args ~result contract
+      in
       let+ opens = State.of_result (merge_opens ~at prepared.prepared_opens opens) in
       let l = loc at in
       let opens =
@@ -3008,6 +3017,12 @@ let library_function ?raising ?opens ?(callback_masks = []) ctx ~(at : Location.
           (List.map callback_masks ~f:(fun (mask, position) ->
                let parameters = callback_mask_parameters ~l prepared ~position in
                (qualified_name ~loc:l mask, List.map parameters ~f:snd)))
+      in
+      let prepared =
+        {
+          prepared with
+          prepared_ensures = prepared.prepared_ensures @ prepared.prepared_atomic_result;
+        }
       in
       prepared_member ?opens ~at ~name None prepared
 

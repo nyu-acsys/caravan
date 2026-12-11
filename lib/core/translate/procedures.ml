@@ -975,8 +975,9 @@ and implicit_vars env (f : func) =
       (x, raven, t, R.Var.make ~loc:l ~ghost:true ~implicit (ident ~loc:l raven) typ))
   |> State.return
 
-(** Translates each contract channel, quantifying its postcondition-only names. *)
-let contract_postcondition_formulas env ~at posts =
+(** Translates each contract channel, quantifying its postcondition-only names; with
+    [in_range], these are in their types' ranges. *)
+let contract_postcondition_formulas ?(in_range = false) env ~at posts =
   let open State.Syntax in
   let l = loc at in
   let* free = free_typed env posts ~at in
@@ -988,16 +989,25 @@ let contract_postcondition_formulas env ~at posts =
             { (bind env x (Raven raven)) with var_types = (x, t) :: env.var_types })
       in
       let+ posts = State.all posts ~f:(Spec_terms.formula env) in
-      let conj = List.reduce_exn posts ~f:(fun a b -> R.Expr.binary ~loc:l And a b) in
+      let ranges =
+        if not in_range then []
+        else
+          List.filter_map free ~f:(fun (_, raven, t, _, var_loc) ->
+              Datatypes.admissible ~loc:var_loc env.data t
+                (R.Expr.var ~loc:var_loc (name ~loc:var_loc raven)))
+      in
+      let conj =
+        List.reduce_exn (ranges @ posts) ~f:(fun a b -> R.Expr.binary ~loc:l And a b)
+      in
       let vars =
         List.map free ~f:(fun (_, raven, _, typ, var_loc) ->
             R.Var.make ~loc:var_loc (ident ~loc:var_loc raven) typ)
       in
       [ R.Expr.exists ~loc:l vars conj ]
 
-let contract_postconditions env ~at ?atomic posts =
+let contract_postconditions ?in_range env ~at ?atomic posts =
   State.map
-    (contract_postcondition_formulas env ~at posts)
+    (contract_postcondition_formulas ?in_range env ~at posts)
     ~f:(List.map ~f:(R.Spec.make ?atomic))
 
 (** The function that contracts call for [f], defined by its body; [funcs] are the
@@ -3227,6 +3237,7 @@ let without_application_operators (structure : Typedtree.structure) =
       | Texp_apply (g, args) -> Typedtree.Texp_apply (g, args @ [ (Nolabel, Arg x) ])
       | _ -> Texp_apply (f, [ (Nolabel, Arg x) ])
     in
+    let complete = List.for_all ~f:(function _, Typedtree.Arg _ -> true | _ -> false) in
     match e.exp_desc with
     | Texp_apply
         ({ exp_desc = Texp_ident (p, _, _); _ }, [ (Nolabel, Arg a); (Nolabel, Arg b) ])
@@ -3236,6 +3247,10 @@ let without_application_operators (structure : Typedtree.structure) =
         | Some "|>" -> { e with exp_desc = apply b a }
         | _ -> e
         end
+    (* The compiler writes [f ~l:x @@ y] as [(f ~l:x) y]. *)
+    | Texp_apply ({ exp_desc = Texp_apply (f, inner); _ }, outer)
+      when complete inner && complete outer ->
+        { e with exp_desc = Texp_apply (f, inner @ outer) }
     | _ -> e
   in
   let mapper = { Tast_mapper.default with expr } in

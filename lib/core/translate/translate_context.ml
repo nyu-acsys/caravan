@@ -755,6 +755,8 @@ type procedure_signature = {
   procedure_raw : Raw_contract.t;
   procedure_physical_atomic : bool;
   procedure_pure : bool;
+  procedure_logical : string option;
+      (** A pure library function without a precondition: its logical function. *)
   procedure_execution : bool;
 }
 
