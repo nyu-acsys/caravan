@@ -1513,12 +1513,14 @@ let source_type_variables (given : inputs) =
     sharing its functor, then those that only its worker's contract names. *)
 let annotation_variables (given : inputs) =
   source_type_variables given
-  @ List.filter_map given.types ~f:(fun data ->
-      Option.bind data.Datatypes.variable ~f:(fun variable ->
-          match Types.get_desc variable with
-          | Tvar _ | Tunivar _ ->
-              Some (Polymorphic_functions.variable_name variable, variable)
-          | _ -> None))
+  @ List.concat_map given.types ~f:(fun data ->
+      match Option.map data.Datatypes.variable ~f:(fun v -> (v, Types.get_desc v)) with
+      | Some (variable, (Tvar _ | Tunivar _)) ->
+          [
+            (Polymorphic_functions.variable_name variable, variable);
+            (Polymorphic_functions.identity_name variable, variable);
+          ]
+      | _ -> [])
   @ Option.value_map given.current_polymorphic ~default:[] ~f:(fun worker ->
       worker.Polymorphic_functions.contract_variables)
   |> List.stable_dedup ~compare:(fun (left, _) (right, _) -> String.compare left right)

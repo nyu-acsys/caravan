@@ -7,3 +7,8 @@ let swap (a : int Txn.loc) (b : int Txn.loc) =
 
 (* A transaction forwarded as a partial application, over locations of any type. *)
 let exchange a b = Txn.commit { tx = Txn.swap_logged a b }
+
+(* A transaction over locations whose type names the function's own variable ['a], which
+   is not [commit]'s ['a]. *)
+let exchange_lists (a : 'a list Txn.loc) (b : 'a list Txn.loc) =
+  Txn.commit { tx = Txn.swap_logged a b }

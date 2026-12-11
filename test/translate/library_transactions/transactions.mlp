@@ -36,3 +36,16 @@ proof result = atomic exchange a b [x [@implicit] : 'a] [y [@implicit] : 'a]
   at (Txn.commit { tx = Txn.swap_logged a b }) (fun invoke ->
     let token = Exchange.bind () in
     Exchange.delegate token invoke ())
+
+module Exchange_lists = Ghost.AU (struct let operation = exchange_lists end)
+
+proof result = atomic exchange_lists a b [x [@implicit] : 'a list] [y [@implicit] : 'a list]
+  atomic requires (Txn.locs (a :: b :: [] : 'a list Txn.loc list) (x :: y :: []))
+  atomic ensures (Txn.locs (a :: b :: [] : 'a list Txn.loc list) (y :: x :: [])) =
+  at (Txn.commit { tx = Txn.swap_logged a b })
+    given footprint ls = (ls === a :: b :: [])
+    given post before after r =
+      (after === (match before with p :: q :: [] -> q :: p :: [] | _ -> before));
+  at (Txn.commit { tx = Txn.swap_logged a b }) (fun invoke ->
+    let token = Exchange_lists.bind () in
+    Exchange_lists.delegate token invoke ())

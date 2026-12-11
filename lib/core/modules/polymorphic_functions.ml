@@ -150,10 +150,12 @@ let nested_worker worker callback =
 
 (** The name by which specification types denote the type variable [typ]: its own, or one
     made from its identity. *)
+let identity_name typ = "caravan_variable_" ^ Int.to_string (Types.get_id typ)
+
 let variable_name typ =
   match Types.get_desc typ with
   | Tvar (Some name) | Tunivar (Some name) -> name
-  | _ -> "caravan_variable_" ^ Int.to_string (Types.get_id typ)
+  | _ -> identity_name typ
 
 let same_variable left right = Int.equal (Types.get_id left) (Types.get_id right)
 let source_arguments _ arguments = arguments

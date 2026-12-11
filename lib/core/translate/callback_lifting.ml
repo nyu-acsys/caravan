@@ -210,10 +210,15 @@ let substitute_choices ~parameters (choices : S.callback_choice list) (t : S.ter
   walk t
 
 (** The specification type that denotes [typ]. *)
-let rec pty_of_type ~at (typ : Types.type_expr) : S.pty =
+let rec pty_of_type ?(identity = false) ~at (typ : Types.type_expr) : S.pty =
+  let pty_of_type = pty_of_type ~identity in
   match Types.get_desc typ with
   | Tvar _ | Tunivar _ ->
-      PTtyvar (S.mk_id ~loc:at (Polymorphic_functions.variable_name typ))
+      let name =
+        if identity then Polymorphic_functions.identity_name typ
+        else Polymorphic_functions.variable_name typ
+      in
+      PTtyvar (S.mk_id ~loc:at name)
   | Tconstr (path, arguments, _) ->
       let names = String.split (Path.name path) ~on:'.' in
       let qualid =

@@ -3745,7 +3745,8 @@ let closure_module ~(given : inputs) (request : closure_request) =
   let open State.Syntax in
   let at = request.closure_loc in
   (* The callbacks' contracts have the types this closure's call gives the variables only
-     the function's contract names, as the generic predicates they apply need them. *)
+     the function's contract names, as the generic predicates they apply need them. The
+     caller's variables are named by identity, which the function's names cannot capture. *)
   let worker, request =
     let worker = request.closure_worker in
     let bindings =
@@ -3754,7 +3755,7 @@ let closure_module ~(given : inputs) (request : closure_request) =
           List.find_map (Polymorphic_functions.contract_only worker) ~f:(fun (name, v) ->
               Option.some_if
                 (Polymorphic_functions.same_variable v variable)
-                (name, Callback_lifting.pty_of_type ~at argument)))
+                (name, Callback_lifting.pty_of_type ~identity:true ~at argument)))
     in
     if List.is_empty bindings then (worker, request)
     else
