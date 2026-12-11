@@ -1679,6 +1679,7 @@ ident_rich:
 keyword_lident:
 | FOLD { mk_pid "fold" $loc }
 | UNFOLD { mk_pid "unfold" $loc }
+| COMMIT { mk_pid "commit" $loc }
 ;
 
 %inline callable_lident:

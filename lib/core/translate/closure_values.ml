@@ -118,7 +118,7 @@ let producers ~arity (structure : Typedtree.structure) =
               | _ -> false)
         and closure_type a =
           match Types.get_desc a with
-          | Tconstr _ -> true
+          | Tconstr _ -> not (Datatypes.wraps_function callee.exp_env a)
           | Tpoly (a, []) -> closure_type a
           | _ -> false
         in

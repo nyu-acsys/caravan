@@ -1029,10 +1029,12 @@ let run ?(family_plan = Generic_family_plan.empty) (scopes : Program_scopes.t)
         @ Proof_bindings.opaque_keys scoped_proofs
         @ List.map checked_resource_entries ~f:(fun (_, key, _, _) -> key)
         @ List.concat_map library_preds ~f:(fun (library, p, _) ->
-            [
-              library.Library_modules.source_name ^ "." ^ p.pred_name.pid_str;
-              library.library_name ^ "." ^ p.pred_name.pid_str;
-            ]);
+            if Option.is_some p.S.pred_body then []
+            else
+              [
+                library.Library_modules.source_name ^ "." ^ p.pred_name.pid_str;
+                library.library_name ^ "." ^ p.pred_name.pid_str;
+              ]);
     }
   in
   let spec_funcs =

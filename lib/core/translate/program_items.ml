@@ -507,9 +507,30 @@ let header_callee ~path ~scheme (contract : S.contract) =
     callee_variables = [];
   }
 
+(** A contract of [lib]'s value of type [scheme] declared in [environment] with its types,
+    and unless not [names] the library's own predicates, qualified, as callers read it. *)
+let for_callers ?(names = true) (source : Source.t) (lib : Library_modules.t) ~environment
+    ~scheme ~at =
+  let environment = Source.annotation_env source environment in
+  let variables = Signature_contract.named_variables scheme in
+  let pty (t : S.pty) =
+    match Source.ocaml_type ~variables ~closed:false environment ~at t with
+    | Ok typ -> Callback_lifting.pty_of_type ~at (Subst.type_expr lib.projection typ)
+    | Error _ -> t
+  in
+  let qualid : S.qualid -> S.qualid option = function
+    | Qid x
+      when names
+           && List.Assoc.mem lib.signature.signature_resources x.pid_str
+                ~equal:String.equal ->
+        Some (Qdot (Qid (S.mk_id ~loc:x.pid_loc lib.library_name), x))
+    | _ -> None
+  in
+  Callback_lifting.map_contract_types ~pty ~qualid
+
 (** The functions of [libraries] whose contracts have callback clauses, as callees: their
     parameters are named by their contracts' headers. *)
-let library_callees env (libraries : Library_modules.t list) =
+let library_callees (source : Source.t) (libraries : Library_modules.t list) =
   let* callees =
     all libraries ~f:(fun lib ->
         let* contracts = library_contracts lib in
@@ -518,7 +539,24 @@ let library_callees env (libraries : Library_modules.t list) =
                if List.is_empty contract.S.callbacks then None
                else
                  let path = Path.Pdot (lib.library_path, name) in
-                 let declaration = Env.find_value path env in
+                 let declaration = Env.find_value path source.env in
+                 let value =
+                   List.Assoc.find_exn lib.signature.signature_values name
+                     ~equal:String.equal
+                 in
+                 (* Lifted lambdas read its given predicates and callback clauses. *)
+                 let read =
+                   for_callers source lib ~environment:value.site.environment
+                     ~scheme:declaration.val_type ~at:value.declaration.val_loc
+                     {
+                       S.empty_contract with
+                       given = contract.S.given;
+                       callbacks = contract.callbacks;
+                     }
+                 in
+                 let contract =
+                   { contract with given = read.given; callbacks = read.callbacks }
+                 in
                  Some (header_callee ~path ~scheme:declaration.val_type contract))))
   in
   Ok (List.concat callees)
@@ -670,6 +708,23 @@ let lift_lambda ~source ~(outer : func) ~outer_bound annotations
               } )
         | None -> (callee, clause))
     | _ -> (callee, clause)
+  in
+  (* Type variables only the callee's contract names have the types the choices give. *)
+  let* written = Callback_lifting.written_choices annotations ~at:e.exp_loc in
+  let callee, clause =
+    match
+      Callback_lifting.choice_type_bindings
+        (Option.value_map callee.callee_contract ~default:[] ~f:(fun c -> c.S.given))
+        (Option.value_map written ~default:[] ~f:(fun c -> c.S.choices))
+    with
+    | [] -> (callee, clause)
+    | bindings ->
+        let instance =
+          Callback_lifting.map_contract_types
+            ~pty:(Callback_lifting.substitute_type bindings)
+        in
+        ( { callee with callee_contract = Option.map callee.callee_contract ~f:instance },
+          { clause with S.callback_contract = instance clause.S.callback_contract } )
   in
   let* choices =
     let arguments =
@@ -3167,6 +3222,18 @@ let callback_raising (callback : Polymorphic_functions.callback) =
     | `Exceptions keys -> State.Raises keys
     | `Any -> State.Raises_any)
 
+(** The arguments of a partial application's function: the [captured] ones it supplies,
+    and the callback's [explicit] ones at the positions [left_out], then after them. *)
+let interleave_left_out left_out captured explicit =
+  let rec go i captured explicit acc =
+    match (captured, explicit) with
+    | [], _ | _, [] -> List.rev_append acc (captured @ explicit)
+    | c :: cs, e :: es ->
+        if List.mem left_out i ~equal:Int.equal then go (i + 1) captured es (e :: acc)
+        else go (i + 1) cs explicit (c :: acc)
+  in
+  go 0 captured explicit []
+
 (** The name of the interface of the closure modules that [worker] takes. *)
 let callback_interface_name = Polymorphic_functions.closure_interface_name
 
@@ -3676,8 +3743,40 @@ let nested_adapter ~(given : inputs) ~at ~functor_path ~offset ~dictionaries
     and inherits the interface's contract. *)
 let closure_module ~(given : inputs) (request : closure_request) =
   let open State.Syntax in
-  let worker = request.closure_worker in
   let at = request.closure_loc in
+  (* The callbacks' contracts have the types this closure's call gives the variables only
+     the function's contract names, as the generic predicates they apply need them. *)
+  let worker, request =
+    let worker = request.closure_worker in
+    let bindings =
+      List.filter_map (List.zip_exn worker.scheme.variables request.closure_arguments)
+        ~f:(fun (variable, argument) ->
+          List.find_map (Polymorphic_functions.contract_only worker) ~f:(fun (name, v) ->
+              Option.some_if
+                (Polymorphic_functions.same_variable v variable)
+                (name, Callback_lifting.pty_of_type ~at argument)))
+    in
+    if List.is_empty bindings then (worker, request)
+    else
+      let instance (c : Polymorphic_functions.callback) =
+        {
+          c with
+          callback_contract =
+            Callback_lifting.map_contract_types
+              ~pty:(Callback_lifting.substitute_type bindings)
+              c.callback_contract;
+        }
+      in
+      let worker = { worker with callbacks = List.map worker.callbacks ~f:instance } in
+      ( worker,
+        {
+          request with
+          closure_worker = worker;
+          closure_lambdas =
+            List.map request.closure_lambdas ~f:(fun lambda ->
+                { lambda with lambda_callback = instance lambda.lambda_callback });
+        } )
+  in
   let l = loc at in
   let path = request.closure_namespace @ [ request.closure_name ] in
   let local member = String.concat ~sep:"." (path @ [ member ]) in
@@ -3979,8 +4078,8 @@ let closure_module ~(given : inputs) (request : closure_request) =
         let target_returns_value =
           Option.value_map
             (List.Assoc.find given.procedure_signatures lambda.lambda_procedure
-               ~equal:String.equal) ~default:true ~f:(fun signature ->
-              signature.procedure_returns_value)
+               ~equal:String.equal) ~default:lambda.lambda_returns_value
+            ~f:(fun signature -> signature.procedure_returns_value)
         in
         let returned =
           if prepared.prepared_returns_value && target_returns_value then [ var "r" ]
@@ -4047,7 +4146,10 @@ let closure_module ~(given : inputs) (request : closure_request) =
           | closure :: explicit ->
               {
                 prepared with
-                prepared_args = captured_values lambda closure @ explicit;
+                prepared_args =
+                  interleave_left_out lambda.lambda_left_out
+                    (captured_values lambda closure)
+                    explicit;
                 prepared_implicit =
                   List.filter prepared.prepared_implicit ~f:(fun p ->
                       (not (is_carried p || is_environment p)) && taken p);

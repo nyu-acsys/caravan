@@ -2323,7 +2323,7 @@ let check_logical_expression ?is_list ?type_variables env ~functions ~variables 
 
 (** Infer annotation variables through contract constraints without changing the native
     function's generalized variables. *)
-let infer_ghost_bindings ?(flexible = []) ?(auxiliary = 0) env ~at ~parameters ~variables
+let infer_ghost_bindings_with ~flexible ~auxiliary ~names env ~at ~parameters ~variables
     ~constraints declarations =
   let original_parameters = parameters in
   let original_variables = variables in
@@ -2342,9 +2342,15 @@ let infer_ghost_bindings ?(flexible = []) ?(auxiliary = 0) env ~at ~parameters ~
   in
   let parameters = List.map parameters ~f:project in
   let variables = List.map variables ~f:(fun (name, typ) -> (name, project typ)) in
+  (* [names] name anonymous parameters for the annotations. *)
   let named =
     List.filter_map parameters ~f:(fun typ ->
         match Types.get_desc typ with Tvar (Some name) -> Some (name, typ) | _ -> None)
+    @ List.filter_map names ~f:(fun (name, typ) ->
+        Option.map
+          (List.find parameters ~f:(Types.eq_type typ))
+          ~f:(fun parameter -> (name, project parameter)))
+    |> List.stable_dedup ~compare:(fun (left, _) (right, _) -> String.compare left right)
   in
   let rec free_variables (seen, found) typ =
     let id = Types.get_id typ in
@@ -2386,7 +2392,9 @@ let infer_ghost_bindings ?(flexible = []) ?(auxiliary = 0) env ~at ~parameters ~
         |> List.filter_map ~f:(fun typ ->
             match Types.get_desc typ with
             | Tvar (Some name) -> Some (name, typ)
-            | _ -> None)
+            | _ ->
+                List.find_map named ~f:(fun (name, variable) ->
+                    Option.some_if (Types.eq_type variable typ) (name, typ)))
         |> List.dedup_and_sort ~compare:(fun (left, _) (right, _) ->
             String.compare left right)
       in
@@ -2481,6 +2489,41 @@ let infer_ghost_bindings ?(flexible = []) ?(auxiliary = 0) env ~at ~parameters ~
             |> List.filter ~f:(fun (_, typ) -> resolved [ typ ]),
             List.zip_exn flexible solved_flexible )
 
+(** The type variable names of [t], without duplicates. *)
+let pty_variable_names (t : S.pty) =
+  let rec collect names (t : S.pty) =
+    match t with
+    | PTtyvar id -> id.S.pid_str :: names
+    | PTtyapp (_, arguments) | PTtuple arguments ->
+        List.fold arguments ~init:names ~f:collect
+    | PTarrow (a, b) -> collect (collect names a) b
+    | PTtyany | PTvariant _ -> names
+  in
+  List.dedup_and_sort (collect [] t) ~compare:String.compare
+
+(** The types of the ghost [declarations] that [constraints] determine, the type variables
+    their annotations name, and the solutions of [flexible]. An annotation's variable that
+    the constraints leave open names the anonymous parameter that [names] gives it, as
+    OCaml prints the function's type. *)
+let infer_ghost_bindings ?(flexible = []) ?(auxiliary = 0) ?(names = []) env ~at
+    ~parameters ~variables ~constraints declarations =
+  let infer names =
+    infer_ghost_bindings_with ~flexible ~auxiliary ~names env ~at ~parameters ~variables
+      ~constraints declarations
+  in
+  let* ((_, aliases, _) as inferred) = infer [] in
+  let written =
+    List.concat_map declarations ~f:(fun (_, t) -> pty_variable_names t)
+    |> List.dedup_and_sort ~compare:String.compare
+  in
+  let open_names =
+    List.filter names ~f:(fun (name, variable) ->
+        List.mem written name ~equal:String.equal
+        && (not (List.Assoc.mem aliases name ~equal:String.equal))
+        && not (List.exists aliases ~f:(fun (_, typ) -> Types.eq_type typ variable)))
+  in
+  if List.is_empty open_names then Ok inferred else infer open_names
+
 let check_logical_function env ~functions = function
   | S.Proof_function
       {
@@ -2521,6 +2564,13 @@ let value_path env q =
   try
     let path, _ = Env.find_value_by_name (longident q) env in
     Some (Env.normalize_value_path None env path)
+  with Stdlib.Not_found -> None
+
+(** The type of the value [q] in [env], if there is one. *)
+let value_type env q =
+  try
+    let _, value = Env.find_value_by_name (longident q) env in
+    Some value.Types.val_type
   with Stdlib.Not_found -> None
 
 let mutex_context_path env =

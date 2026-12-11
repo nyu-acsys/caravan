@@ -166,6 +166,12 @@ type closure_lambda = {
   lambda_forwarded : bool;
       (** A named function or partial application, called with the callback's arguments
           alone, its own implicit ones inferred. *)
+  lambda_returns_value : bool;
+      (** Whether the function a forwarded callback calls returns a value: its declared
+          result is not unit. *)
+  lambda_left_out : int list;
+      (** The positions, among a partial application's arguments, of those it leaves for
+          the callback's, as [~xt] in [Xt.swap a b]; none where they all follow. *)
   lambda_carried : string list;
       (** The carried names that the lifted lambda takes as its first implicit arguments.
       *)

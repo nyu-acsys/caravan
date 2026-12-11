@@ -242,11 +242,61 @@ let is_witness_declaration (decl : Typedtree.type_declaration) =
       && Result.is_ok (witness_of_declaration decl cds)
   | _ -> false
 
+(** The function type of [decl] if it is an unboxed record of one immutable function, as
+    Kcas's [{ tx : xt:'x Xt.t -> 'a }]: Caravan treats it as that function. *)
+let function_wrapper (decl : Typedtree.type_declaration) =
+  match decl.typ_kind with
+  | Ttype_record [ ({ ld_mutable = Immutable; _ } as ld) ]
+    when List.exists decl.typ_attributes ~f:(fun attribute ->
+             List.mem
+               [ "unboxed"; "ocaml.unboxed" ]
+               attribute.Parsetree.attr_name.txt ~equal:String.equal) -> begin
+      let typ =
+        match Types.get_desc ld.ld_type.ctyp_type with
+        | Tpoly (t, []) -> t
+        | _ -> ld.ld_type.ctyp_type
+      in
+      match Types.get_desc typ with Tarrow _ -> Some typ | _ -> None
+    end
+  | _ -> None
+
+(** Whether [typ] is a type that [function_wrapper] treats as its function. *)
+let wraps_function env (typ : Types.type_expr) =
+  match Types.get_desc typ with
+  | Tconstr (path, _, _) -> (
+      match Env.find_type path env with
+      | {
+       type_kind =
+         Type_record ([ { ld_mutable = Immutable; ld_type; _ } ], Record_unboxed _);
+       _;
+      } -> (
+          match Types.get_desc ld_type with
+          | Tarrow _ -> true
+          | Tpoly (t, []) -> (
+              match Types.get_desc t with Tarrow _ -> true | _ -> false)
+          | _ -> false)
+      | _ -> false
+      | exception Stdlib.Not_found -> false)
+  | _ -> false
+
 (** The data type that [decl] declares, if it is a variant type. A GADT witness declares
     its constructors as a data type without parameters, the witness's tags. *)
 let of_declaration (decl : Typedtree.type_declaration) : (t, Report.error) Result.t =
   let at = decl.typ_loc in
   match decl.typ_kind with
+  | Ttype_record _ when Option.is_some (function_wrapper decl) ->
+      Ok
+        {
+          list with
+          id = Some decl.typ_id;
+          paths = [];
+          module_name = String.capitalize decl.typ_name.txt;
+          ctors = [];
+          parameters =
+            List.map decl.typ_params ~f:(fun (parameter, _) -> parameter.ctyp_type);
+          alias = function_wrapper decl;
+          at;
+        }
   | Ttype_variant cds ->
       let indexed = List.exists cds ~f:(fun cd -> Option.is_some cd.Typedtree.cd_res) in
       let* gadt =
@@ -1263,6 +1313,7 @@ let find_variable (types : t list) variable =
 (** The environment type of the callback type [typ]: the one bound to this very type, or
     else the one environment type bound to equal types, as a copy of a signature has. *)
 let find_callback (types : t list) typ =
+  let original = typ in
   let typ = expand_aliases types typ in
   match Types.get_desc typ with
   | Tarrow _ -> begin
@@ -1272,7 +1323,16 @@ let find_callback (types : t list) typ =
             Option.exists data.callback ~f:(fun bound ->
                 equal (expand_aliases types bound)))
       in
-      match bound_to (fun bound -> Int.equal (Types.get_id bound) (Types.get_id typ)) with
+      (* An abbreviation expands to a fresh type each time, so its own node identifies it. *)
+      let same_node =
+        List.filter callbacks ~f:(fun data ->
+            Option.exists data.callback ~f:(fun bound ->
+                Int.equal (Types.get_id bound) (Types.get_id original)))
+      in
+      match
+        same_node
+        @ bound_to (fun bound -> Int.equal (Types.get_id bound) (Types.get_id typ))
+      with
       | data :: _ -> Some data
       | [] ->
           begin match

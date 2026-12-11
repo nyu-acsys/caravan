@@ -1312,6 +1312,13 @@ let run ?(family_plan = Generic_family_plan.empty) (scopes : Program_scopes.t) :
         let* procedure_inputs, procedure_outputs, procedure_variables, _ =
           Procedures.ghost_signature ~types ~parameters:procedure_parameters f
         in
+        (* Annotations name the others as OCaml prints the function's type. *)
+        let procedure_variables =
+          procedure_variables
+          @ Procedures.printed_variable_names f.scheme_type procedure_parameters
+          |> List.stable_dedup ~compare:(fun (left, _) (right, _) ->
+              String.compare left right)
+        in
         Ok
           ( proc_name f,
             {
@@ -2254,11 +2261,6 @@ let run ?(family_plan = Generic_family_plan.empty) (scopes : Program_scopes.t) :
         all lib.signature.signature_resources ~f:(fun (_, resource) ->
             let p = resource.Module_inventory.declaration in
             let at = p.S.pred_name.pid_loc in
-            let* () =
-              match p.pred_body with
-              | Some _ -> unsupported at "A predicate of a library with a definition"
-              | None -> Ok ()
-            in
             let environment = Source.annotation_env source resource.site.environment in
             let* types =
               Source.ocaml_types environment ~at (List.map p.pred_params ~f:snd)
@@ -2559,6 +2561,39 @@ let run ?(family_plan = Generic_family_plan.empty) (scopes : Program_scopes.t) :
                 ~environment:(Source.annotation_env source entry.site.environment)
                 parameters
             in
+            (* Callers read its given predicates and callback clauses. *)
+            let qualified =
+              Program_items.for_callers source lib ~environment:entry.site.environment
+                ~scheme:declaration.val_type ~at:value.val_loc
+            in
+            let given_predicates =
+              (qualified
+                 {
+                   S.empty_contract with
+                   given = Option.value_map contract ~default:[] ~f:(fun c -> c.S.given);
+                 })
+                .given
+            in
+            let callbacks =
+              List.map callbacks ~f:(fun (c : Polymorphic_functions.callback) ->
+                  { c with callback_contract = qualified c.callback_contract })
+            in
+            (* Type variables only its contract names are its worker's last ones, which
+               each call instantiates from its choices. *)
+            let contract_variables =
+              let named = Signature_contract.named_variables value.val_val.val_type in
+              Option.value_map contract ~default:[]
+                ~f:Callback_lifting.type_variable_names
+              |> List.filter ~f:(fun name ->
+                  not (List.Assoc.mem named name ~equal:String.equal))
+              |> List.map ~f:(fun name -> (name, Btype.newgenvar ~name ()))
+            in
+            let scheme =
+              {
+                scheme with
+                variables = scheme.variables @ List.map contract_variables ~f:snd;
+              }
+            in
             if List.is_empty scheme.variables && List.is_empty callbacks then Ok None
             else
               Ok
@@ -2571,9 +2606,8 @@ let run ?(family_plan = Generic_family_plan.empty) (scopes : Program_scopes.t) :
                        restriction = None;
                        witness = None;
                        callbacks;
-                       given_predicates =
-                         Option.value_map contract ~default:[] ~f:(fun c -> c.S.given);
-                       contract_variables = [];
+                       given_predicates;
+                       contract_variables;
                        carried = Polymorphic_functions.fresh_carried ();
                        carries = Option.exists contract ~f:Callback_lifting.names_carried;
                        implicit_defaults =

@@ -421,7 +421,7 @@ let run (source : Source.t) : (t, error) Result.t =
                              else f))))
   in
   let* callees =
-    Result.map (library_callees source.env libraries) ~f:(fun library -> (funcs, library))
+    Result.map (library_callees source libraries) ~f:(fun library -> (funcs, library))
   in
   let* callees =
     let funcs, library = callees in

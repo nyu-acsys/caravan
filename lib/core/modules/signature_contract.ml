@@ -874,10 +874,27 @@ let lowerable ?(value_paths = Path_bindings.empty) source
       "A signature contract whose names have a different implementation scope"
   in
   let variables = named_variables view.declaration.val_val.val_type in
+  (* A variable only the contract names stands for the same type in both scopes. *)
+  let rec contract_only names : S.pty -> string list = function
+    | PTtyvar id when not (List.Assoc.mem variables id.S.pid_str ~equal:String.equal) ->
+        id.pid_str :: names
+    | PTtyapp (_, arguments) | PTtuple arguments ->
+        List.fold arguments ~init:names ~f:contract_only
+    | PTarrow (a, b) -> contract_only (contract_only names a) b
+    | PTtyvar _ | PTtyany | PTvariant _ -> names
+  in
   let check_type at typ =
+    let variables =
+      List.map
+        (List.dedup_and_sort (contract_only [] typ) ~compare:String.compare)
+        ~f:(fun name -> (name, Btype.newgenvar ~name ()))
+      @ variables
+    in
     let* declared = Source.ocaml_type ~variables ~closed:false original ~at typ in
     let declared = Subst.type_expr view.substitution declared in
     let* implemented = Source.ocaml_type ~variables ~closed:false environment ~at typ in
+    (* The signature's own names, where the implementation scope is the signature. *)
+    let implemented = Subst.type_expr view.substitution implemented in
     let* equal =
       compiler ~at (fun () ->
           Ctype.is_equal environment false [ declared ] [ implemented ])

@@ -43,8 +43,8 @@ let named_parameters (choice : S.callback_choice) =
   in
   { choice with choice_params = params; choice_body = body }
 
-(** The choices of the call at [at], if a proof outline makes them. *)
-let choices (annotations : Annotation.t list) ~(at : Location.t) =
+(** The choices of the call at [at] as written, if a proof outline makes them. *)
+let written_choices (annotations : Annotation.t list) ~(at : Location.t) =
   let at_call (a : Annotation.t) =
     Poly.equal (Annotation.kind a) Annotation.Choices
     && Option.exists a.outline ~f:(fun outline ->
@@ -52,10 +52,16 @@ let choices (annotations : Annotation.t list) ~(at : Location.t) =
   in
   match List.filter annotations ~f:at_call with
   | [] -> Ok None
-  | [ a ] ->
-      Result.map (Annotation.callback_choices a) ~f:(fun choices ->
-          Some { choices with choices = List.map choices.choices ~f:named_parameters })
+  | [ a ] -> Result.map (Annotation.callback_choices a) ~f:Option.some
   | _ :: a :: _ -> Error (Report.error Type a.loc "A call has at most one set of choices")
+
+(** The choices of the call at [at], if a proof outline makes them. *)
+let choices (annotations : Annotation.t list) ~(at : Location.t) =
+  Result.map
+    (written_choices annotations ~at)
+    ~f:
+      (Option.map ~f:(fun (choices : S.callback_choices) ->
+           { choices with choices = List.map choices.choices ~f:named_parameters }))
 
 (** The prefix of the hidden given predicate of a callback clause that names fields of the
     function's parameters, which states that those parameters are the variables a call
@@ -227,7 +233,7 @@ let rec pty_of_type ~at (typ : Types.type_expr) : S.pty =
   | _ -> PTtyany
 
 (** [contract] with [pty] applied to the types it declares and [qualid] replacing the
-    qualified names it gives values. *)
+    names it gives values. *)
 let rec map_contract_types ~pty ?(qualid = fun _ -> None) (contract : S.contract) =
   let term =
     S.map_term (fun (t : S.term) ->
@@ -243,7 +249,7 @@ let rec map_contract_types ~pty ?(qualid = fun _ -> None) (contract : S.contract
                     body );
             }
         | Tcast (inner, ty) -> { t with term_desc = Tcast (inner, pty ty) }
-        | Tvar (Qdot _ as q) -> (
+        | Tvar q -> (
             match qualid q with Some q -> { t with term_desc = Tvar q } | None -> t)
         | _ -> t)
   in
@@ -281,6 +287,26 @@ let rec map_contract_types ~pty ?(qualid = fun _ -> None) (contract : S.contract
             S.callback_contract = map_contract_types ~pty ~qualid c.S.callback_contract;
           });
   }
+
+(** The names of the type variables that [contract]'s annotations use, without duplicates.
+*)
+let type_variable_names (contract : S.contract) =
+  let names = ref [] in
+  let rec collect (t : S.pty) =
+    match t with
+    | PTtyvar id -> names := id.S.pid_str :: !names
+    | PTtyapp (_, arguments) | PTtuple arguments -> List.iter arguments ~f:collect
+    | PTarrow (a, b) ->
+        collect a;
+        collect b
+    | PTtyany | PTvariant _ -> ()
+  in
+  let (_ : S.contract) =
+    map_contract_types contract ~pty:(fun t ->
+        collect t;
+        t)
+  in
+  List.dedup_and_sort !names ~compare:String.compare
 
 (** [contract], of a member of a functor application whose parameters [bindings] give, at
     the application: a type whose path starts at a parameter, by name as in
@@ -485,6 +511,41 @@ let rec substitute_type bindings (pty : S.pty) : S.pty =
   | PTtuple components -> PTtuple (List.map components ~f:(substitute_type bindings))
   | PTarrow (a, b) -> PTarrow (substitute_type bindings a, substitute_type bindings b)
   | PTtyany | PTvariant _ -> pty
+
+(** The types that the choices [written] at a call give the type variables of the given
+    predicates [given], by the types that annotate their parameters. *)
+let choice_type_bindings (given : S.given list) (written : S.callback_choice list) =
+  let rec bind bindings (declared : S.pty) (actual : S.pty) =
+    match (declared, actual) with
+    | PTtyvar id, _ ->
+        if List.Assoc.mem bindings id.S.pid_str ~equal:String.equal then bindings
+        else (id.pid_str, actual) :: bindings
+    | PTtyapp (_, xs), PTtyapp (_, ys) | PTtuple xs, PTtuple ys -> (
+        match List.zip xs ys with
+        | Ok pairs -> List.fold pairs ~init:bindings ~f:(fun b (x, y) -> bind b x y)
+        | Unequal_lengths -> bindings)
+    | PTarrow (a, b), PTarrow (a', b') -> bind (bind bindings a a') b b'
+    | _ -> bindings
+  in
+  List.fold given ~init:[] ~f:(fun bindings (g : S.given) ->
+      match
+        List.find written ~f:(fun c ->
+            String.equal c.S.choice_name.pid_str g.given_name.pid_str)
+      with
+      | None -> bindings
+      | Some choice ->
+          let count =
+            Int.min (List.length g.given_params) (List.length choice.choice_params)
+          in
+          List.fold
+            (List.zip_exn
+               (List.take g.given_params count)
+               (List.take choice.choice_params count))
+            ~init:bindings
+            ~f:(fun bindings ((_, declared), (pattern : S.pat)) ->
+              match pattern.pat_desc with
+              | Pcast (_, actual) -> bind bindings declared actual
+              | _ -> bindings))
 
 (** [contract] with the type variables that [variables] name renamed to the names their
     types have, as [pty_of_type] gives them. *)

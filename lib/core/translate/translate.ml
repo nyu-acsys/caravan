@@ -1102,10 +1102,17 @@ let program_with_diagnostics ?(history = History.default) ?scopes (source : Sour
     |> List.dedup_and_sort ~compare:(fun left right ->
         String.compare (callable_name left) (callable_name right))
   in
+  (* A function's worker also owns the interface of its closure modules. *)
   let owns worker namespace =
-    List.is_prefix namespace
-      ~prefix:(String.split (callable_name worker) ~on:'.')
-      ~equal:String.equal
+    let owned name =
+      List.is_prefix namespace ~prefix:(String.split name ~on:'.') ~equal:String.equal
+    in
+    owned (callable_name worker)
+    ||
+    match worker with
+    | Runtime_worker worker when not (List.is_empty worker.callbacks) ->
+        owned (Polymorphic_functions.closure_interface_name worker)
+    | Runtime_worker _ | Proof_worker _ -> false
   in
   let targets worker =
     List.filter_map state.tables.function_instances ~f:(fun instance ->

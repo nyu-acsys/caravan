@@ -1,0 +1,38 @@
+module Swap = Ghost.AU (struct let operation = swap end)
+
+(* The choice's annotation gives [commit] the type of its locations' contents. *)
+proof swap a b =
+  at (Txn.commit { tx = (fun ~xt -> Txn.swap ~xt a b) })
+    given footprint (ls : int Txn.loc list) = (ls === a :: b :: [])
+    given post before after r =
+      (match before with x :: y :: [] -> after === y :: x :: [] | _ -> false);
+  at (Txn.swap ~xt a b) (fun step ->
+    unfold Txn.logs xt ls;
+    unfold Txn.logs xt (b :: [] : int Txn.loc list);
+    unfold Txn.logs xt ([] : int Txn.loc list);
+    let result = step () in
+    result);
+  at (fun ~xt -> Txn.swap ~xt a b) on return (
+    fold Txn.logs xt ([] : int Txn.loc list) [] [];
+    fold Txn.logs xt (b :: [] : int Txn.loc list)
+      (match bs with _ :: t -> t | [] -> [])
+      (match bs with h :: _ -> h :: [] | [] -> []);
+    fold Txn.logs xt ls bs (match bs with p :: q :: [] -> q :: p :: [] | _ -> []));
+  at (Txn.commit { tx = (fun ~xt -> Txn.swap ~xt a b) }) (fun invoke ->
+    let token = Swap.bind () in
+    Swap.delegate token invoke ())
+
+module Exchange = Ghost.AU (struct let operation = exchange end)
+
+(* The choice's body gives [commit] that type, and ['a] names the one OCaml prints for
+   [exchange]'s. *)
+proof result = atomic exchange a b [x [@implicit] : 'a] [y [@implicit] : 'a]
+  atomic requires (Txn.locs (a :: b :: [] : 'a Txn.loc list) (x :: y :: []))
+  atomic ensures (Txn.locs (a :: b :: [] : 'a Txn.loc list) (y :: x :: [])) =
+  at (Txn.commit { tx = Txn.swap_logged a b })
+    given footprint ls = (ls === a :: b :: [])
+    given post before after r =
+      (after === (match before with p :: q :: [] -> q :: p :: [] | _ -> before));
+  at (Txn.commit { tx = Txn.swap_logged a b }) (fun invoke ->
+    let token = Exchange.bind () in
+    Exchange.delegate token invoke ())

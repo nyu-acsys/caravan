@@ -261,6 +261,42 @@ let declared_type_variables ~types ~parameters (f : func) =
         | Ok [] | Error _ -> None)
   |> Option.value ~default:[]
 
+(** The names that OCaml prints for the anonymous type variables of [typ] that are among
+    [parameters]: in order of occurrence, from ['a] on, skipping names [typ] uses. *)
+let printed_variable_names typ parameters =
+  let rec occurrences (seen, found) typ =
+    let id = Types.get_id typ in
+    if Set.mem seen id then (seen, found)
+    else
+      let seen = Set.add seen id in
+      match Types.get_desc typ with
+      | Tvar _ | Tunivar _ -> (seen, typ :: found)
+      | _ -> Btype.fold_type_expr occurrences (seen, found) typ
+  in
+  let variables = List.rev (snd (occurrences (Set.empty (module Int), []) typ)) in
+  let taken =
+    List.filter_map variables ~f:(fun variable ->
+        match Types.get_desc variable with Tvar name | Tunivar name -> name | _ -> None)
+  in
+  let name i =
+    let letter = String.of_char (Char.of_int_exn (Char.to_int 'a' + (i % 26))) in
+    if i < 26 then letter else letter ^ Int.to_string (i / 26)
+  in
+  let rec fresh i =
+    if List.mem taken (name i) ~equal:String.equal then fresh (i + 1) else (name i, i + 1)
+  in
+  let _, named =
+    List.fold variables ~init:(0, []) ~f:(fun (i, named) variable ->
+        match Types.get_desc variable with
+        | Tvar None | Tunivar None ->
+            let name, i = fresh i in
+            (i, (name, variable) :: named)
+        | _ -> (i, named))
+  in
+  List.rev named
+  |> List.filter ~f:(fun (_, variable) ->
+      List.exists parameters ~f:(Types.eq_type variable))
+
 (** Ghost header variables are inferred from the native signature and checked contract
     expressions, independently of the compiler's choice of variable names. *)
 let infer_contract_types ?(flexible = []) ?(bound = []) ?(terms = []) ?auxiliary ~types
@@ -375,8 +411,10 @@ let infer_contract_types ?(flexible = []) ?(bound = []) ?(terms = []) ?auxiliary
     |> List.map ~f:(fun name -> (name, Ctype.newvar ()))
   in
   let* declarations, variables, specialization =
-    Source.infer_ghost_bindings ~flexible ?auxiliary f.environment ~at:f.loc ~parameters
-      ~variables:(variables @ witnesses) ~constraints declarations
+    Source.infer_ghost_bindings ~flexible ?auxiliary
+      ~names:(printed_variable_names f.scheme_type parameters)
+      f.environment ~at:f.loc ~parameters ~variables:(variables @ witnesses) ~constraints
+      declarations
   in
   let body_type = body_type_projection ~parameters f in
   let variables =
@@ -827,7 +865,7 @@ and pattern_definitions env (f : func) =
   State.fold (List.concat_map requires ~f:conjuncts) ~init:env ~f:define
 
 (** The named type variables an implicit parameter's annotation may use: those of [f]'s
-    worker and of its declarations. *)
+    procedure, its worker and its declarations. *)
 and implicit_type_variables env (f : func) =
   let worker =
     Option.value_map env.ctx.given.current_polymorphic ~default:[] ~f:(fun worker ->
@@ -835,7 +873,9 @@ and implicit_type_variables env (f : func) =
             (Polymorphic_functions.variable_name typ, typ))
         @ worker.contract_variables)
   in
-  worker @ declared_type_variables ~types:env.data ~parameters:[] f
+  source_type_variables env.ctx.given
+  @ worker
+  @ declared_type_variables ~types:env.data ~parameters:[] f
 
 (** The names free in the preconditions of [f], and its declared implicit parameters, that
     [env] does not bind: implicit ghost parameters, as [n] in [requires own c.count n],
@@ -3252,6 +3292,16 @@ let without_partial_bindings (structure : Typedtree.structure) =
   let mapper = { Tast_mapper.default with expr } in
   mapper.structure mapper structure
 
+(** Whether [label] is the one field of an unboxed record of a function. *)
+let function_wrapper_label (label : Data_types.label_description) =
+  match (label.lbl_repres, label.lbl_all) with
+  | Record_unboxed _, [| _ |] -> (
+      match Types.get_desc label.lbl_arg with
+      | Tarrow _ -> true
+      | Tpoly (t, _) -> ( match Types.get_desc t with Tarrow _ -> true | _ -> false)
+      | _ -> false)
+  | _ -> false
+
 (** [structure] with the applications by [@@] and [|>] written out, as [f x] for [f @@ x]
     and [x |> f]. *)
 let without_application_operators (structure : Typedtree.structure) =
@@ -3276,6 +3326,12 @@ let without_application_operators (structure : Typedtree.structure) =
     | Texp_apply ({ exp_desc = Texp_apply (f, inner); _ }, outer)
       when complete inner && complete outer ->
         { e with exp_desc = Texp_apply (f, inner @ outer) }
+    (* An unboxed record of one function is that function, as Kcas's [{ tx = f }]. *)
+    | Texp_record
+        { fields = [| (label, Overridden (_, f)) |]; extended_expression = None; _ }
+      when function_wrapper_label label ->
+        f
+    | Texp_field (r, _, label) when function_wrapper_label label -> r
     | _ -> e
   in
   let mapper = { Tast_mapper.default with expr } in

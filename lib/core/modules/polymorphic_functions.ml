@@ -197,6 +197,14 @@ let all_variables typ =
   let _, variables = visit (Set.empty (module Int), []) typ in
   List.rev variables
 
+(** The variables of [worker] that only its function's contract names, not its type: a
+    call takes their types from its choices. *)
+let contract_only worker =
+  let in_type = all_variables worker.scheme.typ in
+  List.filter worker.contract_variables ~f:(fun (_, variable) ->
+      List.mem worker.scheme.variables variable ~equal:same_variable
+      && not (List.mem in_type variable ~equal:same_variable))
+
 (** Projection selects dictionary-bearing arguments without changing source schemes. *)
 let discover ?(excluded = []) ?(quantified = []) ?(additional = []) ?(expand = Fn.id)
     ?(project = source_arguments) ~at typ =

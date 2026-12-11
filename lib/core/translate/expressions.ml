@@ -138,6 +138,162 @@ let occurrence_type (e : Typedtree.expression) id =
   iterator.expr iterator e;
   !found
 
+(** [arguments], the type arguments of the call of [worker] at [at], with those of the
+    variables only its contract names taken from the call's choices: the types that
+    annotate their parameters, as [given footprint (ls : int Loc.t list) = ...]. *)
+let contract_variable_arguments (given : inputs) ~env ~at
+    (worker : Polymorphic_functions.t) arguments =
+  let worker =
+    { worker with contract_variables = Polymorphic_functions.contract_only worker }
+  in
+  if List.is_empty worker.contract_variables then Ok arguments
+  else
+    Result.bind (Callback_lifting.written_choices given.annotations ~at)
+      ~f:(fun written ->
+        let choices = Option.value_map written ~default:[] ~f:(fun c -> c.S.choices) in
+        let caller = Translate_context.annotation_variables given in
+        let rec bind bindings (declared : Types.type_expr) (actual : Types.type_expr) =
+          match (Types.get_desc declared, Types.get_desc actual) with
+          | (Tvar _ | Tunivar _), _ -> (
+              match
+                List.find worker.contract_variables ~f:(fun (_, variable) ->
+                    Polymorphic_functions.same_variable variable declared)
+              with
+              | Some (name, _) when not (List.Assoc.mem bindings name ~equal:String.equal)
+                ->
+                  (name, actual) :: bindings
+              | _ -> bindings)
+          | Tconstr (p, xs, _), Tconstr (q, ys, _)
+            when Path.same p q && List.length xs = List.length ys ->
+              List.fold2_exn xs ys ~init:bindings ~f:bind
+          | Ttuple xs, Ttuple ys when List.length xs = List.length ys ->
+              List.fold2_exn xs ys ~init:bindings ~f:(fun bindings (_, x) (_, y) ->
+                  bind bindings x y)
+          | Tarrow (_, a, b, _), Tarrow (_, a', b', _) -> bind (bind bindings a a') b b'
+          | _ -> bindings
+        in
+        let declared_type (declared, at) =
+          Source.ocaml_type ~variables:worker.contract_variables ~closed:false given.env
+            ~at declared
+        in
+        (* A parameter's annotation, or else the type its choice's body gives it at the
+           call. *)
+        let choice_types (choice : S.callback_choice) =
+          let parameter (pattern : S.pat) =
+            match pattern.pat_desc with
+            | Pcast (_, actual) ->
+                Result.map
+                  (Source.ocaml_type ~variables:caller given.env ~at:pattern.pat_loc
+                     actual)
+                  ~f:Option.some
+            | _ -> Ok None
+          in
+          Result.bind
+            (Result.all (List.map choice.choice_params ~f:parameter))
+            ~f:(fun written ->
+              if List.for_all written ~f:Option.is_some then
+                Ok (List.filter_map written ~f:Fn.id)
+              else
+                let types =
+                  List.map written ~f:(fun t ->
+                      Option.value_or_thunk t ~default:Ctype.newvar)
+                in
+                let variables =
+                  List.concat
+                    (List.map2_exn choice.choice_params types ~f:(fun pattern typ ->
+                         match pattern.pat_desc with
+                         | Pid id | Pcast ({ pat_desc = Pid id; _ }, _) ->
+                             [ (id.S.pid_str, typ) ]
+                         | _ -> []))
+                in
+                (* The body's other names are values in scope at the call. *)
+                let locals =
+                  S.term_names choice.choice_body
+                  |> List.dedup_and_sort ~compare:String.compare
+                  |> List.filter ~f:(fun x ->
+                      not (List.Assoc.mem variables x ~equal:String.equal))
+                  |> List.filter_map ~f:(fun x ->
+                      Option.map
+                        (Source.value_type env (Qid (S.mk_id ~loc:at x)))
+                        ~f:(fun typ -> (x, typ)))
+                in
+                (* The parameters' types are those of [let _ = body in (x, ...)]. *)
+                let value (x, _) = S.mk_term (Tvar (Qid (S.mk_id ~loc:at x))) at in
+                let result =
+                  match variables with
+                  | [ x ] -> value x
+                  | xs -> S.mk_term (Ttuple (List.map xs ~f:value)) at
+                in
+                let term =
+                  S.mk_term
+                    (Tlet
+                       ({ S.pat_desc = Pwild; pat_loc = at }, choice.choice_body, result))
+                    at
+                in
+                let inferred =
+                  Result.bind
+                    (Source.infer_logical_expression given.env ~functions:[]
+                       ~variables:(variables @ locals) term)
+                    ~f:(fun typ ->
+                      match (variables, Types.get_desc typ) with
+                      | [ _ ], _ -> Ok [ typ ]
+                      | _, Ttuple fields when List.length fields = List.length variables
+                        ->
+                          Ok (List.map fields ~f:snd)
+                      | _ -> error at "Expected the types of a choice's parameters")
+                in
+                match inferred with
+                | Ok inferred when List.length inferred = List.length types -> Ok inferred
+                | Ok _ | Error _ -> Ok (List.filter_map written ~f:Fn.id))
+        in
+        let annotated (declaration : S.given) =
+          match
+            List.find choices ~f:(fun c ->
+                String.equal c.S.choice_name.pid_str declaration.given_name.pid_str)
+          with
+          | None -> Ok []
+          | Some choice
+            when List.length choice.choice_params <> List.length declaration.given_params
+            ->
+              Ok []
+          | Some choice ->
+              Result.bind (choice_types choice) ~f:(fun actuals ->
+                  if List.length actuals <> List.length declaration.given_params then
+                    Ok []
+                  else
+                    List.map2_exn declaration.given_params actuals
+                      ~f:(fun (_, declared) actual ->
+                        Result.map
+                          (declared_type (declared, choice.choice_name.pid_loc))
+                          ~f:(fun declared -> (declared, actual)))
+                    |> Result.all)
+        in
+        Result.bind
+          (Result.all (List.map worker.given_predicates ~f:annotated))
+          ~f:(fun pairs ->
+            let bindings =
+              List.fold (List.concat pairs) ~init:[]
+                ~f:(fun bindings (declared, actual) -> bind bindings declared actual)
+            in
+            List.zip_exn worker.scheme.variables arguments
+            |> List.map ~f:(fun (variable, argument) ->
+                match
+                  List.find worker.contract_variables ~f:(fun (_, v) ->
+                      Polymorphic_functions.same_variable v variable)
+                with
+                | None -> Ok argument
+                | Some (name, _) -> (
+                    match List.Assoc.find bindings name ~equal:String.equal with
+                    | Some typ -> Ok typ
+                    | None ->
+                        error at
+                          (Printf.sprintf
+                             "This call needs the type that '%s stands for: no choice's \
+                              parameter has it, by an annotation, as given p (x : t) = \
+                              ..., or by the choice's body"
+                             name)))
+            |> Result.all))
+
 (** The statements evaluating [e], and the value of [e] after them; [tail] if the value is
     the function's result. *)
 let rec expr ?(tail = false) ?(continue_state = false) ?(keep_scope = false)
@@ -2419,7 +2575,7 @@ and closure_application ?callback ctx (e : Typedtree.expression) path
           | Some _ | None -> State.return []
         in
         (* A lambda is lifted; a named function or partial application is called. *)
-        let* procedure, captured, forwarded =
+        let* procedure, captured, forwarded, left_out =
           match argument.exp_desc with
           | Texp_function _ ->
               let+ procedure =
@@ -2433,29 +2589,35 @@ and closure_application ?callback ctx (e : Typedtree.expression) path
                   (List.Assoc.find ctx.given.lifted procedure ~equal:String.equal)
                   ~default:(0, [], None)
               in
-              (procedure, captured, false)
+              (procedure, captured, false, [])
           | Texp_ident _ when Option.is_some (function_of argument) ->
               let _, procedure = Option.value_exn (function_of argument) in
-              State.return (procedure, [], true)
+              State.return (procedure, [], true, [])
           | Texp_apply (target, supplied) when Option.is_some (function_of target) ->
               let _, procedure = Option.value_exn (function_of target) in
               let* supplied =
                 State.all supplied ~f:(fun (_, argument) ->
                     match argument with
                     | Typedtree.Arg { exp_desc = Texp_ident (Path.Pident id, _, _); _ } ->
-                        State.return id
+                        State.return (Some id)
+                    | Omitted () -> State.return None
                     | _ ->
                         State.of_result
                           (unsupported at
                              "A partial application for a callback whose arguments are \
                               not variables"))
               in
-              State.return (procedure, supplied, true)
+              (* The arguments it leaves out are the callback's. *)
+              let left_out =
+                List.filter_mapi supplied ~f:(fun i id ->
+                    Option.some_if (Option.is_none id) i)
+              in
+              State.return (procedure, List.filter_opt supplied, true, left_out)
           | Texp_ident ((Path.Pident id as forwarded), _, _)
             when Option.is_some (callback_call ctx forwarded) ->
               (* The worker's own callback: its closure is the environment. *)
               let procedure, _ = Option.value_exn (callback_call ctx forwarded) in
-              State.return (procedure, [ id ], true)
+              State.return (procedure, [ id ], true, [])
           | _ ->
               State.of_result
                 (unsupported argument.exp_loc
@@ -2523,6 +2685,23 @@ and closure_application ?callback ctx (e : Typedtree.expression) path
               lambda_target = target;
               lambda_captured = captured;
               lambda_forwarded = forwarded;
+              lambda_left_out = left_out;
+              lambda_returns_value =
+                (let declared =
+                   match argument.exp_desc with
+                   | Texp_ident (_, _, declaration)
+                   | Texp_apply ({ exp_desc = Texp_ident (_, _, declaration); _ }, _) ->
+                       Some declaration.val_type
+                   | _ -> None
+                 in
+                 let rec result (t : Types.type_expr) =
+                   match Types.get_desc (Datatypes.expand ctx.given.types t) with
+                   | Tarrow (_, _, r, _) -> result r
+                   | Tpoly (t, []) -> result t
+                   | _ -> t
+                 in
+                 Option.value_map declared ~default:true ~f:(fun t ->
+                     not (Translate_context.is_unit (result t))));
               lambda_worker = target_worker;
               lambda_dictionaries = worker_dictionaries;
               lambda_carried =
@@ -2541,6 +2720,10 @@ and closure_application ?callback ctx (e : Typedtree.expression) path
            ~expand:(Datatypes.expand ctx.given.types)
            ~project:(Datatypes.representation_arguments ctx.given.types)
            ~at worker ~declaration:declaration.val_type ~occurrence)
+  in
+  let* arguments =
+    State.of_result
+      (contract_variable_arguments ctx.given ~env:e.exp_env ~at worker arguments)
   in
   let* dictionaries = State.dictionaries_given ctx.given ~at arguments in
   let namespace = ctx.given.primitive_namespace in
