@@ -2998,9 +2998,18 @@ and call ?actual_target ?type_instance ?universal ?(supplied = []) ?(trailing = 
           (access_captures_outcome annotation ~outputs:(List.length outputs))
     | _ -> State.return false
   in
+  (* A step's proof may open an update before the call, so the call's held locks are
+     taken before the proof. *)
+  let* execution =
+    match annotation with
+    | Some _ ->
+        let+ execution = call_execution ~callback ctx e f in
+        Some execution
+    | None -> State.return None
+  in
   let run explicit =
-    call_prepared ?actual_target ?universal ~trailing ~callback ctx e f ocaml_args args
-      ~explicit ~capture_outcome ~returns_value ~raw_result:raw.result
+    call_prepared ?actual_target ?universal ?execution ~trailing ~callback ctx e f
+      ocaml_args args ~explicit ~capture_outcome ~returns_value ~raw_result:raw.result
       ~signature_outputs:outputs
   in
   match annotation with
@@ -3043,11 +3052,29 @@ and call ?actual_target ?type_instance ?universal ?(supplied = []) ?(trailing = 
             (List.map outputs ~f:snd @ if capture_outcome then [ outcome_type ] else [])
           (fun values -> run (Some values))
       in
-      (arguments @ statements, value)
+      let held = Option.value_map execution ~default:[] ~f:fst in
+      (arguments @ held @ statements, value)
 
-and call_prepared ?actual_target ?universal ?(trailing = []) ?(callback = false) ctx
-    (e : Typedtree.expression) f ocaml_args args ~explicit ~capture_outcome ~returns_value
-    ~raw_result ~signature_outputs =
+(** The statements that take the execution context a call of [f] is passed, and its
+    arguments. *)
+and call_execution ?(callback = false) ctx (e : Typedtree.expression) f =
+  (* A callback's procedure runs in the caller's thread, as its interface declares. *)
+  let tracked =
+    callback
+    ||
+    match List.Assoc.find ctx.given.procedure_signatures f ~equal:String.equal with
+    | Some signature -> signature.procedure_execution
+    | None ->
+        List.exists ctx.given.functions.entries ~f:(fun (_, target) ->
+            String.equal target f)
+  in
+  if execution_enabled ctx.given && tracked then
+    State.execution_arguments ctx ~at:e.exp_loc
+  else State.return ([], [])
+
+and call_prepared ?actual_target ?universal ?execution ?(trailing = [])
+    ?(callback = false) ctx (e : Typedtree.expression) f ocaml_args args ~explicit
+    ~capture_outcome ~returns_value ~raw_result ~signature_outputs =
   let l = loc e.exp_loc in
   let stmts = [] in
   (* A lifted local function takes the parameters of the function it continues first. *)
@@ -3145,19 +3172,9 @@ and call_prepared ?actual_target ?universal ?(trailing = []) ?(callback = false)
   (* A library's procedure is qualified by its module, as [Backoff.once]. *)
   let callee_name = qualified_name ~loc:l (Option.value actual_target ~default:f) in
   let* execution_statements, execution_arguments =
-    (* A callback's procedure runs in the caller's thread, as its interface declares. *)
-    let tracked =
-      callback
-      ||
-      match List.Assoc.find ctx.given.procedure_signatures f ~equal:String.equal with
-      | Some signature -> signature.procedure_execution
-      | None ->
-          List.exists ctx.given.functions.entries ~f:(fun (_, target) ->
-              String.equal target f)
-    in
-    if execution_enabled ctx.given && tracked then
-      State.execution_arguments ctx ~at:e.exp_loc
-    else State.return ([], [])
+    match execution with
+    | Some (_, arguments) -> State.return ([], arguments)
+    | None -> call_execution ~callback ctx e f
   in
   let stmts = stmts @ execution_statements in
   (* Implicit arguments, named at the call or not, follow the execution context. *)

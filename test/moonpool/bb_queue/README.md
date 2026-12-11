@@ -21,7 +21,9 @@ elements seen so far, until the queue is closed and empty.
 
 `to_gen` and `to_seq` return closures without effects before them, so their contracts
 are written for the full applications `to_gen self ()` and `to_seq self ()`: each pops
-the first element, or returns `None` or `Seq.Nil` from a closed, empty queue. The tail of
+the first element, or returns `None` or `Seq.Nil` from a closed, empty queue. `to_gen`'s
+contract is logically atomic: its step commits at `pop` on both outcomes, with `None`
+when `pop` raises `Closed`. The tail of
 `to_seq`'s `Seq.Cons` is a closure value, the partial application `to_seq self`, which
 the closure specification `stream self tail` describes: calling it is a call of `to_seq`
 again. The test's client takes the first two elements by forcing the sequence and its tail.

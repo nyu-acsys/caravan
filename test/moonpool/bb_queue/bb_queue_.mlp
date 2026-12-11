@@ -146,7 +146,7 @@ proof result = atomic pop [mutex : Mutex.t] [condition : Condition.t] self
     not (Finset.mem mutex held))
   ensures (is_queue self mutex condition q share)
   raises Closed -> (is_queue self mutex condition q share)
-  raises Queue.Empty -> false
+  atomic raises Queue.Empty -> false
   atomic requires (state self xs closed)
   atomic ensures (match xs with [] -> false | y :: rest -> result === y && state self rest closed)
   atomic raises Closed -> (closed && xs === [] && state self xs closed) =
@@ -312,17 +312,26 @@ proof to_iter self k
     (result, result)) in
   ()
 
-proof result = to_gen self ()
+module To_gen = Ghost.AU (struct let operation = to_gen end)
+
+proof result = atomic to_gen [mutex : Mutex.t] [condition : Condition.t] self ()
   opens {Guard.is_mutex mutex; Guard.is_condition condition}
   requires (is_queue self mutex condition q share && Ghost.Mutex.context owner held &&
-    not (Finset.mem mutex held) && state self xs closed)
-  ensures (is_queue self mutex condition q share &&
-    (match xs with
+    not (Finset.mem mutex held))
+  ensures (is_queue self mutex condition q share)
+  raises Queue.Empty -> false
+  atomic requires (state self xs closed)
+  atomic ensures (match xs with
      | [] -> closed && result === None && state self [] closed
-     | y :: rest -> result === Some y && state self rest closed))
-  raises Queue.Empty -> false =
+     | y :: rest -> result === Some y && state self rest closed) =
   at (pop self) (fun invoke ->
-    let result = invoke (mutex, condition) in
+    let token = To_gen.bind () in
+    let _ = To_gen.access token self () mutex condition in
+    let result, raised = invoke (mutex, condition) in
+    begin match raised with
+    | None -> To_gen.commit token self () mutex condition (Some result)
+    | Some _ -> To_gen.commit token self () mutex condition None
+    end;
     result)
 
 closure stream (self : 'a t) (s : 'a Seq.t) :
