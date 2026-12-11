@@ -2055,7 +2055,10 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
           ~shared:(shared_for_proof p.pred_name.pid_str)
           ~ocaml_env:(declaration_environment p.pred_name.pid_str)
           ~preds ~spec_funcs ~proof_support ?declaration_name ~generic_predicates
-          ~primitive_namespace ~at ~structures p def param_types)
+          ~primitive_namespace
+          ~polymorphic_functions:
+            (polymorphic_registry (declaration_context p.pred_name.pid_str).destination)
+          ~at ~structures p def param_types)
   in
   let predicate_bodies =
     List.filter_map predicates ~f:(fun (_, p, definition, _) ->

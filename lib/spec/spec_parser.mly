@@ -606,19 +606,19 @@ outline(steps):
 
 outline_body(steps):
 | ss = steps { `Steps ss }
-| f = lident fs = fun_arg* cs = outline_clause* EQUAL ss = steps
+| f = callable_lident fs = fun_arg* cs = outline_clause* EQUAL ss = steps
     { `Contract (f, fs,
         (match cs with [] -> if raw_arguments fs then Some $endpos(fs) else None
          | _ -> Some $endpos(cs)), $endpos(fs), ss) }
-| f = lident attributes = binder_attribute+ fs = fun_arg* cs = outline_clause* EQUAL ss = steps
+| f = callable_lident attributes = binder_attribute+ fs = fun_arg* cs = outline_clause* EQUAL ss = steps
     { let f = callable_name f attributes in
       `Contract (f, fs,
         Some (match cs with [] -> $endpos(fs) | _ -> $endpos(cs)), $endpos(fs), ss) }
-| ATOMIC f = lident fs = fun_arg* cs = outline_clause* EQUAL ss = steps
+| ATOMIC f = callable_lident fs = fun_arg* cs = outline_clause* EQUAL ss = steps
     { `Contract (f, fs,
         (match cs with [] -> if raw_arguments fs then Some $endpos(fs) else None
          | _ -> Some $endpos(cs)), $endpos(fs), ss) }
-| ATOMIC f = lident attributes = binder_attribute+ fs = fun_arg* cs = outline_clause* EQUAL ss = steps
+| ATOMIC f = callable_lident attributes = binder_attribute+ fs = fun_arg* cs = outline_clause* EQUAL ss = steps
     { let f = callable_name f attributes in
       `Contract (f, fs,
         Some (match cs with [] -> $endpos(fs) | _ -> $endpos(cs)), $endpos(fs), ss) }
@@ -1250,6 +1250,7 @@ header_initial:
 | id = lident attributes = binder_attribute* { id, attributes }
 | id = lident_op_id attributes = binder_attribute* { id, attributes }
 | EXISTS attributes = binder_attribute* { mk_pid "exists" $loc, attributes }
+| id = keyword_lident attributes = binder_attribute* { id, attributes }
 ;
 
 header_nonvariable_arg:
@@ -1672,6 +1673,17 @@ quote_lident:
 ident_rich:
 | id = uident        { id }
 | id = lident_rich   { id }
+;
+
+(* OCaml functions may be named like these ghost keywords. *)
+keyword_lident:
+| FOLD { mk_pid "fold" $loc }
+| UNFOLD { mk_pid "unfold" $loc }
+;
+
+%inline callable_lident:
+| id = lident { id }
+| id = keyword_lident { id }
 ;
 
 lident_rich:

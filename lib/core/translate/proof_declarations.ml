@@ -476,12 +476,12 @@ let proof_lemma types ~shared ~ocaml_env ~preds ~spec_funcs ~proof_lemmas ~proof
 (** The predicate [p], declared at [at], whose parameters have the OCaml types
     [param_types], defined as [def]. Each stateful invariant holds half of its views. *)
 let predicate types ~shared ~ocaml_env ~preds ~spec_funcs ~proof_support ?declaration_name
-    ?(generic_predicates = []) ?(primitive_namespace = []) ~at ~structures
-    (p : S.predicate) (def : definition) param_types :
+    ?(generic_predicates = []) ?(primitive_namespace = []) ?polymorphic_functions ~at
+    ~structures (p : S.predicate) (def : definition) param_types :
     (R.Callable.t * R.Callable.t list) State.t =
   let ctx =
     spec_context types ~shared ~ocaml_env ~preds ~spec_funcs ~proof_support
-      ~generic_predicates ~primitive_namespace ()
+      ~generic_predicates ~primitive_namespace ?polymorphic_functions ()
   in
   State.in_procedure
   @@

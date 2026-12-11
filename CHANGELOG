@@ -37,6 +37,8 @@ All notable changes to this project will be documented in this file.
 - Functor bodies calling parameter operations whose contracts own fields are verified in their applications, instead of failing on an undefined procedure.
 - Polymorphic mutex resources whose predicates name library predicates, such as `Queue.queue`, instantiate them before the mutex facade.
 - Atomic functions with ghost results can raise; a raising return leaves the ghost results unspecified.
+- Functions named `fold` or `unfold` can have contracts and proofs.
+- Predicates can use polymorphic pure library functions.
 
 ## [0.2.0]
 
