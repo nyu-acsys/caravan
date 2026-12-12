@@ -17,28 +17,43 @@ let binding_name_location (binding : Typedtree.value_binding) =
     functions in [annotations], or in [interface], by their names. *)
 let items ?(closures = Closure_values.empty) ?(libraries = []) (source : Source.t)
     (inventory : Module_inventory.t) =
+  (* Signatures with whether their own values take their predicates here: an interface
+     without an owner gives them only to its nested modules' values. *)
   let predicate_signatures =
-    List.filter_map inventory.constraints ~f:(fun constraint_ ->
-        Option.some_if
-          (Option.is_some constraint_.Module_inventory.owner)
-          constraint_.signature)
-    @ List.map inventory.bindings ~f:(fun binding -> binding.Module_inventory.expected)
+    List.map inventory.constraints ~f:(fun constraint_ ->
+        ( constraint_.Module_inventory.signature,
+          Option.is_some constraint_.Module_inventory.owner ))
+    @ List.map inventory.bindings ~f:(fun binding ->
+        (binding.Module_inventory.expected, true))
+  in
+  (* The values of [signature] and of its nested modules, with the predicates those
+     modules declare, which hide the enclosing signature's. *)
+  let rec values_within ~own hidden (signature : Module_inventory.signature_view) =
+    (if own then
+       List.map signature.signature_values ~f:(fun (_, value) -> (value, hidden))
+     else [])
+    @ List.concat_map signature.signature_modules ~f:(fun (_, nested) ->
+        let body = nested.Module_inventory.signature_body in
+        values_within ~own:true (List.map body.signature_resources ~f:fst @ hidden) body)
   in
   let* signature_predicates =
-    all predicate_signatures ~f:(fun signature ->
+    all predicate_signatures ~f:(fun (signature, own) ->
         all signature.Module_inventory.signature_resources ~f:(fun (name, resource) ->
             let environment = Source.annotation_env source resource.site.environment in
             let* parameters =
               Proof_bindings.parameter_types environment resource.declaration.pred_params
             in
             Ok
-              (List.map signature.signature_values ~f:(fun (_, value) ->
-                   let parameters =
-                     Compiler_types.map_group parameters ~f:(fun typ ->
-                         Subst.type_expr value.origin_projection
-                           (Subst.type_expr resource.substitution typ))
-                   in
-                   (value.declaration.val_id, name, parameters)))))
+              (List.filter_map (values_within ~own [] signature)
+                 ~f:(fun (value, hidden) ->
+                   if List.mem hidden name ~equal:String.equal then None
+                   else
+                     let parameters =
+                       Compiler_types.map_group parameters ~f:(fun typ ->
+                           Subst.type_expr value.origin_projection
+                             (Subst.type_expr resource.substitution typ))
+                     in
+                     Some (value.declaration.val_id, name, parameters)))))
   in
   let signature_predicates = List.concat (List.concat signature_predicates) in
   let* data =

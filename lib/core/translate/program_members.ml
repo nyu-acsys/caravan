@@ -231,6 +231,35 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
         Option.some_if predicate.S.pred_persistent
           (library.library_name ^ "." ^ predicate.pred_name.pid_str))
   in
+  (* The predicates in [lib]'s contracts by their own names: its own, then those of the
+     libraries enclosing it that it does not hide. *)
+  let library_own_preds (lib : Library_modules.t) =
+    let rec within outer = function
+      | Path.Pdot (parent, _) -> Path.same outer parent || within outer parent
+      | Pident _ | Papply _ | Pextra_ty _ -> false
+    in
+    let declared (owner : Library_modules.t) =
+      List.filter_map library_preds ~f:(fun ((lib' : Library_modules.t), p, types) ->
+          Option.some_if
+            (String.equal lib'.library_name owner.library_name)
+            ( p.S.pred_name.pid_str,
+              (owner.library_name ^ "." ^ p.pred_name.pid_str, types) ))
+    in
+    let rec depth = function
+      | Path.Pdot (parent, _) -> 1 + depth parent
+      | Pident _ | Papply _ | Pextra_ty _ -> 0
+    in
+    let enclosing =
+      List.filter libraries ~f:(fun (outer : Library_modules.t) ->
+          within outer.library_path lib.library_path)
+      |> List.sort ~compare:(fun (a : Library_modules.t) (b : Library_modules.t) ->
+          Int.compare (depth b.library_path) (depth a.library_path))
+    in
+    List.fold enclosing ~init:(declared lib) ~f:(fun preds outer ->
+        preds
+        @ List.filter (declared outer) ~f:(fun (name, _) ->
+            not (List.Assoc.mem preds name ~equal:String.equal)))
+  in
   let local_attribute (value : Typedtree.value_description) =
     Contract_attributes.local value.val_attributes
   in
@@ -266,13 +295,7 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
     @@ State.all libraries ~f:(fun (lib : Library_modules.t) ->
         let open State.Syntax in
         let* environment = State.of_result (Library_modules.environment source lib) in
-        let own_preds =
-          List.filter_map library_preds ~f:(fun ((lib' : Library_modules.t), p, types) ->
-              Option.some_if
-                (String.equal lib'.library_name lib.library_name)
-                ( p.pred_name.pid_str,
-                  (lib.library_name ^ "." ^ p.pred_name.pid_str, types) ))
-        in
+        let own_preds = library_own_preds lib in
         (* In the library's contracts, its predicates go by their own names. *)
         let own_inputs =
           List.filter_map own_preds ~f:(fun (local, (qualified, _)) ->
@@ -1075,15 +1098,7 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
                          let actual_args, actual_result =
                            Signature_contract.arguments value.val_type
                          in
-                         let own_preds =
-                           List.filter_map library_preds ~f:(fun (library, p, ts) ->
-                               Option.some_if
-                                 (Path.same library.Library_modules.library_path
-                                    lib.library_path)
-                                 ( p.S.pred_name.pid_str,
-                                   (library.library_name ^ "." ^ p.pred_name.pid_str, ts)
-                                 ))
-                         in
+                         let own_preds = library_own_preds lib in
                          let own_inputs =
                            List.filter_map own_preds ~f:(fun (local, (target, _)) ->
                                Option.map

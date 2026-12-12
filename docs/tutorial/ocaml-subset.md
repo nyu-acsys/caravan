@@ -405,8 +405,6 @@ Important remaining module restrictions include:
   those views.
 - Raising atomic operations, explicit ghost adaptations, public update tokens, and
   nested members in contract-adapting checked aliases.
-- Predicates of an enclosing signature's abstract types in a nested module's
-  contracts.
 
 Named constrained aliases can check a requested contract against an existing
 module. They preserve resource identity while using OCaml's visible type equalities.
