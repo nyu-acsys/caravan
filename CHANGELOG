@@ -28,6 +28,7 @@ All notable changes to this project will be documented in this file.
 - Type annotations in proofs can name a function's inferred type variables as OCaml prints its type.
 - Signatures can be refined with `with type t = ...` and `with type t := ...`.
 - A module that declares only module types is its own interface.
+- Operations of a module checked against a signature can raise what its contract declares.
 
 ### Changed
 

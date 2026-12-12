@@ -1374,8 +1374,8 @@ let check_adapter_shape ~at (contract : S.contract option) =
       in
       if ghost then
         unsupported at "Explicit ghost inputs or outputs in a checked module binding"
-      else if Procedures.raising_contract c then
-        unsupported at "A raising operation in a checked module binding"
+      else if Procedures.raising_contract c && c.atomic then
+        unsupported at "A raising atomic operation in a checked module binding"
       else if Option.is_some c.continues || not (List.is_empty c.variant) then
         unsupported at "A continuation or variant contract in a checked module binding"
       else if c.atomic && List.is_empty (c.atomic_requires @ c.atomic_ensures) then

@@ -535,6 +535,14 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
         List.exists checked_resource_entries ~f:(fun (_, checked, _, _) ->
             String.equal key checked))
   in
+  (* The exceptions an operation may raise, as its contract declares them. *)
+  let declared_raising ctx contract =
+    Option.bind contract ~f:(fun contract ->
+        Option.some_if (raising_contract contract)
+          (Exceptions.declared_raises
+             ~resolve:(Exceptions.resolver ctx.given.types ctx.given.env)
+             contract))
+  in
   (* The context of the requested [operation] of [view], with its arguments' and result's
      types. *)
   let view_operation_context ?(abstract = false) ?(primitive_namespace = [])
@@ -666,8 +674,9 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
     in
     let* expected, local =
       State.within State.new_local
-        (prepare_callable ~validate:true ctx
-           ~at:operation.operation_signature.site.item_loc ~args ~result
+        (prepare_callable ~validate:true
+           ?raising:(declared_raising ctx operation.operation_contract)
+           ctx ~at:operation.operation_signature.site.item_loc ~args ~result
            operation.operation_contract)
     in
     let* () =
@@ -935,8 +944,10 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
                      State.in_procedure
                      @@
                      let* prepared =
-                       prepare_callable actual_ctx ~at:f.loc ~args:actual_args
-                         ~result:f.body.exp_type f.contract
+                       prepare_callable
+                         ?raising:(declared_raising actual_ctx f.contract)
+                         actual_ctx ~at:f.loc ~args:actual_args ~result:f.body.exp_type
+                         f.contract
                      in
                      let prepared =
                        {
@@ -1114,8 +1125,10 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
                          in
                          let+ prepared =
                            State.in_procedure
-                             (prepare_callable actual_ctx ~at:value.val_loc
-                                ~args:actual_args ~result:actual_result contract)
+                             (prepare_callable
+                                ?raising:(declared_raising actual_ctx contract)
+                                actual_ctx ~at:value.val_loc ~args:actual_args
+                                ~result:actual_result contract)
                          in
                          let prepared =
                            {
@@ -1222,9 +1235,40 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
              then unsupported at "Public atomic-update tokens in a checked module binding"
              else Ok ()
            in
+           let* () =
+             State.of_result
+             @@
+             if
+               Option.is_some actual.prepared_outcome
+               && Option.is_none expected.prepared_outcome
+             then
+               error at
+                 ~related:[ (actual_at, "The actual operation's contract") ]
+                 "The module operation may raise an exception this view does not declare"
+             else Ok ()
+           in
+           (* An operation that may raise forwards its outcome with its result; one that
+              never raises, behind a view that may, raises none. *)
+           let l = loc at in
+           let var x = R.Expr.var ~loc:l (name ~loc:l x) in
+           let result_targets =
+             if expected.prepared_returns_value then [ var "r" ] else []
+           in
+           let targets, no_outcome =
+             match (expected.prepared_outcome, actual.prepared_outcome) with
+             | Some (raised, _), Some _ -> (result_targets @ [ var raised ], [])
+             | Some (raised, typ), None ->
+                 ( result_targets,
+                   [
+                     R.Stmt.assign ~loc:l
+                       [ var raised ]
+                       (R.Stmt.expr_rhs (no_exception ~loc:l typ));
+                   ] )
+             | None, _ -> (result_targets, [])
+           in
            let* body, _ =
              State.within local
-               (forwarding_body ~actual ~at
+               (forwarding_body ~actual ~targets ~at
                   ~self:
                     (Option.value ctx.given.current_procedure
                        ~default:operation.operation_name)
@@ -1232,6 +1276,7 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
                   ~atomic:(logical_contract operation.operation_contract)
                   expected)
            in
+           let body = body @ no_outcome in
            let related =
              [
                (signature.site.item_loc, "The requested module operation");

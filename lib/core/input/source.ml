@@ -582,8 +582,9 @@ let module_type_files ~include_dirs file =
   in
   List.concat_map (Stdlib.Filename.dirname file :: include_dirs) ~f:in_dir
 
-(** The top-level modules [structure] names in module types and module paths. *)
-let named_modules (structure : Parsetree.structure) =
+(** The top-level modules [structure] and its interface [signature] name in module types
+    and module paths. *)
+let named_modules (structure : Parsetree.structure) (signature : Parsetree.signature) =
   let found = ref [] in
   let rec head : Longident.t -> unit = function
     | Lident name -> found := name :: !found
@@ -612,6 +613,7 @@ let named_modules (structure : Parsetree.structure) =
     }
   in
   iterator.structure iterator structure;
+  iterator.signature iterator signature;
   !found
 
 (** The view of the module [name] in [file], if it has spec functors. *)
@@ -984,7 +986,11 @@ let load ?(include_dirs = []) ?(discover_dependencies = true) ?(origin = Disk)
                (load_view ~env ~name view)))
     in
     let module_types =
-      let named = named_modules parsed in
+      let interface =
+        Option.value_map (sibling ~read file ".mli") ~default:[] ~f:(fun (file, text) ->
+            (parse_interface ~file text).signature)
+      in
+      let named = named_modules parsed interface in
       List.filter_map
         (if on_disk then module_type_files ~include_dirs file else [])
         ~f:(fun file ->
