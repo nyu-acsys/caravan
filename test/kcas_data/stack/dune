@@ -1,7 +1,7 @@
 (library
  (name caravan_kcas_data_stack)
  (wrapped false)
- (modules stack elems)
+ (modules stack stack_intf elems)
  (modules_without_implementation elems)
  (libraries caravan_kcas))
 
