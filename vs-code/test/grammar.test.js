@@ -108,12 +108,12 @@ for (const scope of ['source.ocaml', 'source.ocaml.interface']) {
 }
 
 test('shared literal rules handle characters, type variables, and specification primitives', async () => {
-  const [line] = tokenize(await grammar('source.caravan.proof'), "'a' '\\n' 'value `predicate_name` ~fraction Set.of_predicate 0b101 42i");
+  const [line] = tokenize(await grammar('source.caravan.proof'), "'a' '\\n' 'value `predicate_name` ~fraction ~writer ~release Set.of_predicate 0b101 42i");
   has(line, "'a'", 'string.quoted.single.caravan');
   has(line, "'\\n'", 'string.quoted.single.caravan');
   has(line, "'value", 'storage.type.caravan');
   has(line, '`predicate_name`', 'entity.name.function.caravan');
-  has(line, '~fraction', 'support.function.caravan');
+  for (const word of ['~fraction', '~writer', '~release']) has(line, word, 'support.function.caravan');
   has(line, 'Set.of_predicate', 'support.function.caravan');
   has(line, '0b101', 'constant.numeric.caravan');
   has(line, '42i', 'constant.numeric.caravan');

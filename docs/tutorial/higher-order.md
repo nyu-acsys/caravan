@@ -275,7 +275,7 @@ it as to a library's. Here `gen` is the program's own `unit -> int option`, and 
 names it in place of `Bounded.gen`. A producer establishes every specification of its
 function type, the library's and the module's alike, so each must hold of it:
 
-```ocaml
+```caravan
 module Local = struct
   (*@ invariant below (g : gen) (n [@implicit] : int) *)
   (*@ closure below (g : gen) (n : int) :

@@ -146,7 +146,7 @@ as they were at the linearization point, and may describe a result or an excepti
 that the function computes after it. Here the list is reversed after the exchange that
 linearizes `pop_all`:
 
-```ocaml
+```caravan
 val pop_all : 'a t -> 'a list
 (*@ r = atomic pop_all t
     atomic requires stack t xs

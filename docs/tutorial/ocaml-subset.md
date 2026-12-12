@@ -60,7 +60,7 @@ expression, but facts exported there cannot be used on paths that skip it.
 Mutable records may have type parameters. Their fields use the usual ownership
 contracts; the same generic operation can store integers or Booleans:
 
-```ocaml
+```caravan
 type 'a cell = { mutable contents : 'a }
 
 let replace cell value = cell.contents <- value

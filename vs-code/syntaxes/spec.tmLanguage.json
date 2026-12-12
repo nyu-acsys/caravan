@@ -34,7 +34,7 @@
     },
     {
       "name": "support.function.caravan",
-      "match": "(?<![A-Za-z0-9_'])(?:~fraction|Set\\.of_predicate|own)(?![A-Za-z0-9_'])"
+      "match": "(?<![A-Za-z0-9_'])(?:~fraction|~writer|~release|Set\\.of_predicate|own)(?![A-Za-z0-9_'])"
     },
     {
       "name": "keyword.operator.caravan",

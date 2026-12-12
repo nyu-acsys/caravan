@@ -54,6 +54,7 @@ All notable changes to this project will be documented in this file.
 - Predicates can use polymorphic pure library functions.
 - Calls written `f ~l:x @@ y` are supported.
 - A proof step can open an atomic update before a call of a function that tracks the caller's held locks.
+- Highlighting covers the `~writer` and `~release` labels of `own`.
 
 ## [0.2.0]
 
