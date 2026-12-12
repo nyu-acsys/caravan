@@ -17,6 +17,7 @@ let value_int = "Ocaml$IntValue"
 let value_list = "Ocaml$ListValue"
 let value_option = "Ocaml$OptionValue"
 let value_tuple arity = "Ocaml$TupleValue$" ^ Int.to_string arity
+let float_type = "Ocaml$Float"
 let array_length = "array_length"
 let array_entries = "array_entries"
 let array_entry = "array_entry"
@@ -408,6 +409,8 @@ let members : R.Member.t list =
   [
     value_signature;
     unspecified_member;
+    (* Floats are uninterpreted: passed around, never computed with or compared. *)
+    R.Member.free (R.Member.type_ ~loc ~rep:true (R.Ident.make ~loc float_type) None);
     R.Member.callable
       (R.Callable.func ~loc ~inline:true
          ~formals:[ int_var "x" ]

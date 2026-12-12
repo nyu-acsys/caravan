@@ -294,6 +294,8 @@
   (alias translate/signature_includes/view)
   ; translate/checked_raising
   (alias translate/checked_raising/checked_raising)
+  ; translate/floats
+  (alias translate/floats/floats)
   ; translate/nested_signature_predicates
   (alias translate/nested_signature_predicates/nested_signature_predicates)
   ; translate/signature_refinements

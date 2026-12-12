@@ -31,6 +31,7 @@ All notable changes to this project will be documented in this file.
 - Operations of a module checked against a signature can raise what its contract declares.
 - Contracts after an `include` or module declaration give the contracts of its signature's values.
 - Contracts in a nested module of a signature can use the enclosing signature's predicates.
+- Floats can be passed through, though not computed with or compared.
 
 ### Changed
 

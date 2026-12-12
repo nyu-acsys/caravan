@@ -88,6 +88,14 @@ let polymorphic_ordering ctx path (args : Typedtree.expression list) =
               Option.is_some (Datatypes.find_variable ctx.given.types variable)))
   | _ -> false
 
+(* OCaml's comparisons of floats, where [nan] is unequal to itself, are not modeled. *)
+let float_comparison ctx path (args : Typedtree.expression list) =
+  match stdlib_name path with
+  | Some ("=" | "<>" | "<" | ">" | "<=" | ">=" | "compare" | "min" | "max") ->
+      List.exists args ~f:(fun argument ->
+          Datatypes.has_floats ctx.given.types argument.exp_type)
+  | _ -> false
+
 let cleared_source (expression : Typedtree.expression) =
   match expression.exp_desc with
   | Texp_apply
@@ -2123,6 +2131,8 @@ and apply_operator ctx (e : Typedtree.expression) (path : Path.t) declaration oc
   let l = loc at in
   if polymorphic_ordering ctx path args then
     State.of_result (unsupported at "Ordering on polymorphic values")
+  else if float_comparison ctx path args then
+    State.of_result (unsupported at "A comparison of floats")
   else
     match (binop_of_path path, unop_of_path path, args) with
     | Some (Eq | Neq), _, [ a; b ] when runtime_structural_equality_unsafe ctx path a b ->
@@ -4176,6 +4186,8 @@ and pure ?(reads = []) ctx ~funcs (values : (string * R.Expr.t) list)
       let* () =
         if polymorphic_ordering ctx path args then
           State.of_result (unsupported at "Ordering on polymorphic values")
+        else if float_comparison ctx path args then
+          State.of_result (unsupported at "A comparison of floats")
         else State.return ()
       in
       let* args = State.all args ~f:(pure_in values) in

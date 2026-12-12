@@ -534,6 +534,10 @@ let equality_check env (id : S.id) operator a b =
   | ("=" | "<>") when not (nullary_constructor a || nullary_constructor b) ->
       let* a_type, b_type = equality_operand_types env a b in
       if
+        Datatypes.has_floats env.ctx.given.types a_type
+        || Datatypes.has_floats env.ctx.given.types b_type
+      then unsupported id.pid_loc "Structural equality on floats"
+      else if
         spec_contains_runtime_refs env.ctx a_type
         || spec_contains_runtime_refs env.ctx b_type
       then

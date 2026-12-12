@@ -2106,6 +2106,8 @@ let rec typ (types : t list) ?self ~(at : Location.t) (t : Types.type_expr) :
   | Tconstr (p, [], _) when Path.same p Predef.path_int -> Ok (R.Type.int ~loc:l)
   | Tconstr (p, [], _) when Path.same p Predef.path_bool -> Ok (R.Type.bool ~loc:l)
   | Tconstr (p, [], _) when Path.same p Predef.path_unit -> Ok (R.Type.tuple ~loc:l [])
+  | Tconstr (p, [], _) when Path.same p Predef.path_float ->
+      Ok (R.Type.named ~loc:l (R.Name.make ~loc:l Prelude.float_type) [])
   | Tconstr (p, [], _) when is_ghost p -> Ok (R.Type.ref ~loc:l)
   | Tconstr (p, [ element ], _) when is_prophecy p ->
       let* element = typ types ?self ~at element in
@@ -2713,6 +2715,25 @@ let has_refs (types : t list) (t : Types.type_expr) =
         match find types p with
         | Some { heap = Some _; _ } -> true
         | Some { library = Some _; _ } -> true
+        | Some d when not (List.mem seen p ~equal:Path.same) ->
+            List.exists d.ctors ~f:(fun c -> List.exists c.args ~f:(go (p :: seen)))
+        | _ -> false
+      end
+    | Ttuple components -> List.exists components ~f:(fun (_, t) -> go seen t)
+    | Tpoly (t, []) -> go seen t
+    | _ -> false
+  in
+  go [] t
+
+(** Whether values of [t] contain floats, whose comparisons Raven does not model. *)
+let has_floats (types : t list) (t : Types.type_expr) =
+  let rec go seen t =
+    match desc types t with
+    | Tconstr (p, [], _) when Path.same p Predef.path_float -> true
+    | Tconstr (p, args, _) -> begin
+        List.exists args ~f:(go seen)
+        ||
+        match find types p with
         | Some d when not (List.mem seen p ~equal:Path.same) ->
             List.exists d.ctors ~f:(fun c -> List.exists c.args ~f:(go (p :: seen)))
         | _ -> false

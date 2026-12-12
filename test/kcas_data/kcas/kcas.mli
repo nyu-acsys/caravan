@@ -1,10 +1,8 @@
 (** Trusted contracts for the subset of Kcas's interface that kcas_data's Stack uses.
-    Optional [?backoff] and [?mode] arguments are left out, [?timeoutf] is kept only where
-    Stack passes it, and it takes an abstract [Timeout.seconds] for upstream's [float]. *)
+    Optional [?backoff] and [?mode] arguments are left out, and [?timeoutf] is kept only
+    where Stack passes it. *)
 
 module Timeout : sig
-  type seconds
-
   exception Timeout
 end
 
@@ -36,7 +34,7 @@ module Loc : sig
       atomic requires loc l value
       atomic ensures loc l value && result === value *)
 
-  val get_as : ?timeoutf:Timeout.seconds -> ('a -> 'b) -> 'a t -> 'b
+  val get_as : ?timeoutf:float -> ('a -> 'b) -> 'a t -> 'b
   (*@ result = atomic get_as timeoutf f l
       given read (value : 'a) (result : 'b)
       atomic requires loc l value
@@ -74,7 +72,7 @@ module Loc : sig
       atomic requires loc l value
       atomic ensures loc l after *)
 
-  val fenceless_update : ?timeoutf:Timeout.seconds -> 'a t -> ('a -> 'a) -> 'a
+  val fenceless_update : ?timeoutf:float -> 'a t -> ('a -> 'a) -> 'a
   (*@ result = atomic fenceless_update timeoutf l f
       given step (before : 'a) (after : 'a)
       atomic requires loc l value
@@ -152,7 +150,7 @@ module Xt : sig
   type log
   type 'a tx = { tx : xt:log t -> 'a } [@@unboxed]
 
-  val commit : ?timeoutf:Timeout.seconds -> 'a tx -> 'a
+  val commit : ?timeoutf:float -> 'a tx -> 'a
   (*@ r = atomic commit timeoutf tx [ls [@implicit] : 'b Loc.t list]
         [vs [@implicit] : 'b list]
       given footprint (ls : 'b Loc.t list)
