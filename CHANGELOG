@@ -29,6 +29,7 @@ All notable changes to this project will be documented in this file.
 - Signatures can be refined with `with type t = ...` and `with type t := ...`.
 - A module that declares only module types is its own interface.
 - Operations of a module checked against a signature can raise what its contract declares.
+- Contracts after an `include` or module declaration give the contracts of its signature's values.
 
 ### Changed
 

@@ -296,6 +296,8 @@
   (alias translate/checked_raising/checked_raising)
   ; translate/signature_refinements
   (alias translate/signature_refinements/signature_refinements)
+  ; translate/signature_use_contracts
+  (alias translate/signature_use_contracts/signature_use_contracts)
   ; translate/spec_functors
   (alias translate/spec_functors/spec_functors)
   ; translate/library_functors

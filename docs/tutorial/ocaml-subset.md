@@ -364,7 +364,12 @@ Caravan supports ordinary and nested `module ... = struct ... end`, aliases,
 named signatures, `.mli` abstraction, `open`, and `include` of modules, functor
 applications, and structures. Export contracts in the signature; callers through an
 interface use those contracts, not private implementation definitions. A signature
-cannot restate the contract of an included function that has one. Opened and
+cannot restate the contract of an included function that has one. Signatures can be
+refined with `with type t = ...` and `with type t := ...`. Contracts written after an
+`include` of a signature or a module declaration with one give the contracts of its
+values that have none, named by their headers; this lets each use of a shared module
+type give contracts for its own arguments. A module that declares only module types
+serves as its own interface. Opened and
 included modules also bring their proof modules' predicates and lemmas into scope. Proof modules mirror source modules and may contain
 logical types, predicates, invariants, lemmas, ghost fields, and resource-algebra
 instances.
@@ -398,8 +403,10 @@ Important remaining module restrictions include:
 - Signature includes containing abstract proof modules; repeated callable
   ascription of already checked module views and polymorphic forwarding through
   those views.
-- Raising operations, explicit ghost adaptations, public update tokens, and
+- Raising atomic operations, explicit ghost adaptations, public update tokens, and
   nested members in contract-adapting checked aliases.
+- Predicates of an enclosing signature's abstract types in a nested module's
+  contracts.
 
 Named constrained aliases can check a requested contract against an existing
 module. They preserve resource identity while using OCaml's visible type equalities.

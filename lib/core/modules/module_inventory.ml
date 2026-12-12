@@ -849,7 +849,7 @@ let build (source : Source.t) (structure : Typedtree.structure) :
                       Option.map (List.hd rest) ~f:(fun item -> item.Typedtree.sig_loc)
                     in
                     (match item.sig_desc with
-                      | Tsig_value _ ->
+                      | Tsig_value _ | Tsig_include _ | Tsig_module _ ->
                           Declaration_scope.following ~scope:declaration_scope
                             ~item_loc:item.sig_loc ~next annotation.loc
                       | _ -> false)
@@ -889,6 +889,57 @@ let build (source : Source.t) (structure : Typedtree.structure) :
               item_loc = item.sig_loc;
               next;
             }
+          in
+          (* The contracts after a use of a signature, for its values by name. *)
+          let with_contracts (used : signature_view) =
+            let contracts =
+              List.filter annotations ~f:(fun annotation ->
+                  Poly.equal (Annotation.kind annotation) Contract
+                  && Declaration_scope.following ~scope:declaration_scope
+                       ~item_loc:item.sig_loc ~next annotation.loc)
+            in
+            let others =
+              List.filter annotations ~f:(fun annotation ->
+                  not (Poly.equal (Annotation.kind annotation) Contract))
+            in
+            List.fold_result contracts ~init:used ~f:(fun used annotation ->
+                let* contract = Annotation.contract annotation in
+                let* name =
+                  match contract.header with
+                  | Some header -> Ok header.hd_name.pid_str
+                  | None ->
+                      Error
+                        (Report.error Type annotation.loc
+                           "A contract after a signature names the value it is for")
+                in
+                let* value =
+                  match member used.signature_values name with
+                  | Some value -> Ok value
+                  | None ->
+                      Error
+                        (Report.error Type annotation.loc
+                           ("The signature has no value " ^ name))
+                in
+                let* () =
+                  match
+                    Annotation.contract_after ~scope:value.site.scope
+                      ~item_loc:value.site.item_loc ~next:value.site.next
+                      value.site.annotations
+                  with
+                  | Ok None -> Ok ()
+                  | Ok (Some _) | Error _ ->
+                      Error
+                        (Report.error Type annotation.loc
+                           ("The value " ^ name ^ " already has a contract"))
+                in
+                let value =
+                  {
+                    value with
+                    site = { site with annotations = annotation :: others };
+                    origin_projection = Subst.identity;
+                  }
+                in
+                Ok { used with signature_values = bind used.signature_values name value })
           in
           let* view =
             match item.sig_desc with
@@ -933,6 +984,7 @@ let build (source : Source.t) (structure : Typedtree.structure) :
                                 "An annotated signature alias"
                             else Ok ()
                           in
+                          let* (_ : signature_view) = with_contracts empty_signature in
                           Ok
                             ( empty_signature,
                               Some
@@ -942,6 +994,7 @@ let build (source : Source.t) (structure : Typedtree.structure) :
                           let* nested =
                             signature_type ~imported all_annotations declaration.md_type
                           in
+                          let* nested = with_contracts nested in
                           Ok (nested, None)
                     in
                     Option.iter declaration.md_id ~f:(fun id ->
@@ -982,6 +1035,7 @@ let build (source : Source.t) (structure : Typedtree.structure) :
                     ~origin_projection:Subst.identity Subst.identity declaration.incl_type
                     included
                 in
+                let* included = with_contracts included in
                 let* () =
                   List.fold_result included.signature_resources ~init:()
                     ~f:(fun () (name, _) ->

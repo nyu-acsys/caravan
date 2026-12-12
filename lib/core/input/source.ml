@@ -985,25 +985,49 @@ let load ?(include_dirs = []) ?(discover_dependencies = true) ?(origin = Disk)
                          String.equal library.Library_functors.name name)))
                (load_view ~env ~name view)))
     in
+    (* The module-type modules that the program, its interface, its libraries or those
+       modules themselves name. *)
     let module_types =
       let interface =
         Option.value_map (sibling ~read file ".mli") ~default:[] ~f:(fun (file, text) ->
             (parse_interface ~file text).signature)
       in
-      let named = named_modules parsed interface in
-      List.filter_map
-        (if on_disk then module_type_files ~include_dirs file else [])
-        ~f:(fun file ->
-          let name =
-            String.capitalize Stdlib.Filename.(remove_extension (basename file))
-          in
-          if
-            List.mem named name ~equal:String.equal
-            && not
+      let candidates =
+        List.filter_map
+          (if on_disk then module_type_files ~include_dirs file else [])
+          ~f:(fun file ->
+            let name =
+              String.capitalize Stdlib.Filename.(remove_extension (basename file))
+            in
+            Option.some_if
+              (not
                  (List.exists libraries ~f:(fun library ->
-                      String.equal library.Library_functors.name name))
-          then Some { Library_functors.name; file; interface = load_interface file }
-          else None)
+                      String.equal library.Library_functors.name name)))
+              (name, file))
+      in
+      let rec close found named =
+        let fresh =
+          List.filter candidates ~f:(fun (name, _) ->
+              List.mem named name ~equal:String.equal
+              && not
+                   (List.exists found ~f:(fun library ->
+                        String.equal library.Library_functors.name name)))
+        in
+        if List.is_empty fresh then List.rev found
+        else
+          let loaded =
+            List.map fresh ~f:(fun (name, file) ->
+                { Library_functors.name; file; interface = load_interface file })
+          in
+          close
+            (List.rev_append loaded found)
+            (List.concat_map loaded ~f:(fun library ->
+                 named_modules [] library.interface.signature))
+      in
+      close []
+        (named_modules parsed interface
+        @ List.concat_map libraries ~f:(fun library ->
+            named_modules [] library.Library_functors.interface.signature))
     in
     Location.input_name := file;
     let libraries = libraries @ module_types @ List.filter_opt views in
