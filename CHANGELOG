@@ -26,6 +26,8 @@ All notable changes to this project will be documented in this file.
 - An atomic function's ordinary `ensures` and `raises` clauses are private: they see its implicit parameters at its linearization point and may describe results and exceptions computed afterwards.
 - Interfaces can define predicates, which clients fold and unfold.
 - Type annotations in proofs can name a function's inferred type variables as OCaml prints its type.
+- Signatures can be refined with `with type t = ...` and `with type t := ...`.
+- A module that declares only module types is its own interface.
 
 ### Changed
 

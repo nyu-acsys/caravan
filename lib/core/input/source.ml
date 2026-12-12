@@ -547,6 +547,73 @@ let view_files ~include_dirs file =
   in
   List.concat_map (Stdlib.Filename.dirname file :: include_dirs) ~f:in_dir
 
+(** Whether the implementation [path] declares only module types, so that it is its own
+    interface. *)
+let module_types_only path =
+  try
+    let lexbuf = Lexing.from_string (Stdio.In_channel.read_all path) in
+    Location.init lexbuf path;
+    let items = Parse.implementation lexbuf in
+    (not (List.is_empty items))
+    && List.for_all items ~f:(fun (item : Parsetree.structure_item) ->
+        match item.pstr_desc with Pstr_modtype _ | Pstr_attribute _ -> true | _ -> false)
+  with _ -> false
+
+(** The implementations without an interface or proof in [file]'s directory, then in
+    [include_dirs], that declare only module types: each is its own interface. *)
+let module_type_files ~include_dirs file =
+  let own = Stdlib.Filename.(remove_extension (basename file)) in
+  let in_dir dir =
+    List.filter_map
+      (List.sort (Array.to_list (Stdlib.Sys.readdir dir)) ~compare:String.compare)
+      ~f:(fun f ->
+        let base = Stdlib.Filename.remove_extension f in
+        let exists ext =
+          Stdlib.Sys.file_exists (Stdlib.Filename.concat dir (base ^ ext))
+        in
+        let path = Stdlib.Filename.concat dir f in
+        Option.some_if
+          (Stdlib.Filename.check_suffix f ".ml"
+          && (not (String.equal base own))
+          && (not (exists ".mli"))
+          && (not (exists proof_extension))
+          && module_types_only path)
+          path)
+  in
+  List.concat_map (Stdlib.Filename.dirname file :: include_dirs) ~f:in_dir
+
+(** The top-level modules [structure] names in module types and module paths. *)
+let named_modules (structure : Parsetree.structure) =
+  let found = ref [] in
+  let rec head : Longident.t -> unit = function
+    | Lident name -> found := name :: !found
+    | Ldot ({ txt = parent; _ }, _) -> head parent
+    | Lapply ({ txt = left; _ }, { txt = right; _ }) ->
+        head left;
+        head right
+  in
+  let iterator =
+    {
+      Ast_iterator.default_iterator with
+      module_type =
+        (fun self mty ->
+          begin match mty.pmty_desc with
+          | Pmty_ident { txt; _ } | Pmty_alias { txt; _ } -> head txt
+          | _ -> ()
+          end;
+          Ast_iterator.default_iterator.module_type self mty);
+      module_expr =
+        (fun self expression ->
+          begin match expression.pmod_desc with
+          | Pmod_ident { txt; _ } -> head txt
+          | _ -> ()
+          end;
+          Ast_iterator.default_iterator.module_expr self expression);
+    }
+  in
+  iterator.structure iterator structure;
+  !found
+
 (** The view of the module [name] in [file], if it has spec functors. *)
 let load_view ~env ~name file =
   let lexbuf = Lexing.from_string (Stdio.In_channel.read_all file) in
@@ -916,8 +983,24 @@ let load ?(include_dirs = []) ?(discover_dependencies = true) ?(origin = Disk)
                          String.equal library.Library_functors.name name)))
                (load_view ~env ~name view)))
     in
+    let module_types =
+      let named = named_modules parsed in
+      List.filter_map
+        (if on_disk then module_type_files ~include_dirs file else [])
+        ~f:(fun file ->
+          let name =
+            String.capitalize Stdlib.Filename.(remove_extension (basename file))
+          in
+          if
+            List.mem named name ~equal:String.equal
+            && not
+                 (List.exists libraries ~f:(fun library ->
+                      String.equal library.Library_functors.name name))
+          then Some { Library_functors.name; file; interface = load_interface file }
+          else None)
+    in
     Location.input_name := file;
-    let libraries = libraries @ List.filter_opt views in
+    let libraries = libraries @ module_types @ List.filter_opt views in
     let* libraries, parsed, functor_proofs, functor_comments, functor_inputs =
       Library_functors.synthesize libraries parsed
     in

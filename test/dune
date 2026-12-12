@@ -292,6 +292,8 @@
   ; translate/signature_includes
   (alias translate/signature_includes/negative)
   (alias translate/signature_includes/view)
+  ; translate/signature_refinements
+  (alias translate/signature_refinements/signature_refinements)
   ; translate/spec_functors
   (alias translate/spec_functors/spec_functors)
   ; translate/library_functors

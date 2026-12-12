@@ -464,6 +464,101 @@ let annotations_in ~separate scope children annotations =
 
 let scope location : Declaration_scope.t = { location }
 
+(** [view] refined by the constraints of [with type t = ...] and [with type t := ...] on
+    its own types: its values' types have the constraints' definitions in place of those
+    types, keeping their own type variables, and a substituted type is no longer its
+    member. *)
+let refine_signature ~at view constraints =
+  let* definitions =
+    List.map constraints ~f:(fun (_, (name : Longident.t Location.loc), constraint_) ->
+        let* declaration, destructive =
+          match constraint_ with
+          | Typedtree.Twith_type declaration -> Ok (declaration, false)
+          | Twith_typesubst declaration -> Ok (declaration, true)
+          | Twith_module _ | Twith_modtype _ | Twith_modsubst _ | Twith_modtypesubst _ ->
+              Report.unsupported name.loc "A module or module type constraint"
+        in
+        let* member =
+          match name.txt with
+          | Lident member -> Ok member
+          | Ldot _ | Lapply _ ->
+              Report.unsupported name.loc "A constraint on a nested type"
+        in
+        let* refined =
+          match List.Assoc.find view.signature_types member ~equal:String.equal with
+          | Some refined -> Ok refined
+          | None ->
+              Report.unsupported name.loc "A constraint on a type outside the signature"
+        in
+        match declaration.typ_type.type_manifest with
+        | None -> Report.unsupported name.loc "A constraint without a type definition"
+        | Some body ->
+            Ok (member, refined, declaration.typ_type.type_params, body, destructive))
+    |> Result.all
+  in
+  let* () =
+    match (view.signature_resources, view.signature_modules, view.signature_modtypes) with
+    | [], [], [] -> Ok ()
+    | _ ->
+        Report.unsupported at
+          "A module type refinement of a signature with predicates or modules"
+  in
+  (* [body] with [arguments] for [parameters]. *)
+  let rec instantiate parameters arguments body =
+    match List.findi parameters ~f:(fun _ parameter -> Types.eq_type parameter body) with
+    | Some (index, _) -> List.nth_exn arguments index
+    | None -> (
+        match Types.get_desc body with
+        | Tvar _ | Tunivar _ -> body
+        | desc ->
+            Btype.newgenty
+              (Compiler_types.map_desc (instantiate parameters arguments) desc))
+  in
+  let rec expand substitution typ =
+    match Types.get_desc typ with
+    | Tvar _ | Tunivar _ -> typ
+    | Tconstr (path, arguments, _) as desc -> (
+        let definition =
+          List.find definitions
+            ~f:(fun (_, (declaration : Typedtree.type_declaration), _, _, _) ->
+              Path.same
+                (Subst.type_path substitution path)
+                (Path.Pident declaration.typ_id))
+        in
+        match definition with
+        | Some (_, _, parameters, body, _) ->
+            expand substitution
+              (instantiate parameters (List.map arguments ~f:(expand substitution)) body)
+        | None -> Btype.newgenty (Compiler_types.map_desc (expand substitution) desc))
+    | desc -> Btype.newgenty (Compiler_types.map_desc (expand substitution) desc)
+  in
+  let refine_value (value : signature_value) =
+    let declaration = value.declaration in
+    let typ = expand value.substitution declaration.val_desc.ctyp_type in
+    {
+      value with
+      declaration =
+        {
+          declaration with
+          val_val = { declaration.val_val with val_type = typ };
+          val_desc = { declaration.val_desc with ctyp_type = typ };
+        };
+    }
+  in
+  let substituted name =
+    List.exists definitions ~f:(fun (member, _, _, _, destructive) ->
+        destructive && String.equal member name)
+  in
+  Ok
+    {
+      view with
+      signature_values =
+        List.map view.signature_values ~f:(fun (name, value) ->
+            (name, refine_value value));
+      signature_types =
+        List.filter view.signature_types ~f:(fun (name, _) -> not (substituted name));
+    }
+
 let build (source : Source.t) (structure : Typedtree.structure) :
     (t, Report.error) Result.t =
   let all_values = ref [] in
@@ -723,7 +818,9 @@ let build (source : Source.t) (structure : Typedtree.structure) :
             end
         end
     | Tmty_functor _ -> unavailable mty.mty_loc "A functor signature"
-    | Tmty_with _ -> unavailable mty.mty_loc "A module type refinement"
+    | Tmty_with (base, constraints) ->
+        let* view = signature_type ~imported annotations base in
+        refine_signature ~at:mty.mty_loc view constraints
     | Tmty_typeof _ -> unavailable mty.mty_loc "A module type of an expression"
     | Tmty_alias _ -> unavailable mty.mty_loc "An alias in a module signature"
   and collect_signature ~imported ~shared annotations declaration_scope
