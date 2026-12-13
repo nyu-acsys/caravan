@@ -69,16 +69,27 @@ data structures:
   elements for the final drain.
 - A [Michael–Scott queue with a history-based proof](https://github.com/nyu-acsys/caravan/tree/main/test/saturn/michael_scott_queue).
 - The same queue with an [explicit segment-based proof](https://github.com/nyu-acsys/caravan/tree/main/test/saturn/michael_scott_queue_lseg).
+- A [bounded queue](https://github.com/nyu-acsys/caravan/tree/main/test/saturn/bounded_queue)
+  with wrapping position counters and snapshot helping.
+
+Other case studies verify [Moonpool](https://github.com/nyu-acsys/caravan/tree/main/test/moonpool)'s
+parker, closable blocking queue, and lock with their upstream sources unchanged;
+the [Kcas_data stack](https://github.com/nyu-acsys/caravan/tree/main/test/kcas_data/stack)
+against its upstream interface, including its `Xt` transactions; the
+[OCaml 5 tutorial blocking stack](https://github.com/nyu-acsys/caravan/tree/main/test/ocaml5_tutorial/blocking_stack);
+and a [generic striped hash set](https://github.com/nyu-acsys/caravan/tree/main/test/case_studies/generic_striped_hash_set)
+with lock-striped buckets and resizing.
 
 These examples include polymorphic implementations, contracts, proof annotations,
 and clients. They also serve as verification regressions.
 
 ## Project status
 
-Caravan is under active development. It supports a growing first-order subset of
-OCaml, including polymorphic functions, algebraic data types, records, modules and
-functors, mutable state, atomics, `Domain.spawn`/`Domain.join` for statically known
-tasks, exceptions, and GADTs with constant witnesses or constructor-set indices.
+Caravan is under active development. It supports a growing subset of OCaml,
+including polymorphic functions, higher-order functions with callback contracts,
+closures stored in data, algebraic data types, records, modules and functors,
+mutable state, atomics, `Domain.spawn`/`Domain.join` for statically known tasks,
+exceptions, and GADTs with constant witnesses or constructor-set indices.
 It does not yet cover the full OCaml language. The [OCaml coverage guide](/tutorial/ocaml-subset)
 describes the supported constructs and current restrictions.
 
