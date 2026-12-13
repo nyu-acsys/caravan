@@ -1,0 +1,7 @@
+proof walk values =
+  at (List.iter (fun _ -> ()) values)
+    given inv seen remaining = seen @ remaining === values;
+  at (fun _ -> ()) on return
+    match xs with
+    | [] -> ()
+    | _ :: rest -> Stdlib_model.List.append_assoc seen [ x ] rest

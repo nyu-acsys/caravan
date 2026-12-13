@@ -1,0 +1,24 @@
+proof iter f xs =
+  at (f x) (fun step ->
+    Stdlib_model.List.length_append seen xs;
+    let result = step () in
+    result);
+  at (iter f rest) (fun step ->
+    Stdlib_model.List.append_assoc seen [x] rest;
+    let result = step () in
+    Stdlib_model.List.append_assoc seen [x] rest;
+    result);
+  on return Stdlib_model.List.append_empty seen
+
+proof count_named total values =
+  at (iter (fun x -> let old = !total in total := old + 1) values)
+    given inv seen whole =
+      own total.contents (n + List.length seen) && n + List.length whole <= max_int;
+  at (let old = !total) Ghost.Carry.scope (fun read () ->
+    let result = read () in
+    assert (result = n + List.length seen && List.length values >= 0);
+    (result, ()));
+  at (total := old + 1) (fun write ->
+    let result = write () in
+    Stdlib_model.List.length_append seen [x];
+    result)

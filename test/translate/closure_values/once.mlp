@@ -1,0 +1,8 @@
+closure once (r : int ref) (t : thunk) :
+  k = t () [v [@implicit] : int]
+  requires own r.contents v
+  ensures k = v
+
+proof t, [r : int ref] = make ()
+  ensures once r t && own r.contents 5 =
+  on return Ghost.returns (fun t () -> r)

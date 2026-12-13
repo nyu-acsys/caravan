@@ -25,6 +25,7 @@ type t = { root : scope; scopes : scope list; declarations : entry list }
 
 let name = function
   | S.Proof_module { module_name; _ } -> module_name
+  | Proof_module_type { module_type_name; _ } -> module_type_name
   | Proof_definition { module_name; _ } -> module_name
   | Proof_predicate p -> p.pred_name
   | Proof_type { type_name; _ } -> type_name

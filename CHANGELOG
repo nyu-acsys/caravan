@@ -2,7 +2,60 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [0.3.0]
+
+### Added
+
+- Functions can take function-valued parameters with `callback` contracts and caller-chosen `given` predicates; callers pass lambdas, functions, partial applications or their own callback parameters, with choices after the call or in proof outlines.
+- Contracts can declare implicit ghost parameters and results with `[x [@implicit] : t]`, and parameters with defaults that callers creating closures pass.
+- A function whose body is a function has contracts for the full application, and partial applications bound by `let` can be called later.
+- Partial applications and lambdas can be stored in data, such as the tails of `Seq.t` sequences.
+- Closure specifications in proof files, interfaces and module types, such as `Seq.persistent`, describe what calling a closure does.
+- `Mutex.protect` runs its function on the unfolded protected resource and refolds it before unlocking.
+- `Domain.spawn` takes lambdas with any body, specified by `given pre`, `post` and `abort` choices at the spawn, and needs no facade within one function.
+- An atomic function can linearize with `at (f x) commit` at a call of a function with an atomic contract.
+- An atomic function's ordinary `ensures` and `raises` clauses are private: they see its implicit parameters at its linearization point and may describe results and exceptions computed afterwards.
+- Proof files can define spec functors over module types, which clients in other files apply.
+- Interfaces can define predicates, which clients fold and unfold.
+- Signatures can be refined with `with type t = ...` and `with type t := ...`.
+- A module that declares only module types is its own interface.
+- Operations of a module checked against a signature can raise what its contract declares.
+- Contracts after an `include` or module declaration give the contracts of its signature's values.
+- Contracts in a nested module of a signature can use the enclosing signature's predicates.
+- Proof steps can wrap reference reads and writes and calls of callback parameters.
+- Loop invariants in proof outlines can state `raises` clauses, and `Ghost.returns` can use the exports of earlier steps.
+- A proof can annotate its result's type, as `proof (r : t) = ...`.
+- Type annotations in proofs can name a function's inferred type variables as OCaml prints its type.
+- Recursive `pure` functions whose proofs use ghost code can be checked with a `variant`.
+- Quantifier binders marked `[@ghost]` range over all logical values, not only OCaml ones.
+- The standard list proofs include `length_append`.
+- Standard-library `List.iter`, `iteri`, `map`, `fold_right`, `exists` and `for_all`, `Option.iter` and `map`, and `Fun.protect` are supported, with callback contracts.
+- Standard-library `Queue.create`, `push`, `pop`, `is_empty`, `length` and `transfer` are supported, with contracts over the queue's contents.
+- Floats can be passed through, though not computed with or compared.
+- `--backend=symbolic` verifies by Raven's symbolic execution, optionally with `--symbolic-joins`.
+
+### Changed
+
+- `given` and `callback` are reserved words in specifications.
+- `Ghost.State` scopes are renamed `Ghost.Carry`, since what they thread is a ghost value, not ghost state.
+- `List.fold_left` is verified through its callback contract: callers choose `given inv` instead of a loop invariant.
+- Library contracts state that the values they return or bind are in their types' ranges, at the linearization point too.
+- `--check-stdlib` also verifies the bundled standard-library implementations against their contracts, optionally of named modules only.
+- Highlighting covers `own`, attributes, and the contextual words `on return`, `with carried`, `over` and `initializes`.
+
+### Fixed
+
+- Calls written `f ~l:x @@ y` are supported.
+- Functions named `fold` or `unfold` can have contracts and proofs.
+- Predicates can use polymorphic pure library functions.
+- Polymorphic mutex resources whose predicates name library predicates, such as `Queue.queue`, instantiate them before the mutex facade.
+- Functor bodies calling parameter operations whose contracts own fields are verified in their applications, instead of failing on an undefined procedure.
+- Contracts in an imported interface can name other imported libraries' exceptions, such as `Kcas.Retry.Later`.
+- Quantifiers in interface contracts can range over the interface's type variables.
+- `at (e) commit` linearizes at `e` itself, not at an enclosing application such as `f @@ e`.
+- Atomic functions with ghost results can raise; a raising return leaves the ghost results unspecified.
+- A proof step can open an atomic update before a call of a function that tracks the caller's held locks.
+- Highlighting covers the `~writer` and `~release` labels of `own`.
 
 ## [0.2.0]
 

@@ -48,13 +48,13 @@ let use_store_known (cell : int Atomic.t) = store_known cell 8
 let read_via_state (auxiliary : int Atomic.t) (cell : int Atomic.t) =
   let _ =
     Atomic.get auxiliary
-    (*@ Ghost.State.scope (fun step () ->
+    (*@ Ghost.Carry.scope (fun step () ->
       let token = ReadState.bind () in
       let result = step () in
       (result, (token, ()))) *)
   in
   Atomic.get cell
-(*@ Ghost.State.scope (fun step (token, ()) ->
+(*@ Ghost.Carry.scope (fun step (token, ()) ->
     ReadState.access token auxiliary cell expected;
     let result = step () in
     ReadState.commit token auxiliary cell expected result result;

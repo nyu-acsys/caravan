@@ -220,16 +220,25 @@ let project_ghost_parameter source ~original ~target lexical_env =
             }
             lexical_env)
 
-(** The file next to [file] with the extension [ext] instead of its own, if it exists. *)
-let sibling file ext =
-  let other = Stdlib.Filename.remove_extension file ^ ext in
-  Option.some_if (Stdlib.Sys.file_exists other) other
+type read = string -> string option
+(** The text of a file, if it exists: on disk, or embedded, as the standard library's. *)
 
-(** The companion proof file of [file]: its [.mlp] file, or else its legacy [.proof] file.
-*)
-let companion_proof file =
-  match (sibling file proof_extension, sibling file legacy_proof_extension) with
-  | Some current, Some legacy ->
+let disk file =
+  if Stdlib.Sys.file_exists file then Some (Stdio.In_channel.read_all file) else None
+
+(** The file next to [file] with the extension [ext] instead of its own, with its text, if
+    it exists. *)
+let sibling ~(read : read) file ext =
+  let other = Stdlib.Filename.remove_extension file ^ ext in
+  Option.map (read other) ~f:(fun text -> (other, text))
+
+(** The companion proof file of [file], with its text: its [.mlp] file, or else its legacy
+    [.proof] file. *)
+let companion_proof ~read file =
+  match
+    (sibling ~read file proof_extension, sibling ~read file legacy_proof_extension)
+  with
+  | Some (current, _), Some (legacy, _) ->
       Error
         (Report.error Type (file_start legacy)
            (Printf.sprintf "Both %s and %s exist; rename or remove %s" current legacy
@@ -300,7 +309,7 @@ let parse_proof ~file text : (S.proof_file, Report.error) Result.t =
   | Caravan_spec.Spec_ast.Syntax_error (loc, message) ->
       Error (Report.error Syntax loc message)
 
-let load_proof file = parse_proof ~file (Stdio.In_channel.read_all file)
+let load_proof (file, text) = parse_proof ~file text
 
 (** Parsed sources are reusable; typed signatures belong to each compiler environment. *)
 let standard_interface_sources =
@@ -309,8 +318,9 @@ let standard_interface_sources =
          let file = "caravan/stdlib/" ^ String.uncapitalize name ^ ".mli" in
          (name, parse_interface ~file text)))
 
-(** Trusted contract subsets checked against the compiler's actual standard library. *)
-let standard_interfaces ?(check_proofs = false) env =
+(** Trusted contract subsets checked against the compiler's actual standard library, with
+    their models and lemmas assumed: [--check-stdlib] checks them. *)
+let standard_interfaces env =
   List.map (Lazy.force standard_interface_sources) ~f:(fun (name, library) ->
       let path, _ =
         Env.find_module_by_name
@@ -359,7 +369,6 @@ let standard_interfaces ?(check_proofs = false) env =
                    proof_file;
                    proof_text;
                    proof_declarations = proof.declarations;
-                   proof_checked = check_proofs;
                  })
       in
       Ok
@@ -494,6 +503,11 @@ let specialize_to_interface _env (typed : Typedtree.structure)
       Option.iter interface.typed_signature ~f:(fun declared ->
           structure declared.sig_final_env Subst.identity typed declared.sig_type))
 
+(** The path of the file [f] in [dir], with forward slashes, as in diagnostics. *)
+let source_path dir f =
+  let path = Stdlib.Filename.concat dir f in
+  if Stdlib.Sys.win32 then String.tr path ~target:'\\' ~replacement:'/' else path
+
 (** The interfaces without an implementation next to them in [file]'s directory, then in
     [include_dirs] in order, each the first of its module's name; not [file]'s own. *)
 let library_files ~include_dirs file =
@@ -503,10 +517,7 @@ let library_files ~include_dirs file =
       (List.sort (Array.to_list (Stdlib.Sys.readdir dir)) ~compare:String.compare)
       ~f:(fun f ->
         let base = Stdlib.Filename.remove_extension f in
-        let path = Stdlib.Filename.concat dir f in
-        let path =
-          if Stdlib.Sys.win32 then String.tr path ~target:'\\' ~replacement:'/' else path
-        in
+        let path = source_path dir f in
         Option.some_if
           (Stdlib.Filename.check_suffix f ".mli"
           && (not (String.equal base own))
@@ -516,6 +527,115 @@ let library_files ~include_dirs file =
   List.concat_map (Stdlib.Filename.dirname file :: include_dirs) ~f:in_dir
   |> List.stable_dedup ~compare:(fun f g ->
       String.compare Stdlib.Filename.(basename f) Stdlib.Filename.(basename g))
+
+(** The modules with a proof and no interface in [file]'s directory, then in
+    [include_dirs]: their implementations, not [file]'s own. *)
+let view_files ~include_dirs file =
+  let own = Stdlib.Filename.(remove_extension (basename file)) in
+  let in_dir dir =
+    List.filter_map
+      (List.sort (Array.to_list (Stdlib.Sys.readdir dir)) ~compare:String.compare)
+      ~f:(fun f ->
+        let base = Stdlib.Filename.remove_extension f in
+        let exists ext =
+          Stdlib.Sys.file_exists (Stdlib.Filename.concat dir (base ^ ext))
+        in
+        Option.some_if
+          (Stdlib.Filename.check_suffix f ".ml"
+          && (not (String.equal base own))
+          && exists proof_extension
+          && not (exists ".mli"))
+          (source_path dir f))
+  in
+  List.concat_map (Stdlib.Filename.dirname file :: include_dirs) ~f:in_dir
+
+(** Whether the implementation [path] declares only module types, so that it is its own
+    interface. *)
+let module_types_only path =
+  try
+    let lexbuf = Lexing.from_string (Stdio.In_channel.read_all path) in
+    Location.init lexbuf path;
+    let items = Parse.implementation lexbuf in
+    (not (List.is_empty items))
+    && List.for_all items ~f:(fun (item : Parsetree.structure_item) ->
+        match item.pstr_desc with Pstr_modtype _ | Pstr_attribute _ -> true | _ -> false)
+  with _ -> false
+
+(** The implementations without an interface or proof in [file]'s directory, then in
+    [include_dirs], that declare only module types: each is its own interface. *)
+let module_type_files ~include_dirs file =
+  let own = Stdlib.Filename.(remove_extension (basename file)) in
+  let in_dir dir =
+    List.filter_map
+      (List.sort (Array.to_list (Stdlib.Sys.readdir dir)) ~compare:String.compare)
+      ~f:(fun f ->
+        let base = Stdlib.Filename.remove_extension f in
+        let exists ext =
+          Stdlib.Sys.file_exists (Stdlib.Filename.concat dir (base ^ ext))
+        in
+        let path = source_path dir f in
+        Option.some_if
+          (Stdlib.Filename.check_suffix f ".ml"
+          && (not (String.equal base own))
+          && (not (exists ".mli"))
+          && (not (exists proof_extension))
+          && module_types_only path)
+          path)
+  in
+  List.concat_map (Stdlib.Filename.dirname file :: include_dirs) ~f:in_dir
+
+(** The top-level modules [structure] and its interface [signature] name in module types
+    and module paths. *)
+let named_modules (structure : Parsetree.structure) (signature : Parsetree.signature) =
+  let found = ref [] in
+  let rec head : Longident.t -> unit = function
+    | Lident name -> found := name :: !found
+    | Ldot ({ txt = parent; _ }, _) -> head parent
+    | Lapply ({ txt = left; _ }, { txt = right; _ }) ->
+        head left;
+        head right
+  in
+  let iterator =
+    {
+      Ast_iterator.default_iterator with
+      module_type =
+        (fun self mty ->
+          begin match mty.pmty_desc with
+          | Pmty_ident { txt; _ } | Pmty_alias { txt; _ } -> head txt
+          | _ -> ()
+          end;
+          Ast_iterator.default_iterator.module_type self mty);
+      module_expr =
+        (fun self expression ->
+          begin match expression.pmod_desc with
+          | Pmod_ident { txt; _ } -> head txt
+          | _ -> ()
+          end;
+          Ast_iterator.default_iterator.module_expr self expression);
+    }
+  in
+  iterator.structure iterator structure;
+  iterator.signature iterator signature;
+  !found
+
+(** The view of the module [name] in [file], if it has spec functors. *)
+let load_view ~env ~name file =
+  let lexbuf = Lexing.from_string (Stdio.In_channel.read_all file) in
+  Location.init lexbuf file;
+  Location.input_name := file;
+  Lexer.init ();
+  let parsed = Includes.rewrite (Parse.implementation lexbuf) in
+  let* proof = companion_proof ~read:disk file in
+  match proof with
+  | None -> Ok None
+  | Some ((proof_file, proof_text) as proof) ->
+      let* contents = load_proof proof in
+      let* interface =
+        Module_views.view ~env ~proof_file ~proof_text parsed contents.declarations
+      in
+      Ok
+        (Option.map interface ~f:(fun interface ->
+             { Library_functors.name; file = proof_file; interface }))
 
 (** Imported mathematical declarations extend annotation environments only. *)
 let library_proof_scopes ~runtime_env env libraries =
@@ -708,14 +828,105 @@ let interface_field_disciplines ?owner (interface : interface) =
   | None -> Ok []
   | Some signature -> Field_disciplines.collect_signature ?owner signature
 
+(** Where a program comes from: files on disk, or a module of the standard library,
+    checked as a program of its own: its implementation, empty if it has none, against the
+    contracts of the values it defines, with its models and lemmas. *)
+type origin = Disk | Standard_module of string
+
+(** The file of the standard library's module [name] with [extension]. *)
+let standard_file name extension =
+  "caravan/stdlib/" ^ String.uncapitalize name ^ extension
+
+(** The standard library's modules that [--check-stdlib] checks: those with an
+    implementation or a proof. *)
+let checked_standard_modules =
+  List.map Stdlib_sources.implementations ~f:fst @ List.map Stdlib_sources.proofs ~f:fst
+  |> List.stable_dedup ~compare:String.compare
+
+(** The standard library's module [name], as files of its own. A module without an
+    implementation has an empty one, and no interface to check it against. *)
+let standard_read name file =
+  let find sources = List.Assoc.find sources name ~equal:String.equal in
+  let implementation = find Stdlib_sources.implementations in
+  let text extension text =
+    if String.equal file (standard_file name extension) then text else None
+  in
+  List.find_map ~f:Fn.id
+    [
+      text ".ml" (Some (Option.value implementation ~default:""));
+      text ".mli" (Option.bind implementation ~f:(fun _ -> find Stdlib_sources.sources));
+      text proof_extension (find Stdlib_sources.proofs);
+    ]
+
+(** [interface] without the values that [signature], its implementation's, leaves out, and
+    without their annotations, up to the next item: those of a standard-library module
+    whose contracts stay trusted. *)
+let defined_values signature interface =
+  let defined (item : Parsetree.signature_item) =
+    match item.psig_desc with
+    | Psig_value { pval_name; _ } ->
+        List.exists signature ~f:(function
+          | Types.Sig_value (id, _, _) -> String.equal (Ident.name id) pval_name.txt
+          | _ -> false)
+    | _ -> true
+  in
+  let offset (loc : Location.t) = loc.loc_start.pos_cnum in
+  let rec removed_ranges = function
+    | [] -> []
+    | (item : Parsetree.signature_item) :: rest ->
+        let ranges = removed_ranges rest in
+        if defined item then ranges
+        else
+          let next =
+            Option.value_map (List.hd rest) ~default:Int.max_value ~f:(fun next ->
+                offset next.Parsetree.psig_loc)
+          in
+          (offset item.psig_loc, next) :: ranges
+  in
+  let ranges = removed_ranges interface.signature in
+  {
+    interface with
+    signature = List.filter interface.signature ~f:defined;
+    interface_comments =
+      List.filter interface.interface_comments ~f:(fun (_, loc) ->
+          not
+            (List.exists ranges ~f:(fun (start, next) ->
+                 offset loc >= start && offset loc < next)));
+  }
+
+(** [interface] without its values' local attributes: a promise to clients, which a copy
+    of the standard library being checked does not need. *)
+let without_local interface =
+  let value (item : Parsetree.signature_item) =
+    match item.psig_desc with
+    | Psig_value description ->
+        {
+          item with
+          psig_desc =
+            Psig_value
+              {
+                description with
+                pval_attributes =
+                  List.filter description.pval_attributes ~f:(fun attribute ->
+                      not (String.equal attribute.attr_name.txt "caravan.local"));
+              };
+        }
+    | _ -> item
+  in
+  { interface with signature = List.map interface.signature ~f:value }
+
 (** Parses and type-checks [file], in the environment of the standard library and the
     libraries in its directory and [include_dirs]. The front end reports errors by
     raising; they are returned here. *)
-let load ?(include_dirs = []) ?(discover_dependencies = true)
-    ?(check_standard_library = false) (file : string) : (t, Report.error) Result.t =
+let load ?(include_dirs = []) ?(discover_dependencies = true) ?(origin = Disk)
+    (file : string) : (t, Report.error) Result.t =
   try
+    let read =
+      match origin with Disk -> disk | Standard_module name -> standard_read name
+    in
+    let on_disk = match origin with Disk -> true | Standard_module _ -> false in
     let* project =
-      if check_standard_library || not discover_dependencies then Ok Dune_project.empty
+      if (not on_disk) || not discover_dependencies then Ok Dune_project.empty
       else Dune_project.resolve ~file
     in
     let standard_library =
@@ -730,12 +941,10 @@ let load ?(include_dirs = []) ?(discover_dependencies = true)
     (* Caravan reports what OCaml warns about that matters to it, as a non-exhaustive match. *)
     let (_ : Warnings.alert option) = Warnings.parse_options false "-a" in
     let env = Compmisc.initial_env () in
-    let* standard_libraries =
-      standard_interfaces ~check_proofs:check_standard_library env
-    in
+    let* standard_libraries = standard_interfaces env in
     let libraries =
       List.map
-        (if check_standard_library then []
+        (if not on_disk then []
          else
            library_files ~include_dirs file @ project.interfaces
            |> List.stable_dedup ~compare:(fun left right ->
@@ -743,17 +952,104 @@ let load ?(include_dirs = []) ?(discover_dependencies = true)
                  (Stdlib.Filename.basename left)
                  (Stdlib.Filename.basename right)))
         ~f:(fun file ->
-          ( String.capitalize Stdlib.Filename.(remove_extension (basename file)),
-            load_interface file ))
+          {
+            Library_functors.name =
+              String.capitalize Stdlib.Filename.(remove_extension (basename file));
+            file;
+            interface = load_interface file;
+          })
     in
+    let* text =
+      match read file with
+      | Some text -> Ok text
+      | None -> Error (Report.error Type (file_start file) ("No such file: " ^ file))
+    in
+    let lexbuf = Lexing.from_string text in
+    Location.init lexbuf file;
+    Location.input_name := file;
+    Lexer.init ();
+    let parsed = Includes.rewrite (Parse.implementation lexbuf) in
+    let scope = Declaration_scope.of_lexbuf ~file lexbuf in
+    let comments = Lexer.comments () in
+    let* views =
+      let used = List.map (Library_functors.used parsed) ~f:fst in
+      Result.all
+        (List.filter_map
+           (if on_disk then view_files ~include_dirs file else [])
+           ~f:(fun view ->
+             let name =
+               String.capitalize Stdlib.Filename.(remove_extension (basename view))
+             in
+             Option.some_if
+               (List.mem used name ~equal:String.equal
+               && not
+                    (List.exists libraries ~f:(fun library ->
+                         String.equal library.Library_functors.name name)))
+               (load_view ~env ~name view)))
+    in
+    (* The module-type modules that the program, its interface, its libraries or those
+       modules themselves name. *)
+    let module_types =
+      let interface =
+        Option.value_map (sibling ~read file ".mli") ~default:[] ~f:(fun (file, text) ->
+            (parse_interface ~file text).signature)
+      in
+      let candidates =
+        List.filter_map
+          (if on_disk then module_type_files ~include_dirs file else [])
+          ~f:(fun file ->
+            let name =
+              String.capitalize Stdlib.Filename.(remove_extension (basename file))
+            in
+            Option.some_if
+              (not
+                 (List.exists libraries ~f:(fun library ->
+                      String.equal library.Library_functors.name name)))
+              (name, file))
+      in
+      let rec close found named =
+        let fresh =
+          List.filter candidates ~f:(fun (name, _) ->
+              List.mem named name ~equal:String.equal
+              && not
+                   (List.exists found ~f:(fun library ->
+                        String.equal library.Library_functors.name name)))
+        in
+        if List.is_empty fresh then List.rev found
+        else
+          let loaded =
+            List.map fresh ~f:(fun (name, file) ->
+                { Library_functors.name; file; interface = load_interface file })
+          in
+          close
+            (List.rev_append loaded found)
+            (List.concat_map loaded ~f:(fun library ->
+                 named_modules [] library.interface.signature))
+      in
+      close []
+        (named_modules parsed interface
+        @ List.concat_map libraries ~f:(fun library ->
+            named_modules [] library.Library_functors.interface.signature))
+    in
+    Location.input_name := file;
+    let libraries = libraries @ module_types @ List.filter_opt views in
+    let* libraries, parsed, functor_proofs, functor_comments, functor_inputs =
+      Library_functors.synthesize libraries parsed
+    in
+    let own_comments = comments in
+    let comments = comments @ functor_comments in
     let* libraries =
-      Interface_dependencies.order libraries ~name:fst
+      Interface_dependencies.order
+        (List.map libraries ~f:(fun library ->
+             (library.Library_functors.name, library.interface)))
+        ~name:fst
         ~signature:(fun (_, interface) -> interface.signature)
         ~at:(fun (_, interface) -> interface.scope.location)
     in
     let env, libraries =
       List.fold libraries ~init:(env, [])
         ~f:(fun (env, libraries) (library_name, library) ->
+          let library = Closure_specs.library_members ~env ~own:library_name library in
           let declaration =
             Ast_helper.Sig.module_
               (Ast_helper.Md.mk
@@ -778,24 +1074,79 @@ let load ?(include_dirs = []) ?(discover_dependencies = true)
           ( typed.sig_final_env,
             { library_name; library_id; library; library_proof = None } :: libraries ))
     in
+    (* Module types' closure specifications become members applying closures. *)
+    let* parsed, member_comments =
+      Closure_specs.program_members ~env ~comments:own_comments parsed
+    in
+    let* parsed, module_comments, module_specifications, module_invariants =
+      Closure_specs.module_members ~comments:own_comments parsed
+    in
+    let member_comments = member_comments @ module_comments in
+    let own_comments = own_comments @ member_comments
+    and comments = comments @ member_comments in
     let libraries = standard_libraries @ List.rev libraries in
-    let text = if check_standard_library then "" else Stdio.In_channel.read_all file in
-    let lexbuf = Lexing.from_string text in
-    Location.init lexbuf file;
-    Location.input_name := file;
-    Lexer.init ();
-    let parsed = Includes.rewrite (Parse.implementation lexbuf) in
-    let scope = Declaration_scope.of_lexbuf ~file lexbuf in
-    let comments = Lexer.comments () in
     Env.set_current_unit
       (Unit_info.make ~check_modname:false ~source_file:file Impl
          (Stdlib.Filename.remove_extension file));
+    let* proof_file = companion_proof ~read file in
+    let* proof_file_contents =
+      Option.value_map proof_file
+        ~default:(Ok { S.declarations = []; outlines = []; closures = [] })
+        ~f:load_proof
+    in
+    let proof_text = Option.value_map proof_file ~default:"" ~f:snd in
+    let proof_file_contents =
+      Closure_specs.with_invariants module_invariants proof_file_contents
+    in
+    let spec_contracts =
+      Spec_functors.spec_contracts parsed proof_file_contents.declarations
+    in
+    let* parsed, declarations =
+      Spec_functors.synthesize ~env ~proof_text parsed proof_file_contents.declarations
+    in
+    let proof_file_contents =
+      { proof_file_contents with declarations = functor_proofs @ declarations }
+    in
+    let* parsed, proof_file_contents, spawn_contracts, spawn_choices =
+      Spawn_lifting.lift_all ~env ~text ~proof_text ~comments parsed proof_file_contents
+    in
+    let* imported =
+      List.concat_map libraries ~f:(fun library ->
+          let owner = Closure_specs.library_owner library.library_id in
+          List.filter_map (Annotation.of_comments library.library.interface_comments)
+            ~f:(fun annotation ->
+              Option.some_if
+                (Poly.equal (Annotation.kind annotation) Closure)
+                (Result.map (Annotation.closure annotation) ~f:(fun spec -> (owner, spec)))))
+      |> Result.all
+    in
+    let imported = imported @ module_specifications in
+    let* parsed, proof_file_contents, closure_contracts =
+      Closure_specs.desugar ~imported ~text parsed proof_file_contents
+    in
+    let spawn_contracts = spawn_contracts @ closure_contracts in
+    (* The functions applying closures follow the program, in its scope. *)
+    let scope =
+      List.fold closure_contracts ~init:scope ~f:(fun scope (a : Annotation.t) ->
+          if a.loc.loc_end.pos_cnum > scope.location.loc_end.pos_cnum then
+            {
+              Declaration_scope.location = { scope.location with loc_end = a.loc.loc_end };
+            }
+          else scope)
+    in
+    let comments =
+      List.filter comments ~f:(fun (_, at) ->
+          not (List.exists spawn_choices ~f:(Declaration_scope.same_place at)))
+    in
     let interface_env = env in
     let typed, signature, _, _, env = Typemod.type_structure env parsed in
     let runtime_env = env in
     let interface =
-      if check_standard_library then None
-      else Option.map (sibling file ".mli") ~f:load_interface
+      Option.map (sibling ~read file ".mli") ~f:(fun (file, text) ->
+          let interface = parse_interface ~file text in
+          match origin with
+          | Standard_module _ -> without_local (defined_values signature interface)
+          | Disk -> interface)
     in
     let* interface =
       match interface with
@@ -856,22 +1207,24 @@ let load ?(include_dirs = []) ?(discover_dependencies = true)
           interface.interface_comments)
       @ List.concat_map libraries ~f:(fun library -> library.library.interface_comments)
     in
-    let* proof_file = if check_standard_library then Ok None else companion_proof file in
-    let proof =
-      Option.value_map proof_file
-        ~default:(Ok { S.declarations = []; outlines = [] })
-        ~f:load_proof
-    in
-    Result.bind proof ~f:(fun ({ S.declarations = proof; _ } as proof_file_contents) ->
+    Result.bind (Ok proof_file_contents)
+      ~f:(fun ({ S.declarations = proof; _ } as proof_file_contents) ->
         let* outline_annotations =
           match proof_file with
           | None -> Ok []
           | Some proof_file ->
-              Outline.annotations
-                ~proof_text:(Stdio.In_channel.read_all proof_file)
-                ~structure:parsed
+              Outline.annotations ~proof_text:(snd proof_file) ~structure:parsed
                 ~annotations:(Annotation.of_comments comments)
                 proof_file_contents
+        in
+        let outline_annotations =
+          outline_annotations
+          @ Spec_functors.signature_annotations ~proof_text proof
+          @ spawn_contracts
+        in
+        let* () =
+          Spec_functors.check_typed_parameters ~contracts:spec_contracts
+            (Annotation.of_comments own_comments @ outline_annotations)
         in
         let* env, _, _, _, _, _ = Proof_types.elaborate_proof_types env interface [] in
         let* signature_resources =
@@ -1346,15 +1699,19 @@ let load ?(include_dirs = []) ?(discover_dependencies = true)
                 pending;
                 interface;
                 proof;
+                closure_specs = proof_file_contents.closures;
+                library_closure_specs = imported;
                 proof_scopes;
                 libraries;
                 project_dependencies = project.dependencies;
-                proof_file;
+                proof_file = Option.map proof_file ~f:fst;
+                separate_inputs =
+                  Option.to_list (Option.map proof_file ~f:fst) @ functor_inputs;
                 spec_bindings = specification_bindings runtime_env env;
               }))
   with exn -> (
     match Report.of_exn exn with
-    | Some error -> Error error
+    | Some error -> Error (Closure_specs.explained error)
     | None ->
         Error (Report.error Type (Location.in_file file) (Stdlib.Printexc.to_string exn)))
 
@@ -1821,6 +2178,9 @@ let typed_logical_expression ?(is_list = fun _ -> false) ?(type_variables = []) 
   try
     (* The signature's values are generic, so its environment is shared across levels. *)
     let env = with_logical_check_signature env in
+    (* A pass's local types have names of their own: annotations are mapped to them by
+       name, and an environment can still hold those of an earlier pass over the term. *)
+    let pass = Int.to_string (Types.get_id (Ctype.newvar ())) in
     Ctype.with_local_level (fun () ->
         let rec free_variables (seen, found) typ =
           let id = Types.get_id typ in
@@ -1849,7 +2209,7 @@ let typed_logical_expression ?(is_list = fun _ -> false) ?(type_variables = []) 
               let id =
                 Ident.create_scoped ~scope
                   (Compiler_types.internal_name ~at:term.term_loc
-                     ("logical_type_" ^ Int.to_string (Types.get_id variable)))
+                     ("logical_type_" ^ pass ^ "_" ^ Int.to_string (Types.get_id variable)))
               in
               let declaration = Ctype.new_local_type ~loc:term.term_loc Definition in
               let path = Path.Pident id in
@@ -1890,7 +2250,7 @@ let typed_logical_expression ?(is_list = fun _ -> false) ?(type_variables = []) 
               let id =
                 Ident.create_scoped ~scope
                   (Compiler_types.internal_name ~at:term.term_loc
-                     ("logical_annotation_" ^ name))
+                     ("logical_annotation_" ^ pass ^ "_" ^ name))
               in
               let declaration = Ctype.new_local_type ~loc:term.term_loc Definition in
               let declaration =
@@ -1916,7 +2276,13 @@ let typed_logical_expression ?(is_list = fun _ -> false) ?(type_variables = []) 
           | Tvar _ | Tunivar _ -> typ
           | desc -> Ctype.newty (Compiler_types.map_desc restore desc)
         in
-        let variables = List.map variables ~f:(fun (name, typ) -> (name, freeze typ)) in
+        (* A variable's type, as an annotated parameter's, without a trivial quantifier. *)
+        let value_type typ =
+          match Types.get_desc typ with Tpoly (body, []) -> body | _ -> typ
+        in
+        let variables =
+          List.map variables ~f:(fun (name, typ) -> (name, freeze (value_type typ)))
+        in
         let expected = Option.map expected ~f:freeze in
         let functions = List.map variables ~f:fst @ functions in
         let* expression = logical_expression ~functions ~is_list term in
@@ -2072,8 +2438,8 @@ let check_logical_expression ?is_list ?type_variables env ~functions ~variables 
 
 (** Infer annotation variables through contract constraints without changing the native
     function's generalized variables. *)
-let infer_ghost_bindings ?(flexible = []) env ~at ~parameters ~variables ~constraints
-    declarations =
+let infer_ghost_bindings_with ~flexible ~auxiliary ~names env ~at ~parameters ~variables
+    ~constraints declarations =
   let original_parameters = parameters in
   let original_variables = variables in
   let replacements =
@@ -2091,9 +2457,15 @@ let infer_ghost_bindings ?(flexible = []) env ~at ~parameters ~variables ~constr
   in
   let parameters = List.map parameters ~f:project in
   let variables = List.map variables ~f:(fun (name, typ) -> (name, project typ)) in
+  (* [names] name anonymous parameters for the annotations. *)
   let named =
     List.filter_map parameters ~f:(fun typ ->
         match Types.get_desc typ with Tvar (Some name) -> Some (name, typ) | _ -> None)
+    @ List.filter_map names ~f:(fun (name, typ) ->
+        Option.map
+          (List.find parameters ~f:(Types.eq_type typ))
+          ~f:(fun parameter -> (name, project parameter)))
+    |> List.stable_dedup ~compare:(fun (left, _) (right, _) -> String.compare left right)
   in
   let rec free_variables (seen, found) typ =
     let id = Types.get_id typ in
@@ -2135,7 +2507,9 @@ let infer_ghost_bindings ?(flexible = []) env ~at ~parameters ~variables ~constr
         |> List.filter_map ~f:(fun typ ->
             match Types.get_desc typ with
             | Tvar (Some name) -> Some (name, typ)
-            | _ -> None)
+            | _ ->
+                List.find_map named ~f:(fun (name, variable) ->
+                    Option.some_if (Types.eq_type variable typ) (name, typ)))
         |> List.dedup_and_sort ~compare:(fun (left, _) (right, _) ->
             String.compare left right)
       in
@@ -2205,8 +2579,14 @@ let infer_ghost_bindings ?(flexible = []) env ~at ~parameters ~variables ~constr
         let allowed =
           variables_of (original_parameters @ List.map original_variables ~f:snd)
         in
+        let resolved types =
+          List.for_all (variables_of types) ~f:(fun variable ->
+              List.exists allowed ~f:(Types.eq_type variable))
+        in
+        (* The last [auxiliary] declarations only name type variables, where they can. *)
+        let checked = List.take ghosts (List.length ghosts - auxiliary) in
         let unresolved =
-          List.find (variables_of ghosts) ~f:(fun variable ->
+          List.find (variables_of checked) ~f:(fun variable ->
               not (List.exists allowed ~f:(Types.eq_type variable)))
         in
         let* () =
@@ -2220,8 +2600,44 @@ let infer_ghost_bindings ?(flexible = []) env ~at ~parameters ~variables ~constr
         in
         Ok
           ( List.zip_exn (List.map declarations ~f:fst) ghosts,
-            List.zip_exn (List.map aliases ~f:fst) solved_aliases,
+            List.zip_exn (List.map aliases ~f:fst) solved_aliases
+            |> List.filter ~f:(fun (_, typ) -> resolved [ typ ]),
             List.zip_exn flexible solved_flexible )
+
+(** The type variable names of [t], without duplicates. *)
+let pty_variable_names (t : S.pty) =
+  let rec collect names (t : S.pty) =
+    match t with
+    | PTtyvar id -> id.S.pid_str :: names
+    | PTtyapp (_, arguments) | PTtuple arguments ->
+        List.fold arguments ~init:names ~f:collect
+    | PTarrow (a, b) -> collect (collect names a) b
+    | PTtyany | PTvariant _ -> names
+  in
+  List.dedup_and_sort (collect [] t) ~compare:String.compare
+
+(** The types of the ghost [declarations] that [constraints] determine, the type variables
+    their annotations name, and the solutions of [flexible]. An annotation's variable that
+    the constraints leave open names the anonymous parameter that [names] gives it, as
+    OCaml prints the function's type. *)
+let infer_ghost_bindings ?(flexible = []) ?(auxiliary = 0) ?(names = []) env ~at
+    ~parameters ~variables ~constraints declarations =
+  let infer names =
+    infer_ghost_bindings_with ~flexible ~auxiliary ~names env ~at ~parameters ~variables
+      ~constraints declarations
+  in
+  let* ((_, aliases, _) as inferred) = infer [] in
+  let written =
+    List.concat_map declarations ~f:(fun (_, t) -> pty_variable_names t)
+    |> List.dedup_and_sort ~compare:String.compare
+  in
+  let open_names =
+    List.filter names ~f:(fun (name, variable) ->
+        List.mem written name ~equal:String.equal
+        && (not (List.Assoc.mem aliases name ~equal:String.equal))
+        && not (List.exists aliases ~f:(fun (_, typ) -> Types.eq_type typ variable)))
+  in
+  if List.is_empty open_names then Ok inferred else infer open_names
 
 let check_logical_function env ~functions = function
   | S.Proof_function
@@ -2263,6 +2679,13 @@ let value_path env q =
   try
     let path, _ = Env.find_value_by_name (longident q) env in
     Some (Env.normalize_value_path None env path)
+  with Stdlib.Not_found -> None
+
+(** The type of the value [q] in [env], if there is one. *)
+let value_type env q =
+  try
+    let _, value = Env.find_value_by_name (longident q) env in
+    Some value.Types.val_type
   with Stdlib.Not_found -> None
 
 let mutex_context_path env =

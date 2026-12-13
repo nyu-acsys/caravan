@@ -6,6 +6,12 @@ Protected resources and native condition operations share polymorphic family ins
   $ raven --shh family.rav
   Verification successful.
 
+A polymorphic resource naming a library predicate instantiates its family before the
+mutex facade applies it.
+
+  $ caravan --shh family_queue.ml
+  Verification successful.
+
 A two-parameter carrier can permute its resource-family parameters.
 
   $ caravan --shh family_pair.ml

@@ -1,7 +1,7 @@
 (lang dune 3.12)
 (using menhir 2.1)
 
-(version 0.2.0)
+(version 0.3.0)
 
 (generate_opam_files)
 
@@ -23,7 +23,7 @@
   (dune
    (>= 3.12))
   (raven-ivl
-   (= 1.7.0))
+   (= 1.8.0))
   (menhir
    (and
     :build
@@ -31,7 +31,7 @@
   (ocamlformat
    (and
     :with-dev-setup
-    (>= 0.29.0)))
+    (>= 0.30.0)))
   (base
    (>= 0.14))
   (stdio

@@ -5,6 +5,21 @@
   "patterns": [
     {
       "name": "meta.embedded.block.caravan",
+      "match": "(\\(\\*@)\\s*(trusted|manual)\\s*(\\*\\))",
+      "captures": {
+        "1": {
+          "name": "punctuation.definition.annotation.begin.caravan"
+        },
+        "2": {
+          "name": "keyword.other.caravan"
+        },
+        "3": {
+          "name": "punctuation.definition.annotation.end.caravan"
+        }
+      }
+    },
+    {
+      "name": "meta.embedded.block.caravan",
       "begin": "\\(\\*@",
       "beginCaptures": {
         "0": {

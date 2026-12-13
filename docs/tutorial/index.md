@@ -91,7 +91,7 @@ git clone https://github.com/nyu-acsys/caravan.git
 cd caravan
 opam switch create caravan 5.5.0
 eval $(opam env --switch=caravan)
-opam pin add raven-ivl.1.7.0 "git+https://github.com/nyu-acsys/raven.git#$(cat RAVEN_REVISION)"
+opam pin add raven-ivl.1.8.0 "git+https://github.com/nyu-acsys/raven.git#$(cat RAVEN_REVISION)"
 opam install . --deps-only --with-test
 dune build
 ```
@@ -116,7 +116,8 @@ Use a Raven revision compatible with the one in `RAVEN_REVISION`. The full
 [extension setup guide](https://github.com/nyu-acsys/caravan/blob/main/vs-code/MARKETPLACE.md)
 cover further configuration.
 
-Continue with [contracts and ownership](./contracts), then compare
+Continue with [contracts and ownership](./contracts) and
+[higher-order functions](./higher-order), then compare
 [automatic and manual concurrent proofs](./concurrent-proofs). Continue with
 [weak memory](./weak-memory) for advanced shared-field disciplines and
 release/acquire proofs. The remaining chapters describe

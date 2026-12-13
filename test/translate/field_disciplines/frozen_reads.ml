@@ -129,7 +129,7 @@ let generic_clients () =
   assert (generic_read (generic_seal true))
 
 let carried_read (cell : cell) = cell.value
-(*@ Ghost.State.frozen_scope (fun load () ->
+(*@ Ghost.Carry.frozen_scope (fun load () ->
     let result = load () in
     (result, result)) *)
 (*@ manual *)

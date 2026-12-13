@@ -1,0 +1,4 @@
+module X = struct
+  proof result = first xs
+    ensures (match xs with [] -> result = 0 | y :: _ -> result = y) = ()
+end

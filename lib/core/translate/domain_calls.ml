@@ -204,13 +204,16 @@ let spawn ~types ~tasks (callback : Typedtree.expression) =
                 | Some value -> Ok value
                 | None ->
                     unsupported argument.exp_loc
-                      "A domain task argument computed inside its closure; move the \
-                       computation into the verified task")
+                      "A spawned lambda in a local module or a functor with an unnamed \
+                       parameter type")
           in
           if List.length values = List.length task.domain_inputs then
             Ok ({ task with domain_capture_hints = capture_hints values }, values)
           else unsupported body.exp_loc "A partially applied domain task"
-      | _ -> unsupported body.exp_loc "A domain closure other than a call of a known task"
+      | _ ->
+          unsupported body.exp_loc
+            "A spawned lambda in a local module or a functor with an unnamed parameter \
+             type"
       end
   | _ -> unsupported callback.exp_loc "A dynamically selected domain task"
 
@@ -400,6 +403,20 @@ let analyze ~canonical ~types ~tasks ~functions function_ =
         (List.concat_map children ~f:fst, Unknown)
   in
   Result.map (inspect bindings function_.body) ~f:fst
+
+(** Whether [body] uses a Domain operation. *)
+let uses_domain (body : Typedtree.expression) =
+  let found = ref false in
+  let expr iterator (e : Typedtree.expression) =
+    begin match e.exp_desc with
+    | Texp_ident (path, _, _) when Option.is_some (operation path) -> found := true
+    | _ -> ()
+    end;
+    Tast_iterator.default_iterator.expr iterator e
+  in
+  let iterator = { Tast_iterator.default_iterator with expr } in
+  iterator.expr iterator body;
+  !found
 
 let application_raises calls expression =
   match List.Assoc.find calls (key expression) ~equal:Poly.equal with

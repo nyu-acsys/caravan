@@ -1,4 +1,4 @@
-# 6. Semantics and verification limits
+# 7. Semantics and verification limits
 
 A proof establishes properties of Caravan's runtime model under the function's
 precondition and its dependency contracts. The following distinctions matter when
@@ -137,9 +137,16 @@ that establishes types, not imported behavioral contracts.
 - Imported `.mli` contracts are assumed when checking clients. Verify their
   implementations separately against those same contracts. Importing a contract
   never verifies its implementation or loads its private proof as an assumption.
-- Bundled standard-library behavioral contracts are trusted. Their mathematical
-  models and auxiliary lemmas are checked by `caravan --check-stdlib` and by the
-  regression suite.
+- Bundled standard-library contracts are assumed when checking clients. Where Caravan
+  bundles an implementation, a copy of the standard library's own definitions, like
+  most of `List`'s and `Option`'s, `caravan --check-stdlib` verifies it against those contracts, along
+  with their mathematical models and auxiliary lemmas. That the copies behave as the
+  standard library does is trusted, as are the contracts without one, like
+  `Seq.empty`.
+- A program's closure that an interface's closure specification describes, by capturing
+  its other parameters, is trusted to hold the specification for exactly those values,
+  as a sequence capturing its list does `Seq.persistent`. The program checks each such
+  closure against the specification's call clause.
 - Domain fork/join ownership transfer uses a trusted parameterized Raven interface.
   The task implementation is still verified against the operation contract;
   declaring a task facade does not make that implementation trusted.
@@ -168,7 +175,7 @@ Run `caravan --help` for the complete command-line interface. Common options are
 | `--cache-dir DIR` | Reuse successful checks with unchanged proof dependencies. |
 | `--only NAME` | Check one source member or module and its attached proof obligations. |
 | `--emit-rav` | Inspect the generated Raven program instead of verifying it. |
-| `--check-stdlib` | Check bundled mathematical models and lemmas. |
+| `--check-stdlib[=MODULES]` | Check the bundled standard-library implementations, models and lemmas, or only those of the named modules, such as `List`. |
 
 For focused verification, `caravan --only of_list queue.ml` checks `of_list`,
 its local helpers, and attached proof steps. Qualified names select nested members,

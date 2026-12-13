@@ -44,6 +44,13 @@ let terms ?expected ?(logical_types = []) ?(restricted = false) ?(proof_ids = []
         | _ -> substitution)
   in
   let normalize typ = Subst.type_expr logical_substitution (monotype typ) in
+  (* An annotated type, with the type variables that [annotation] names. *)
+  let annotated ~at ~expected typ =
+    match annotation with
+    | None -> Source.ocaml_type environment ~at typ
+    | Some annotation -> annotation ~at ~expected typ
+  in
+  let bound_type ~at typ = annotated ~at ~expected:None typ in
   let infer ?(functions = []) variables term =
     Source.infer_logical_expression environment ~functions
       ~variables:
@@ -51,7 +58,36 @@ let terms ?expected ?(logical_types = []) ?(restricted = false) ?(proof_ids = []
              Option.map typ ~f:(fun typ -> (name, normalize typ))))
       term
   in
-  let instantiate_predicate ~at parameters actuals =
+  (* A callback's environment, of the callback's function type, is not generic. *)
+  let rec instantiate_predicate ~at parameters actuals =
+    let is_function typ =
+      match Types.get_desc (Datatypes.expand logical_types typ) with
+      | Tarrow _ -> true
+      | _ -> false
+    in
+    if
+      List.exists parameters ~f:is_function
+      && List.length actuals = List.length parameters
+    then
+      let paired = List.zip_exn parameters actuals in
+      let* instantiated =
+        instantiate_values ~at
+          (List.filter_map paired ~f:(fun (p, _) ->
+               Option.some_if (not (is_function p)) p))
+          (List.filter_map paired ~f:(fun (p, a) ->
+               Option.some_if (not (is_function p)) a))
+      in
+      let rec merge paired instantiated =
+        match (paired, instantiated) with
+        | [], _ -> []
+        | (p, a) :: rest, _ when is_function p ->
+            Option.value a ~default:p :: merge rest instantiated
+        | _ :: rest, i :: instantiated -> i :: merge rest instantiated
+        | (p, _) :: rest, [] -> p :: merge rest []
+      in
+      Ok (merge paired instantiated)
+    else instantiate_values ~at parameters actuals
+  and instantiate_values ~at parameters actuals =
     let expand = Datatypes.expand logical_types in
     let* predicate =
       Generic_parameters.discover ~expand
@@ -619,9 +655,7 @@ let terms ?expected ?(logical_types = []) ?(restricted = false) ?(proof_ids = []
             (List.map binders ~f:(fun (id, typ) ->
                  let* typ =
                    Option.value_map typ ~default:(Ok None) ~f:(fun typ ->
-                       Result.map
-                         (Source.ocaml_type environment ~at:id.S.pid_loc typ)
-                         ~f:Option.some)
+                       Result.map (bound_type ~at:id.S.pid_loc typ) ~f:Option.some)
                  in
                  Ok (id.S.pid_str, typ)))
         in
@@ -633,7 +667,7 @@ let terms ?expected ?(logical_types = []) ?(restricted = false) ?(proof_ids = []
         let* () = require ~at:body.term_loc Predef.type_bool typ in
         Ok (Some Predef.type_bool)
     | Tcomprehension ((id, typ), body) ->
-        let* typ = Source.ocaml_type environment ~at:id.pid_loc typ in
+        let* typ = bound_type ~at:id.pid_loc typ in
         let* body_type =
           walk
             ((id.pid_str, Some typ)
@@ -678,11 +712,7 @@ let terms ?expected ?(logical_types = []) ?(restricted = false) ?(proof_ids = []
         end
     | Tcast (value, typ) ->
         let* actual = walk variables value in
-        let* expected =
-          match annotation with
-          | None -> Source.ocaml_type environment ~at:term.term_loc typ
-          | Some annotation -> annotation ~at:term.term_loc ~expected:actual typ
-        in
+        let* expected = annotated ~at:term.term_loc ~expected:actual typ in
         let* () = require ~at:term.term_loc expected actual in
         Ok (Some expected)
     | Ttuple values ->
@@ -740,8 +770,22 @@ let terms ?expected ?(logical_types = []) ?(restricted = false) ?(proof_ids = []
                 check_expected variables expected term typ))))
     ~f:(fun _ -> ())
 
-let expression ?(logical_types = []) ?predicates ~environment ~variables term =
-  terms ~logical_types ?predicates ~environment ~variables [ term ]
+let expression ?(logical_types = []) ?predicates ?annotation ~environment ~variables term
+    =
+  terms ~logical_types ?predicates ?annotation ~environment ~variables [ term ]
+
+(** The named type variables of [typ], by their names. *)
+let named_variables typ =
+  let found = ref [] in
+  let rec visit typ =
+    match Types.get_desc typ with
+    | Tvar (Some name) | Tunivar (Some name) ->
+        if not (List.Assoc.mem !found name ~equal:String.equal) then
+          found := (name, typ) :: !found
+    | _ -> Btype.iter_type_expr visit typ
+  in
+  visit typ;
+  !found
 
 let check ?(logical_types = []) ?(restricted = false) ?predicates ?environment source
     (signature : Module_inventory.signature_value) (contract : S.contract) =
@@ -767,6 +811,13 @@ let check ?(logical_types = []) ?(restricted = false) ?predicates ?environment s
   in
   let at = signature.declaration.val_loc in
   let argument_types, result_type = arguments signature.declaration.val_val.val_type in
+  (* The contract's types may name the value's type variables, as its implicit
+     parameters' annotations do. *)
+  let named = named_variables signature.declaration.val_val.val_type in
+  let ocaml_type ~at typ =
+    Source.ocaml_type ~variables:named ~closed:false environment ~at typ
+  in
+  let annotation ~at ~expected:_ typ = ocaml_type ~at typ in
   let* variables =
     match contract.header with
     | None -> Ok [ ("result", result_type) ]
@@ -789,8 +840,8 @@ let check ?(logical_types = []) ?(restricted = false) ?predicates ?environment s
             (List.filter_map (header.hd_args @ header.hd_ret) ~f:(function
               | S.Lghost (id, typ) ->
                   Some
-                    (Result.map (Source.ocaml_type environment ~at:id.pid_loc typ)
-                       ~f:(fun typ -> (id.pid_str, typ)))
+                    (Result.map (ocaml_type ~at:id.pid_loc typ) ~f:(fun typ ->
+                         (id.pid_str, typ)))
               | Lwild | Lunit _ | Lvar _ -> None))
         in
         let result =
@@ -801,13 +852,17 @@ let check ?(logical_types = []) ?(restricted = false) ?predicates ?environment s
         Ok ((Option.value result ~default:"result", result_type) :: (inputs @ ghosts))
   in
   let* () =
-    terms ~logical_types ~restricted ~proof_ids ?predicates ~environment ~variables
-      ~expected:Predef.type_bool
+    terms ~logical_types ~restricted ~proof_ids ?predicates ~annotation ~environment
+      ~variables ~expected:Predef.type_bool
       (contract.requires @ contract.ensures @ contract.atomic_requires
      @ contract.atomic_ensures)
   in
-  terms ~logical_types ~restricted ~proof_ids ?predicates ~environment ~variables
-    ~expected:Predef.type_int contract.variant
+  (* A variant's components are ordered as Raven orders their types: integers, or data
+     by their subterms. *)
+  Result.all_unit
+    (List.map contract.variant ~f:(fun term ->
+         terms ~logical_types ~restricted ~proof_ids ?predicates ~annotation ~environment
+           ~variables [ term ]))
 
 (** Lowering shares the implementation's lexical names only when their meanings agree. *)
 let lowerable ?(value_paths = Path_bindings.empty) source
@@ -818,10 +873,28 @@ let lowerable ?(value_paths = Path_bindings.empty) source
     Report.unsupported at
       "A signature contract whose names have a different implementation scope"
   in
+  let variables = named_variables view.declaration.val_val.val_type in
+  (* A variable only the contract names stands for the same type in both scopes. *)
+  let rec contract_only names : S.pty -> string list = function
+    | PTtyvar id when not (List.Assoc.mem variables id.S.pid_str ~equal:String.equal) ->
+        id.pid_str :: names
+    | PTtyapp (_, arguments) | PTtuple arguments ->
+        List.fold arguments ~init:names ~f:contract_only
+    | PTarrow (a, b) -> contract_only (contract_only names a) b
+    | PTtyvar _ | PTtyany | PTvariant _ -> names
+  in
   let check_type at typ =
-    let* declared = Source.ocaml_type original ~at typ in
+    let variables =
+      List.map
+        (List.dedup_and_sort (contract_only [] typ) ~compare:String.compare)
+        ~f:(fun name -> (name, Btype.newgenvar ~name ()))
+      @ variables
+    in
+    let* declared = Source.ocaml_type ~variables ~closed:false original ~at typ in
     let declared = Subst.type_expr view.substitution declared in
-    let* implemented = Source.ocaml_type environment ~at typ in
+    let* implemented = Source.ocaml_type ~variables ~closed:false environment ~at typ in
+    (* The signature's own names, where the implementation scope is the signature. *)
+    let implemented = Subst.type_expr view.substitution implemented in
     let* equal =
       compiler ~at (fun () ->
           Ctype.is_equal environment false [ declared ] [ implemented ])
@@ -983,7 +1056,16 @@ let lowerable ?(value_paths = Path_bindings.empty) source
               | Lvar id -> Ok (Some id.pid_str)
               | Lwild | Lunit _ -> Ok None))
         in
-        Ok ("result" :: List.filter_opt names)
+        let* implicit =
+          Result.all
+            (List.map header.hd_implicit ~f:(fun p ->
+                 let* () =
+                   Option.value_map p.S.implicit_type ~default:(Ok ())
+                     ~f:(check_type p.implicit_name.pid_loc)
+                 in
+                 Ok p.implicit_name.pid_str))
+        in
+        Ok (("result" :: List.filter_opt names) @ implicit)
   in
   terms names
     (contract.requires @ contract.ensures @ contract.atomic_requires

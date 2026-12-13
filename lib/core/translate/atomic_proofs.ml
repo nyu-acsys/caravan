@@ -126,8 +126,8 @@ let rec loop_invariants ?(counter = "") ?(inputs = []) ?guard ?annotation ctx ~a
           | _ ->
               State.of_result
                 (error body.term_loc
-                   "A loop invariant takes its ghost state, or a fold's accumulator and \
-                    remaining list, optionally followed by its ghost state")
+                   "A loop invariant takes its carried value, or a fold's accumulator \
+                    and remaining list, optionally followed by its carried value")
         in
         let* env, bindings =
           State.fold (List.zip_exn patterns values) ~init:(env, [])
@@ -181,9 +181,7 @@ let rec loop_invariants ?(counter = "") ?(inputs = []) ?guard ?annotation ctx ~a
                         State.of_result
                           (error x.pid_loc "A witnessed name needs a type annotation")
                   in
-                  let* t =
-                    State.of_result (Source.ocaml_type ctx.given.env ~at:x.pid_loc typ)
-                  in
+                  let* t = State.of_result (source_type ctx.given ~at:x.pid_loc typ) in
                   let* typ = State.typ ctx ~at:x.pid_loc t in
                   let+ raven = State.fresh x.pid_str in
                   (x.pid_str, raven, t, typ, loc x.pid_loc))
@@ -220,13 +218,23 @@ let rec loop_invariants ?(counter = "") ?(inputs = []) ?guard ?annotation ctx ~a
           State.return [ Mutex_contract.execution_context ~loc:l owner held ]
       | _ -> State.return []
   in
+  let guarded e =
+    R.Spec.make
+      (Option.value_map guard ~default:e ~f:(fun g -> R.Expr.binary ~loc:l Impl g e))
+  in
+  (* A loop's own raises clauses state its context where it raises. *)
+  let execution_invariants =
+    if List.is_empty spec.loop_raises || List.is_empty context_terms then
+      List.map execution_invariants ~f:R.Spec.make
+    else List.map execution_invariants ~f:guarded
+  in
   let execution_invariants =
     execution_invariants
     @
     if ctx.given.visibility_execution then
       Option.to_list
-        (Option.map ctx.given.execution_owner
-           ~f:(Execution_contract.visibility_context ~loc:l))
+        (Option.map ctx.given.execution_owner ~f:(fun owner ->
+             R.Spec.make (Execution_contract.visibility_context ~loc:l owner)))
     else []
   in
   let env =
@@ -260,10 +268,6 @@ let rec loop_invariants ?(counter = "") ?(inputs = []) ?guard ?annotation ctx ~a
   in
   let+ facts = State.gets (fun (s : State.state) -> s.carried.facts) in
   let invariants = invariants @ Option.to_list related in
-  let guarded e =
-    R.Spec.make
-      (Option.value_map guard ~default:e ~f:(fun g -> R.Expr.binary ~loc:l Impl g e))
-  in
   let witnessed, bound =
     List.partition_tf free ~f:(fun (x, _, _, _, _) -> witnessed_name x)
   in
@@ -309,8 +313,7 @@ let rec loop_invariants ?(counter = "") ?(inputs = []) ?guard ?annotation ctx ~a
               if runtime raven then value_spec ctx ~loc:l t raven
               else range_spec ~loc:l t raven))
   in
-  ( ranges @ facts @ user @ List.map execution_invariants ~f:R.Spec.make,
-    { entry; witnesses } )
+  (ranges @ facts @ user @ execution_invariants, { entry; witnesses })
 
 (** Makes the witnessed names available to the outline steps after the loop. *)
 and export_loop_witnesses ?annotation ~at (witnessed : loop_witnesses) =
@@ -2076,17 +2079,23 @@ let unit_linearization ctx (expression : Typedtree.expression) =
       State.of_result (error at "A unit expression supports only a commit annotation")
 
 (** The statements committing the open update [au], opened by the step at [step], of a
-    function that linearized: at once if it has no result, and otherwise at the end of the
-    arm whose value is its result. *)
+    function that linearized: at once if its result and outcome are private or absent, and
+    otherwise at the end of the arm whose value is its result. *)
 let commit_now (au : au) ~(step : Location.t) =
   let open State.Syntax in
   (* The commit waits for the result, or for the outcome, which a raise may decide. *)
-  if au.has_result || Option.is_some au.raising then
+  if
+    (au.has_result && not au.private_result)
+    || (Option.is_some au.raising && not au.private_outcome)
+  then
     let+ () = put_au_state Committing in
     []
   else
     let* () = put_au_state Committed in
-    au.close Commit ~value:(R.Expr.tuple ~loc:(loc step) []) ~outcome:Returned
+    let value =
+      if au.has_result then au.placeholder else R.Expr.tuple ~loc:(loc step) []
+    in
+    au.close Commit ~value ~outcome:Returned
 
 (** The open structure with a pending field among the invariants of the function, with its
     invariant's arguments and open state; [message] at [at] if there is none. *)

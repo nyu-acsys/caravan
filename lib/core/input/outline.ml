@@ -123,6 +123,18 @@ let rec application (e : Parsetree.expression) =
       (f, inner @ args)
   | _ -> (e, [])
 
+(** The attribute of an identifier that a spec functor's instance qualifies, which anchors
+    match as written: [make] for [P.make]. *)
+let instance_attribute = "caravan.instance"
+
+let instance_name (e : Parsetree.expression) =
+  match e.pexp_desc with
+  | Pexp_ident { txt = Ldot (_, name); _ }
+    when List.exists e.pexp_attributes ~f:(fun attribute ->
+             String.equal attribute.attr_name.txt instance_attribute) ->
+      Some name.txt
+  | _ -> None
+
 (** Whether the code [e] is what the anchor [a] writes, modulo formatting, parentheses and
     [@@] and [|>]. *)
 let rec matches (a : Parsetree.expression) (e : Parsetree.expression) =
@@ -135,6 +147,9 @@ let rec matches (a : Parsetree.expression) (e : Parsetree.expression) =
         Poly.equal la le && matches a e)
   else
     match (a.pexp_desc, e.pexp_desc) with
+    | Pexp_ident { txt = Lident written; _ }, Pexp_ident _
+      when Option.exists (instance_name e) ~f:(String.equal written) ->
+        true
     | Pexp_ident a, Pexp_ident e ->
         Poly.equal (Longident.flatten a.txt) (Longident.flatten e.txt)
     | Pexp_constant a, Pexp_constant e -> Poly.equal a.pconst_desc e.pconst_desc
@@ -534,6 +549,7 @@ let synthesized ?(prefix = "") ?outline ~proof_text ~(origin : Location.t) posit
           loc = origin;
         };
     outline;
+    parsed = None;
   }
 
 (** The loop whose first executed expression is [code]. *)
@@ -542,6 +558,7 @@ let loop_body definition (code : Parsetree.expression) ~at =
     match expression.pexp_desc with
     | Pexp_sequence (before, _) | Pexp_constraint (before, _) -> first before
     | Pexp_let (_, [ binding ], _) -> first binding.pvb_expr
+    | Pexp_ifthenelse (condition, _, _) -> first condition
     | _ -> expression
   in
   let bodies =
@@ -552,21 +569,6 @@ let loop_body definition (code : Parsetree.expression) ~at =
         | (Pexp_while (_, body) | Pexp_for (_, _, _, _, body))
           when Poly.equal (first body).pexp_loc code.pexp_loc ->
             Some body
-        | Pexp_apply
-            ( {
-                pexp_desc =
-                  Pexp_ident
-                    { txt = Lident "fold_left" | Ldot (_, { txt = "fold_left"; _ }); _ };
-                _;
-              },
-              [ (_, callback); _; _ ] ) ->
-            begin match callback.pexp_desc with
-            | Pexp_function (_, _, Pfunction_body body)
-              when Poly.equal expression.pexp_loc code.pexp_loc
-                   || Poly.equal (first body).pexp_loc code.pexp_loc ->
-                Some body
-            | _ -> None
-            end
         | _ -> None)
   in
   match bodies with
@@ -621,17 +623,26 @@ let rec outline_annotations ~proof_text definitions (outline : S.outline) =
                       Printf.sprintf "%d" action_loc.loc_start.pos_cnum )
                     :: !loops;
                   Ok (Some body)
-              | Linearize | Initializes | Scope | Wrapped_scope -> Ok None
+              | Return -> (
+                  match code.pexp_desc with
+                  | Pexp_function _ -> Ok None
+                  | _ -> error anchor_loc "On return at (code) anchors a lambda")
+              | Linearize | Initializes | Scope | Wrapped_scope | Choices -> Ok None
             in
+            (* Ghost code at a lambda's return follows the lambda, as after a function. *)
             let place =
-              Option.value_map body ~default:(step_end code) ~f:(fun body ->
-                  body.pexp_loc.loc_start)
+              match action with
+              | Return -> code.pexp_loc.loc_end
+              | _ ->
+                  Option.value_map body ~default:(step_end code) ~f:(fun body ->
+                      body.pexp_loc.loc_start)
             in
             let prefix =
               match action with
-              | Linearize | Initializes | Loop -> ""
+              | Linearize | Initializes | Loop | Choices -> ""
               | Scope -> "Ghost.scope "
               | Wrapped_scope -> ""
+              | Return -> "proof "
             in
             let* context =
               uses ~visible ~step_loc:action_loc ~regions:(regions_of regions code)
@@ -648,8 +659,9 @@ let rec outline_annotations ~proof_text definitions (outline : S.outline) =
             let annotation =
               let target =
                 match action with
-                | Scope | Wrapped_scope | Loop -> Some code.pexp_loc
-                | Linearize | Initializes -> None
+                | Scope | Wrapped_scope | Loop | Choices | Return | Linearize ->
+                    Some code.pexp_loc
+                | Initializes -> None
               in
               synthesized ~prefix
                 ~outline:{ context with target; export }
@@ -688,8 +700,9 @@ let rec outline_annotations ~proof_text definitions (outline : S.outline) =
             in
             let previous =
               match action with
-              | Loop -> previous
-              | Linearize | Initializes | Scope | Wrapped_scope -> place.pos_cnum
+              (* The steps of a loop body or a callback lie within the anchored code. *)
+              | Loop | Choices -> previous
+              | Linearize | Initializes | Scope | Wrapped_scope | Return -> place.pos_cnum
             in
             Ok (previous, visible, annotation :: annotations)
         | On_return { return_loc; return_adapter } ->
@@ -758,7 +771,9 @@ let rec outline_annotations ~proof_text definitions (outline : S.outline) =
   let manual =
     if
       List.exists outline.outline_steps ~f:(function
-        | S.At { action = Linearize | Loop; _ } | Let _ | Nested _ | Initially _ -> false
+        | S.At { action = Linearize | Loop | Choices; _ } | Let _ | Nested _ | Initially _
+          ->
+            false
         | At _ | On_return _ -> true)
     then
       [
@@ -767,6 +782,7 @@ let rec outline_annotations ~proof_text definitions (outline : S.outline) =
           loc = at_position after;
           origin = None;
           outline = None;
+          parsed = None;
         };
       ]
     else []
@@ -801,7 +817,9 @@ let annotations ~proof_text ~(structure : Parsetree.structure) ~annotations
     let proof (a : Annotation.t) =
       match Annotation.kind a with
       | Ghost | Scope | Returns | Proof | Manual | Linearization | Initializes -> true
-      | Contract | Loop | Predicate | Ghost_module | Initially | Trusted -> false
+      | Contract | Loop | Choices | Predicate | Closure | Ghost_module | Initially
+      | Trusted ->
+          false
     in
     match (outlines, List.filter annotations ~f:proof) with
     | _ :: _, (first : Annotation.t) :: _ ->

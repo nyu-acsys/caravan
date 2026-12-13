@@ -17,7 +17,7 @@ let read (cell : 'a Atomic.t) = Atomic.get cell
 let retry (cell : 'a Atomic.t) =
   let _ =
     Atomic.get cell
-    (*@ Ghost.State.scope (fun step () ->
+    (*@ Ghost.Carry.scope (fun step () ->
       let token = Retry.bind () in
       let value = Retry.access token cell in
       unfold contents cell value;
@@ -27,7 +27,7 @@ let retry (cell : 'a Atomic.t) =
       (result, token)) *)
   in
   Atomic.get cell
-(*@ Ghost.State.scope (fun step (token : 'a Retry.token) ->
+(*@ Ghost.Carry.scope (fun step (token : 'a Retry.token) ->
     let value = Retry.access token cell in
     unfold contents cell value;
     let result = step () in

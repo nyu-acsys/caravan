@@ -1,20 +1,20 @@
 let state_chain (cell : int Atomic.t) =
   let first =
     Atomic.get cell
-    (*@ Ghost.State.scope (fun step () ->
+    (*@ Ghost.Carry.scope (fun step () ->
       let result = step () in
       (result, result)) *)
   in
   let second =
     Atomic.exchange cell (first + 1)
-    (*@ Ghost.State.scope (fun step (known : int) ->
+    (*@ Ghost.Carry.scope (fun step (known : int) ->
       let result = step () in
       assert (result = known);
       (result, (known, known + 1))) *)
   in
   let third =
     Atomic.get cell
-    (*@ Ghost.State.scope (fun step (before, after) ->
+    (*@ Ghost.Carry.scope (fun step (before, after) ->
       let result = step () in
       assert (result = after);
       (result, ())) *)
@@ -28,25 +28,25 @@ let state_chain (cell : int Atomic.t) =
 let branch_state (cell : int Atomic.t) choose =
   let initial =
     Atomic.get cell
-    (*@ Ghost.State.scope (fun step () ->
+    (*@ Ghost.Carry.scope (fun step () ->
       let result = step () in
       (result, result)) *)
   in
   let _ =
     if choose then Atomic.get cell
-      (*@ Ghost.State.scope (fun step (saved : int) ->
+      (*@ Ghost.Carry.scope (fun step (saved : int) ->
         let result = step () in
         assert (result = saved);
         (result, true)) *)
     else Atomic.get cell
-    (*@ Ghost.State.scope (fun step (saved : int) ->
+    (*@ Ghost.Carry.scope (fun step (saved : int) ->
         let result = step () in
         assert (result = saved);
         (result, ())) *)
   in
   let final =
     Atomic.get cell
-    (*@ Ghost.State.scope (fun step (saved : int) ->
+    (*@ Ghost.Carry.scope (fun step (saved : int) ->
       let result = step () in
       assert (result = saved);
       (result, saved)) *)
@@ -60,25 +60,25 @@ let branch_state (cell : int Atomic.t) choose =
 let nested_rhs (cell : int Atomic.t) =
   let _ =
     Atomic.get cell
-    (*@ Ghost.State.scope (fun step () ->
+    (*@ Ghost.Carry.scope (fun step () ->
       let result = step () in
       (result, result)) *)
   in
   let _ =
     let _ =
       Atomic.get cell
-      (*@ Ghost.State.scope (fun step (saved : int) ->
+      (*@ Ghost.Carry.scope (fun step (saved : int) ->
         let result = step () in
         (result, false)) *)
     in
     Atomic.get cell
-    (*@ Ghost.State.scope (fun step (changed : bool) ->
+    (*@ Ghost.Carry.scope (fun step (changed : bool) ->
       let result = step () in
       assert (changed = false);
       (result, changed)) *)
   in
   Atomic.get cell
-(*@ Ghost.State.scope (fun step (saved : int) ->
+(*@ Ghost.Carry.scope (fun step (saved : int) ->
     let result = step () in
     assert (result = saved);
     (result, saved)) *)
@@ -90,7 +90,7 @@ let nested_rhs (cell : int Atomic.t) =
 let ordinary_scope (cell : int Atomic.t) =
   let _ =
     Atomic.get cell
-    (*@ Ghost.State.scope (fun step () ->
+    (*@ Ghost.Carry.scope (fun step () ->
       let result = step () in
       (result, result)) *)
   in
@@ -101,7 +101,7 @@ let ordinary_scope (cell : int Atomic.t) =
       result) *)
   in
   Atomic.get cell
-(*@ Ghost.State.scope (fun step (saved : int) ->
+(*@ Ghost.Carry.scope (fun step (saved : int) ->
     let result = step () in
     assert (result = saved);
     (result, saved)) *)
@@ -113,7 +113,7 @@ let ordinary_scope (cell : int Atomic.t) =
 let loop_state (cell : int Atomic.t) count =
   let _ =
     Atomic.get cell
-    (*@ Ghost.State.scope (fun step () ->
+    (*@ Ghost.Carry.scope (fun step () ->
       let result = step () in
       (result, result)) *)
   in
@@ -121,14 +121,14 @@ let loop_state (cell : int Atomic.t) count =
     (*@ invariant (fun saved -> own cell value && saved = value) *)
     let _ =
       Atomic.get cell
-      (*@ Ghost.State.scope (fun step (saved : int) ->
+      (*@ Ghost.Carry.scope (fun step (saved : int) ->
         let result = step () in
         (result, ())) *)
     in
     ()
   done;
   Atomic.get cell
-(*@ Ghost.State.scope (fun step (saved : int) ->
+(*@ Ghost.Carry.scope (fun step (saved : int) ->
     let result = step () in
     assert (result = saved);
     (result, saved)) *)
@@ -139,11 +139,11 @@ let loop_state (cell : int Atomic.t) count =
 
 let sequence_state (cell : int Atomic.t) =
   Atomic.get cell
-  (*@ Ghost.State.scope (fun step () ->
+  (*@ Ghost.Carry.scope (fun step () ->
     let result = step () in
     (result, result)) *);
   Atomic.get cell
-(*@ Ghost.State.scope (fun step (saved : int) ->
+(*@ Ghost.Carry.scope (fun step (saved : int) ->
     let result = step () in
     assert (result = saved);
     (result, saved)) *)
@@ -157,12 +157,12 @@ type marker = unit
 let unit_alias (cell : int Atomic.t) =
   let _ =
     Atomic.get cell
-    (*@ Ghost.State.scope (fun step () ->
+    (*@ Ghost.Carry.scope (fun step () ->
       let result = step () in
       (result, (() : marker))) *)
   in
   Atomic.get cell
-(*@ Ghost.State.scope (fun step () ->
+(*@ Ghost.Carry.scope (fun step () ->
     let result = step () in
     (result, ())) *)
 (*@ manual *)

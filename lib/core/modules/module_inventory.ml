@@ -456,14 +456,108 @@ let merge_signature view included =
 let add_path paths path =
   if List.mem paths path ~equal:Path.same then paths else paths @ [ path ]
 
-let annotations_in scope children annotations =
+let annotations_in ~separate scope children annotations =
+  let contains = Declaration_scope.contains_in_source ~separate in
   List.filter annotations ~f:(fun (annotation : Annotation.t) ->
-      Declaration_scope.contains_in_input scope.Declaration_scope.location annotation.loc
-      && not
-           (List.exists children ~f:(fun child ->
-                Declaration_scope.contains_in_input child annotation.loc)))
+      contains scope.Declaration_scope.location annotation.loc
+      && not (List.exists children ~f:(fun child -> contains child annotation.loc)))
 
 let scope location : Declaration_scope.t = { location }
+
+(** [view] refined by the constraints of [with type t = ...] and [with type t := ...] on
+    its own types: its values' types have the constraints' definitions in place of those
+    types, keeping their own type variables, and a substituted type is no longer its
+    member. *)
+let refine_signature ~at view constraints =
+  let* definitions =
+    List.map constraints ~f:(fun (_, (name : Longident.t Location.loc), constraint_) ->
+        let* declaration, destructive =
+          match constraint_ with
+          | Typedtree.Twith_type declaration -> Ok (declaration, false)
+          | Twith_typesubst declaration -> Ok (declaration, true)
+          | Twith_module _ | Twith_modtype _ | Twith_modsubst _ | Twith_modtypesubst _ ->
+              Report.unsupported name.loc "A module or module type constraint"
+        in
+        let* member =
+          match name.txt with
+          | Lident member -> Ok member
+          | Ldot _ | Lapply _ ->
+              Report.unsupported name.loc "A constraint on a nested type"
+        in
+        let* refined =
+          match List.Assoc.find view.signature_types member ~equal:String.equal with
+          | Some refined -> Ok refined
+          | None ->
+              Report.unsupported name.loc "A constraint on a type outside the signature"
+        in
+        match declaration.typ_type.type_manifest with
+        | None -> Report.unsupported name.loc "A constraint without a type definition"
+        | Some body ->
+            Ok (member, refined, declaration.typ_type.type_params, body, destructive))
+    |> Result.all
+  in
+  let* () =
+    match (view.signature_resources, view.signature_modules, view.signature_modtypes) with
+    | [], [], [] -> Ok ()
+    | _ ->
+        Report.unsupported at
+          "A module type refinement of a signature with predicates or modules"
+  in
+  (* [body] with [arguments] for [parameters]. *)
+  let rec instantiate parameters arguments body =
+    match List.findi parameters ~f:(fun _ parameter -> Types.eq_type parameter body) with
+    | Some (index, _) -> List.nth_exn arguments index
+    | None -> (
+        match Types.get_desc body with
+        | Tvar _ | Tunivar _ -> body
+        | desc ->
+            Btype.newgenty
+              (Compiler_types.map_desc (instantiate parameters arguments) desc))
+  in
+  let rec expand substitution typ =
+    match Types.get_desc typ with
+    | Tvar _ | Tunivar _ -> typ
+    | Tconstr (path, arguments, _) as desc -> (
+        let definition =
+          List.find definitions
+            ~f:(fun (_, (declaration : Typedtree.type_declaration), _, _, _) ->
+              Path.same
+                (Subst.type_path substitution path)
+                (Path.Pident declaration.typ_id))
+        in
+        match definition with
+        | Some (_, _, parameters, body, _) ->
+            expand substitution
+              (instantiate parameters (List.map arguments ~f:(expand substitution)) body)
+        | None -> Btype.newgenty (Compiler_types.map_desc (expand substitution) desc))
+    | desc -> Btype.newgenty (Compiler_types.map_desc (expand substitution) desc)
+  in
+  let refine_value (value : signature_value) =
+    let declaration = value.declaration in
+    let typ = expand value.substitution declaration.val_desc.ctyp_type in
+    {
+      value with
+      declaration =
+        {
+          declaration with
+          val_val = { declaration.val_val with val_type = typ };
+          val_desc = { declaration.val_desc with ctyp_type = typ };
+        };
+    }
+  in
+  let substituted name =
+    List.exists definitions ~f:(fun (member, _, _, _, destructive) ->
+        destructive && String.equal member name)
+  in
+  Ok
+    {
+      view with
+      signature_values =
+        List.map view.signature_values ~f:(fun (name, value) ->
+            (name, refine_value value));
+      signature_types =
+        List.filter view.signature_types ~f:(fun (name, _) -> not (substituted name));
+    }
 
 let build (source : Source.t) (structure : Typedtree.structure) :
     (t, Report.error) Result.t =
@@ -724,7 +818,9 @@ let build (source : Source.t) (structure : Typedtree.structure) :
             end
         end
     | Tmty_functor _ -> unavailable mty.mty_loc "A functor signature"
-    | Tmty_with _ -> unavailable mty.mty_loc "A module type refinement"
+    | Tmty_with (base, constraints) ->
+        let* view = signature_type ~imported annotations base in
+        refine_signature ~at:mty.mty_loc view constraints
     | Tmty_typeof _ -> unavailable mty.mty_loc "A module type of an expression"
     | Tmty_alias _ -> unavailable mty.mty_loc "An alias in a module signature"
   and collect_signature ~imported ~shared annotations declaration_scope
@@ -738,7 +834,10 @@ let build (source : Source.t) (structure : Typedtree.structure) :
           | Tsig_include declaration -> Some declaration.incl_loc
           | _ -> None)
     in
-    let annotations = annotations_in declaration_scope children annotations in
+    let annotations =
+      annotations_in ~separate:source.separate_inputs declaration_scope children
+        annotations
+    in
     let* () =
       List.fold_result annotations ~init:() ~f:(fun () annotation ->
           match Annotation.kind annotation with
@@ -750,7 +849,7 @@ let build (source : Source.t) (structure : Typedtree.structure) :
                       Option.map (List.hd rest) ~f:(fun item -> item.Typedtree.sig_loc)
                     in
                     (match item.sig_desc with
-                      | Tsig_value _ ->
+                      | Tsig_value _ | Tsig_include _ | Tsig_module _ ->
                           Declaration_scope.following ~scope:declaration_scope
                             ~item_loc:item.sig_loc ~next annotation.loc
                       | _ -> false)
@@ -761,10 +860,10 @@ let build (source : Source.t) (structure : Typedtree.structure) :
                 Error
                   (Report.error Type annotation.loc
                      "This contract is outside a signature value declaration")
-          | Predicate | Ghost_module -> Ok ()
+          | Predicate | Closure | Ghost_module -> Ok ()
           | Loop when Annotation.invariant_declaration annotation -> Ok ()
-          | Loop | Ghost | Scope | Returns | Proof | Manual | Linearization | Initially
-          | Initializes | Trusted ->
+          | Loop | Choices | Ghost | Scope | Returns | Proof | Manual | Linearization
+          | Initially | Initializes | Trusted ->
               if shared then Ok ()
               else
                 unavailable annotation.loc
@@ -790,6 +889,57 @@ let build (source : Source.t) (structure : Typedtree.structure) :
               item_loc = item.sig_loc;
               next;
             }
+          in
+          (* The contracts after a use of a signature, for its values by name. *)
+          let with_contracts (used : signature_view) =
+            let contracts =
+              List.filter annotations ~f:(fun annotation ->
+                  Poly.equal (Annotation.kind annotation) Contract
+                  && Declaration_scope.following ~scope:declaration_scope
+                       ~item_loc:item.sig_loc ~next annotation.loc)
+            in
+            let others =
+              List.filter annotations ~f:(fun annotation ->
+                  not (Poly.equal (Annotation.kind annotation) Contract))
+            in
+            List.fold_result contracts ~init:used ~f:(fun used annotation ->
+                let* contract = Annotation.contract annotation in
+                let* name =
+                  match contract.header with
+                  | Some header -> Ok header.hd_name.pid_str
+                  | None ->
+                      Error
+                        (Report.error Type annotation.loc
+                           "A contract after a signature names the value it is for")
+                in
+                let* value =
+                  match member used.signature_values name with
+                  | Some value -> Ok value
+                  | None ->
+                      Error
+                        (Report.error Type annotation.loc
+                           ("The signature has no value " ^ name))
+                in
+                let* () =
+                  match
+                    Annotation.contract_after ~scope:value.site.scope
+                      ~item_loc:value.site.item_loc ~next:value.site.next
+                      value.site.annotations
+                  with
+                  | Ok None -> Ok ()
+                  | Ok (Some _) | Error _ ->
+                      Error
+                        (Report.error Type annotation.loc
+                           ("The value " ^ name ^ " already has a contract"))
+                in
+                let value =
+                  {
+                    value with
+                    site = { site with annotations = annotation :: others };
+                    origin_projection = Subst.identity;
+                  }
+                in
+                Ok { used with signature_values = bind used.signature_values name value })
           in
           let* view =
             match item.sig_desc with
@@ -834,6 +984,7 @@ let build (source : Source.t) (structure : Typedtree.structure) :
                                 "An annotated signature alias"
                             else Ok ()
                           in
+                          let* (_ : signature_view) = with_contracts empty_signature in
                           Ok
                             ( empty_signature,
                               Some
@@ -843,6 +994,7 @@ let build (source : Source.t) (structure : Typedtree.structure) :
                           let* nested =
                             signature_type ~imported all_annotations declaration.md_type
                           in
+                          let* nested = with_contracts nested in
                           Ok (nested, None)
                     in
                     Option.iter declaration.md_id ~f:(fun id ->
@@ -883,6 +1035,7 @@ let build (source : Source.t) (structure : Typedtree.structure) :
                     ~origin_projection:Subst.identity Subst.identity declaration.incl_type
                     included
                 in
+                let* included = with_contracts included in
                 let* () =
                   List.fold_result included.signature_resources ~init:()
                     ~f:(fun () (name, _) ->
@@ -2029,7 +2182,10 @@ let build (source : Source.t) (structure : Typedtree.structure) :
           | Tstr_modtype declaration -> Some declaration.mtd_loc
           | _ -> None)
     in
-    let annotations = annotations_in declaration_scope children annotations in
+    let annotations =
+      annotations_in ~separate:source.separate_inputs declaration_scope children
+        annotations
+    in
     let* () =
       List.fold_result annotations ~init:() ~f:(fun () annotation ->
           match Annotation.kind annotation with
@@ -2060,8 +2216,14 @@ let build (source : Source.t) (structure : Typedtree.structure) :
           | Ghost_module ->
               unavailable annotation.loc
                 "An abstract proof module outside a module signature"
-          | Predicate | Loop | Ghost | Scope | Returns | Proof | Manual | Linearization
-          | Initially | Initializes | Trusted ->
+          (* A module's specification has a member as a library's has. *)
+          | Closure when not (List.is_empty namespace) -> Ok ()
+          | Closure ->
+              unavailable annotation.loc
+                "A closure specification outside a module interface, a top-level module \
+                 or a proof file"
+          | Predicate | Loop | Choices | Ghost | Scope | Returns | Proof | Manual
+          | Linearization | Initially | Initializes | Trusted ->
               Ok ())
     in
     let rec items view = function

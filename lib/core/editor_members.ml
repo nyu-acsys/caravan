@@ -105,6 +105,7 @@ let declaration_shape declaration =
   match declaration with
   | S.Proof_module { module_loc; _ } | Proof_definition { module_loc; _ } ->
       ("proof_module", true, [ module_loc ])
+  | Proof_module_type { module_type_loc; _ } -> ("module_type", false, [ module_type_loc ])
   | Proof_predicate p ->
       ("predicate", false, List.map (Option.to_list p.pred_body) ~f:term)
   | Proof_lemma
@@ -325,7 +326,10 @@ let collect (scopes : Program_scopes.t) =
         | _ -> functions)
   in
   let rec proof parent namespace declarations =
-    List.concat_map declarations ~f:(fun declaration ->
+    (* Which producers a library's closure specification describes is generated. *)
+    List.filter declarations ~f:(fun declaration ->
+        not (Closure_specs.is_describes (Proof_scopes.name declaration).pid_str))
+    |> List.concat_map ~f:(fun declaration ->
         let name = Proof_scopes.name declaration in
         let kind, group, locations = declaration_shape declaration in
         let extent = merge_extent name.pid_loc locations in

@@ -1,0 +1,31 @@
+proof doubled () =
+  at (Domain.spawn (fun () -> cell := !cell + 1; !cell * 2))
+    given pre = own cell.contents 7
+    given post r = own cell.contents 8 && r = 16
+
+proof checked value =
+  at (Domain.spawn (fun () -> if value < 0 then raise Negative else value))
+    given post r = r = value && r >= 0
+    given abort e = e = Negative
+
+proof bounded limit =
+  at (Domain.spawn (fun () -> cell := 1))
+    given pre = own cell.contents 0 && limit > 0
+    given post _ = own cell.contents 1 && 1 <= limit
+
+predicate holds (c : int ref) (v : int) = own c.contents v
+
+proof result = stepped cell
+  requires holds cell 7
+  ensures (result = 8) =
+  at (Domain.spawn (fun () -> cell := !cell + 1))
+    given pre = holds cell 7
+    given post _ = holds cell 8;
+  at ((!cell) [@occurrence 1]) (fun step -> unfold holds cell 7; let result = step () in result);
+  at (fun () -> cell := !cell + 1) on return fold holds cell 8;
+  at (Domain.join domain) (fun step -> let result = step () in unfold holds cell 8; result)
+
+proof ghostly cell =
+  at (Domain.spawn (fun () -> cell := !cell + 1))
+    given pre = own cell.contents n && n < max_int
+    given post _ = own cell.contents (n + 1)

@@ -31,13 +31,15 @@ type t = {
   origin : origin option;
       (** Where [text] is written, if not in the comment at [loc]: in a proof outline. *)
   outline : outline option;
+  parsed : Spec_ast.contract option;
+      (** The contract a synthesized annotation states, its terms at their own places. *)
 }
 
 (** The annotations among [comments]. *)
 let of_comments (comments : (string * Location.t) list) : t list =
   List.filter_map comments ~f:(fun (text, loc) ->
       Option.map (String.chop_prefix text ~prefix:"@") ~f:(fun text ->
-          { text; loc; origin = None; outline = None }))
+          { text; loc; origin = None; outline = None; parsed = None }))
 
 (** A lexer buffer reading [annotation]'s text at its place in the source, after the
     comment's opening delimiter and its [@]. *)
@@ -64,7 +66,9 @@ let lexeme_loc lexbuf =
 type kind =
   | Contract
   | Loop
+  | Choices
   | Predicate
+  | Closure
   | Ghost_module
   | Ghost
   | Scope
@@ -84,13 +88,15 @@ let kind (annotation : t) =
       ~on:[ ' '; '\n'; '\t'; '\r'; '(' ]
   with
   | ("invariant" | "variant") :: _ -> Loop
+  | ("given" | "with" | "by") :: _ -> Choices
   | "predicate" :: _ -> Predicate
+  | "closure" :: _ -> Closure
   | "module" :: _ -> Ghost_module
   | ("fold" | "unfold" | "assert" | "cut" | "lemma") :: _ -> Ghost
-  | ( "Ghost.scope" | "Ghost.State.scope" | "Ghost.frozen_scope"
-    | "Ghost.State.frozen_scope" | "Ghost.published_scope" | "Ghost.State.published_scope"
-    | "Ghost.release_scope" | "Ghost.acquire_scope" | "Ghost.State.release_scope"
-    | "Ghost.State.acquire_scope" )
+  | ( "Ghost.scope" | "Ghost.Carry.scope" | "Ghost.frozen_scope"
+    | "Ghost.Carry.frozen_scope" | "Ghost.published_scope" | "Ghost.Carry.published_scope"
+    | "Ghost.release_scope" | "Ghost.acquire_scope" | "Ghost.Carry.release_scope"
+    | "Ghost.Carry.acquire_scope" )
     :: _ ->
       Scope
   | "Ghost.returns" :: _ -> Returns
@@ -125,6 +131,7 @@ let predicate (annotation : t) =
      else Spec_parser.predicate)
 
 let ghost_module (annotation : t) = parse annotation Spec_parser.ghost_module_declaration
+let closure (annotation : t) = parse annotation Spec_parser.closure_declaration
 let ghost_stmts (annotation : t) = parse annotation Spec_parser.ghost_stmts
 let linearization (annotation : t) = parse annotation Spec_parser.linearization
 let initially (annotation : t) = parse annotation Spec_parser.initially
@@ -160,14 +167,21 @@ let loop_spec (annotation : t) : (Spec_ast.loop_spec, Report.error) Result.t =
 (** The contract that [annotation] states: an optional header [r = f x1 ... xn] followed
     by its clauses. The lexer and the parser report errors by raising. *)
 let contract (annotation : t) : (Spec_ast.contract, Report.error) Result.t =
-  let lexbuf = lexbuf annotation in
-  try
-    let contract = Spec_parser.contract Spec_lexer.token lexbuf in
-    Result.map (Callable_contract.validate (Some contract)) ~f:(fun () -> contract)
-  with
-  | Spec_lexer.Error (loc, message) -> Error (Report.error Syntax loc message)
-  | Spec_parser.Error -> Error (Report.error Syntax (lexeme_loc lexbuf) "Syntax error")
-  | Spec_ast.Syntax_error (loc, message) -> Error (Report.error Syntax loc message)
+  match annotation.parsed with
+  | Some contract -> Ok contract
+  | None when Closure_contract.is_applies annotation.text ->
+      let text = Closure_contract.restated annotation.text in
+      Result.map (closure { annotation with text }) ~f:Closure_contract.member
+  | None -> (
+      let lexbuf = lexbuf annotation in
+      try
+        let contract = Spec_parser.contract Spec_lexer.token lexbuf in
+        Result.map (Callable_contract.validate (Some contract)) ~f:(fun () -> contract)
+      with
+      | Spec_lexer.Error (loc, message) -> Error (Report.error Syntax loc message)
+      | Spec_parser.Error ->
+          Error (Report.error Syntax (lexeme_loc lexbuf) "Syntax error")
+      | Spec_ast.Syntax_error (loc, message) -> Error (Report.error Syntax loc message))
 
 (** The unique contract following a declaration in its lexical scope. *)
 let contract_after ?scope ~item_loc ~next annotations =
@@ -181,3 +195,6 @@ let contract_after ?scope ~item_loc ~next annotations =
       Result.map (contract annotation) ~f:(fun contract -> Some (contract, annotation))
   | _ :: annotation :: _ ->
       Error (Report.error Type annotation.loc "A function has at most one contract")
+
+(** The choices that [annotation] makes for a call of a function with callbacks. *)
+let callback_choices (annotation : t) = parse annotation Spec_parser.callback_choices

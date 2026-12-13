@@ -148,7 +148,7 @@ let () =
   assert (follows ~next:(Some (location 80 90)) (location 60 80));
   assert (not (follows ~next:(Some (location 80 90)) (location 60 81)));
   let annotation text loc : C.Annotation.t =
-    { text; loc; origin = None; outline = None }
+    { text; loc; origin = None; outline = None; parsed = None }
   in
   let contract at = annotation "result = f x ensures result = x" at in
   let inside = location 40 100 in

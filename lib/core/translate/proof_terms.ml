@@ -147,6 +147,13 @@ let merge_opens ~at explicit attribute =
       error at
         "The contract's opens clause conflicts with the signature's empty opens attribute"
 
+(** [opens] with [entries] added; a clause derived from preconditions becomes explicit. *)
+let add_opens ~l opens entries =
+  match (opens, entries) with
+  | _, [] -> opens
+  | None, entries -> Some (l, entries)
+  | Some (at, existing), entries -> Some (at, existing @ entries)
+
 let field_proof_signature env (term : S.term) kind method_ =
   let head, arguments = spine term [] in
   let prefix_count = if String.equal method_ "transfer" then 3 else 1 in
@@ -714,9 +721,14 @@ let proof_call ?expected env t =
       let* values, raised_result =
         atomic_completion env ~at:t.term_loc signature method_ args values
       in
+      let* passed =
+        if String.equal method_ "bind" then State.return []
+        else State.of_result (passed_arguments env ~at:t.term_loc signature)
+      in
       let values =
         if String.equal method_ "bind" then []
-        else atomic_arguments ~loc:l ?raising ?raised_result signature method_ values
+        else
+          atomic_arguments ~loc:l ?raising ?raised_result ~passed signature method_ values
       in
       let method_ =
         match method_ with
@@ -2489,7 +2501,7 @@ let access_proof ctx annotation ~result_type ?(mode = S.General_scope) ?(input_t
              (if Option.is_some export then
                 "A scope that exports a value returns (unchanged operation result, value)"
               else if stateful then
-                "A stateful scope must return (unchanged operation result, output state)"
+                "A carry scope must return (unchanged operation result, carried value)"
               else
                 "An access proof must return the unchanged result of the attached \
                  operation"))
@@ -2628,6 +2640,7 @@ let return_proof ctx annotation ~result_type ~result =
       (error annotation.Annotation.loc "Ghost.returns requires declared ghost results")
   else
     let* env = scope_env ctx in
+    let* env = outline_env env annotation.outline in
     let* env =
       State.of_result (bind_proof_pattern env adapter.returns_result result_type result)
     in
@@ -2640,7 +2653,10 @@ let return_proof ctx annotation ~result_type ~result =
     let* body =
       State.of_result
         (proof_with_update_arguments env
-           ~bound:(S.pat_names adapter.returns_result @ S.pat_names adapter.returns_state)
+           ~bound:
+             (imported_names annotation.outline
+             @ S.pat_names adapter.returns_result
+             @ S.pat_names adapter.returns_state)
            adapter.returns_body)
     in
     let+ statements = proof_expression env targets body in

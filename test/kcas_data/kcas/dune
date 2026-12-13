@@ -1,0 +1,5 @@
+(library
+ (name caravan_kcas)
+ (wrapped false)
+ (modules kcas)
+ (modules_without_implementation kcas))

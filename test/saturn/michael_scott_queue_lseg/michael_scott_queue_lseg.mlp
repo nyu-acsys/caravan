@@ -156,7 +156,8 @@ lemma segment_edges_functional (first : 'a node Atomic.t) (limit : 'a node Atomi
     (items : 'a list) (cells : 'a node Atomic.t finset) (edges : 'a edge finset)
   requires (segment first limit items cells edges)
   ensures (segment first limit items cells edges)
-  ensures (forall a : 'a edge, b : 'a edge. Finset.mem a edges && Finset.mem b edges ->
+  ensures (forall a : 'a edge, b : 'a edge [Finset.mem a edges, Finset.mem b edges].
+    Finset.mem a edges && Finset.mem b edges ->
     match a with Edge (source_a, _, _) ->
       match b with Edge (source_b, _, _) -> source_a == source_b -> a === b)
   variant (items) =
@@ -179,7 +180,9 @@ lemma consecutive_segment_edges (first : 'a node Atomic.t) (middle : 'a node Ato
   requires (Finset.inter left_cells right_cells === Finset.empty)
   ensures (segment first middle left left_cells left_edges
     && segment middle limit right right_cells right_edges)
-  ensures (forall a : 'a edge, b : 'a edge.
+  ensures (forall a : 'a edge, b : 'a edge
+    [Finset.mem a (Finset.union left_edges right_edges),
+     Finset.mem b (Finset.union left_edges right_edges)].
     Finset.mem a (Finset.union left_edges right_edges)
     && Finset.mem b (Finset.union left_edges right_edges) ->
       match a with Edge (source_a, _, _) ->

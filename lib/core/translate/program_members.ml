@@ -24,9 +24,11 @@ type t = {
       (** The predicates, each with the predicates holding parts of it. *)
   lemma_members : R.Callable.t list;
   logical_members : R.Member.t list;
-  pure_funcs : (Procedures.func * R.Callable.t) list;
+  pure_funcs : (Procedures.func * R.Member.t) list;
   procs : (Procedures.func * R.Callable.t) list;
   task_members : (string * R.Member.t list * string list) list;
+  callback_interfaces : (string * R.Member.t list) list;
+      (** The members of the interface of each worker's closure modules, by worker. *)
 }
 
 (* The ancestor that the interface declaration [p] promises, with its target's member
@@ -229,6 +231,35 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
         Option.some_if predicate.S.pred_persistent
           (library.library_name ^ "." ^ predicate.pred_name.pid_str))
   in
+  (* The predicates in [lib]'s contracts by their own names: its own, then those of the
+     libraries enclosing it that it does not hide. *)
+  let library_own_preds (lib : Library_modules.t) =
+    let rec within outer = function
+      | Path.Pdot (parent, _) -> Path.same outer parent || within outer parent
+      | Pident _ | Papply _ | Pextra_ty _ -> false
+    in
+    let declared (owner : Library_modules.t) =
+      List.filter_map library_preds ~f:(fun ((lib' : Library_modules.t), p, types) ->
+          Option.some_if
+            (String.equal lib'.library_name owner.library_name)
+            ( p.S.pred_name.pid_str,
+              (owner.library_name ^ "." ^ p.pred_name.pid_str, types) ))
+    in
+    let rec depth = function
+      | Path.Pdot (parent, _) -> 1 + depth parent
+      | Pident _ | Papply _ | Pextra_ty _ -> 0
+    in
+    let enclosing =
+      List.filter libraries ~f:(fun (outer : Library_modules.t) ->
+          within outer.library_path lib.library_path)
+      |> List.sort ~compare:(fun (a : Library_modules.t) (b : Library_modules.t) ->
+          Int.compare (depth b.library_path) (depth a.library_path))
+    in
+    List.fold enclosing ~init:(declared lib) ~f:(fun preds outer ->
+        preds
+        @ List.filter (declared outer) ~f:(fun (name, _) ->
+            not (List.Assoc.mem preds name ~equal:String.equal)))
+  in
   let local_attribute (value : Typedtree.value_description) =
     Contract_attributes.local value.val_attributes
   in
@@ -239,53 +270,32 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
             Ok (Option.some_if local (library.library_name ^ "." ^ name))))
     |> Result.map ~f:(fun members -> List.filter_opt (List.concat members))
   in
+  (* A predicate that a library declares without a definition. *)
+  let abstract_library_predicate types (p : S.predicate) param_types =
+    let l = loc Location.none in
+    let* params =
+      all (List.zip_exn p.pred_params param_types) ~f:(fun ((x, _), t) ->
+          let* typ = Datatypes.typ types ~at:x.S.pid_loc t in
+          Ok (t, R.Var.make ~loc:l (ident ~loc:l x.pid_str) typ))
+    in
+    let* implicit = implicit_parameters p in
+    let explicit, implicit = List.split_n params (List.length params - implicit) in
+    let kind = if p.pred_persistent then R.Callable.Inv else R.Callable.Pred in
+    let within = interface_within ~loc:l ~stem:Fn.id p in
+    Ok
+      (R.Member.free
+         (R.Member.callable
+            (R.Callable.func ~loc:l ~kind ~formals:(List.map explicit ~f:snd)
+               ~returns:(List.map implicit ~f:snd) ?within
+               (ident ~loc:l p.pred_name.pid_str)
+               None)))
+  in
   let* library_emissions, state =
     State.run_from state
     @@ State.all libraries ~f:(fun (lib : Library_modules.t) ->
-        let l = loc Location.none in
-        let pred_members =
-          all
-            (List.filter library_preds ~f:(fun ((lib' : Library_modules.t), _, _) ->
-                 String.equal lib'.library_name lib.library_name))
-            ~f:(fun (_, (p : S.predicate), param_types) ->
-              let worker =
-                Generic_predicates.find generic_predicates
-                  (lib.source_name ^ "." ^ p.pred_name.pid_str)
-              in
-              let types =
-                Option.value_map worker ~default:types ~f:(fun worker ->
-                    Generic_predicates.types worker types)
-              in
-              let* params =
-                all (List.zip_exn p.pred_params param_types) ~f:(fun ((x, _), t) ->
-                    let* typ = Datatypes.typ types ~at:x.S.pid_loc t in
-                    Ok (t, R.Var.make ~loc:l (ident ~loc:l x.pid_str) typ))
-              in
-              let* implicit = implicit_parameters p in
-              let explicit, implicit =
-                List.split_n params (List.length params - implicit)
-              in
-              let kind = if p.pred_persistent then R.Callable.Inv else R.Callable.Pred in
-              let within = interface_within ~loc:l ~stem:Fn.id p in
-              let member =
-                R.Member.free
-                  (R.Member.callable
-                     (R.Callable.func ~loc:l ~kind ~formals:(List.map explicit ~f:snd)
-                        ~returns:(List.map implicit ~f:snd) ?within
-                        (ident ~loc:l p.pred_name.pid_str)
-                        None))
-              in
-              Ok (member, worker))
-        in
         let open State.Syntax in
         let* environment = State.of_result (Library_modules.environment source lib) in
-        let own_preds =
-          List.filter_map library_preds ~f:(fun ((lib' : Library_modules.t), p, types) ->
-              Option.some_if
-                (String.equal lib'.library_name lib.library_name)
-                ( p.pred_name.pid_str,
-                  (lib.library_name ^ "." ^ p.pred_name.pid_str, types) ))
-        in
+        let own_preds = library_own_preds lib in
         (* In the library's contracts, its predicates go by their own names. *)
         let own_inputs =
           List.filter_map own_preds ~f:(fun (local, (qualified, _)) ->
@@ -316,7 +326,42 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
               };
           }
         in
-        let* pred_members = State.of_result pred_members in
+        (* A predicate the library defines is translated in its own context. *)
+        let* pred_members =
+          State.all
+            (List.filter library_preds ~f:(fun ((lib' : Library_modules.t), _, _) ->
+                 String.equal lib'.library_name lib.library_name))
+            ~f:(fun (_, (p : S.predicate), param_types) ->
+              let worker =
+                Generic_predicates.find generic_predicates
+                  (lib.source_name ^ "." ^ p.pred_name.pid_str)
+              in
+              let types =
+                Option.value_map worker ~default:types ~f:(fun worker ->
+                    Generic_predicates.types worker types)
+              in
+              match p.pred_body with
+              | Some body ->
+                  let at = p.pred_name.pid_loc in
+                  let declaration_name = Option.map worker ~f:Generic_predicates.member in
+                  let primitive_namespace =
+                    Option.value_map worker ~default:[ lib.library_name ]
+                      ~f:(fun worker -> String.split worker.name ~on:'.')
+                  in
+                  let+ callable, _ =
+                    Proof_declarations.predicate types ~shared ~ocaml_env:environment
+                      ~preds:ctx.given.preds ~spec_funcs:ctx.given.spec_funcs
+                      ~proof_support:ctx.given.proof_support ~generic_predicates
+                      ?declaration_name ~primitive_namespace
+                      ~polymorphic_functions:library_registry ~at ~structures:[] p
+                      (Body body) param_types
+                  in
+                  (R.Member.free (R.Member.callable callable), worker)
+              | None ->
+                  State.of_result
+                    (Result.map (abstract_library_predicate types p param_types)
+                       ~f:(fun member -> (member, worker))))
+        in
         let* contracts = State.of_result (library_contracts lib) in
         let+ value_members =
           State.in_procedure
@@ -339,6 +384,8 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
                             ~owner:(String.split worker.name ~on:'.')
                             ~parameter:("A" ^ Int.to_string index)
                             ~at:worker.loc)
+                      @ (if List.is_empty worker.callbacks then []
+                         else Program_declarations.callback_types worker)
                       @ types
                     in
                     {
@@ -356,7 +403,11 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
                 match Types.get_desc t with
                 | Tarrow (_, a, r, _) ->
                     let args, result = arrows r in
-                    (Datatypes.expand types a :: args, result)
+                    (* A closure type keeps its name, which contracts are typed with. *)
+                    let a =
+                      if Datatypes.is_closure types a then a else Datatypes.expand types a
+                    in
+                    (a :: args, result)
                 | Tpoly (t, []) -> arrows t
                 | _ -> ([], t)
               in
@@ -370,6 +421,48 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
                        Signature_contract.lowerable
                          ~value_paths:(Library_modules.value_paths lib)
                          source signature ~environment contract))
+              in
+              (* Its contract's types as the program names them. *)
+              let contract =
+                Option.map contract
+                  ~f:
+                    (Program_items.for_callers ~names:false source lib
+                       ~environment:signature.site.environment ~scheme:value.val_type
+                       ~at:signature.declaration.val_loc)
+              in
+              (* A function with callbacks runs them in the caller's thread, which it
+                 takes where the program tracks it. *)
+              let with_callbacks =
+                Option.exists worker ~f:(fun worker ->
+                    not (List.is_empty worker.callbacks))
+              in
+              let ctx =
+                if not with_callbacks then ctx
+                else
+                  {
+                    ctx with
+                    given = { ctx.given with mutex_execution; visibility_execution };
+                  }
+              in
+              (* A function with callbacks has its given predicates and the interface of
+                 its closures. *)
+              (* Its worker's given predicates have the library's types qualified. *)
+              let given_contract =
+                match (worker, contract) with
+                | Some worker, Some contract ->
+                    Some { contract with S.given = worker.given_predicates }
+                | _ -> contract
+              in
+              let* given =
+                State.of_result
+                  (with_contract_given_predicates ctx.given given_contract ~environment)
+              in
+              let ctx = { ctx with given } in
+              let* interface =
+                match worker with
+                | Some worker when not (List.is_empty worker.callbacks) ->
+                    callback_interface ~given ~contract worker
+                | _ -> State.return []
               in
               (* One that may raise raises what its contract declares. *)
               let raising =
@@ -398,15 +491,17 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
                         ~f:(fun signature -> signature.procedure_execution)
                     in
                     let ctx =
-                      {
-                        ctx with
-                        given =
-                          {
-                            ctx.given with
-                            mutex_execution = execution;
-                            visibility_execution = execution && visibility_execution;
-                          };
-                      }
+                      if with_callbacks then ctx
+                      else
+                        {
+                          ctx with
+                          given =
+                            {
+                              ctx.given with
+                              mutex_execution = execution;
+                              visibility_execution = execution && visibility_execution;
+                            };
+                        }
                     in
                     let* opens =
                       State.of_result
@@ -414,9 +509,15 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
                            signature.declaration.val_attributes)
                     in
                     let opens = Option.map opens ~f:(fun at -> (loc at, [])) in
+                    let callback_masks =
+                      Option.value_map worker ~default:[] ~f:(fun worker ->
+                          List.map worker.callbacks ~f:(fun callback ->
+                              ( Polymorphic_functions.callback_mask worker callback,
+                                callback.callback_position )))
+                    in
                     State.map
-                      (library_function ?raising ?opens ctx ~at ~name:x ~args ~result
-                         contract)
+                      (library_function ?raising ?opens ~callback_masks ctx ~at ~name:x
+                         ~args ~result contract)
                       ~f:List.return
               in
               let members =
@@ -424,8 +525,8 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
                     R.Member.free (R.Member.callable member))
               in
               begin match worker with
-              | None -> (members, [])
-              | Some worker -> ([], [ (worker.name, members) ])
+              | None -> (members, [], interface)
+              | Some worker -> ([], [ (worker.name, members) ], interface)
               end)
         in
         let ordinary_predicates =
@@ -439,19 +540,31 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
             | _, None -> None)
         in
         ( lib,
-          ordinary_predicates @ List.concat_map value_members ~f:fst,
-          predicate_workers @ List.concat_map value_members ~f:snd ))
+          ordinary_predicates @ List.concat_map value_members ~f:(fun (m, _, _) -> m),
+          predicate_workers @ List.concat_map value_members ~f:(fun (_, w, _) -> w),
+          List.concat_map value_members ~f:(fun (_, _, i) -> i) ))
   in
   let library_modules =
-    List.map library_emissions ~f:(fun (library, members, _) -> (library, members))
+    List.map library_emissions ~f:(fun (library, members, _, _) -> (library, members))
   in
   let library_worker_members =
-    List.concat_map library_emissions ~f:(fun (_, _, workers) -> workers)
+    List.concat_map library_emissions ~f:(fun (_, _, workers, _) -> workers)
+  in
+  let library_callback_interfaces =
+    List.concat_map library_emissions ~f:(fun (_, _, _, interfaces) -> interfaces)
   in
   let checked_predicates predicates =
     List.filter predicates ~f:(fun (key, _) ->
         List.exists checked_resource_entries ~f:(fun (_, checked, _, _) ->
             String.equal key checked))
+  in
+  (* The exceptions an operation may raise, as its contract declares them. *)
+  let declared_raising ctx contract =
+    Option.bind contract ~f:(fun contract ->
+        Option.some_if (raising_contract contract)
+          (Exceptions.declared_raises
+             ~resolve:(Exceptions.resolver ctx.given.types ctx.given.env)
+             contract))
   in
   (* The context of the requested [operation] of [view], with its arguments' and result's
      types. *)
@@ -538,8 +651,10 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
       | None -> Ok ()
       | Some contract ->
           let* () = Signature_contract.lowerable source signature ~environment contract in
-          Signature_contract.check ~logical_types:source.logical_types ~restricted:true
-            ~predicates ~environment source signature contract
+          (* Closure values in a contract are of the program's closure variants. *)
+          Signature_contract.check
+            ~logical_types:(source.logical_types @ ctx.given.types)
+            ~restricted:true ~predicates ~environment source signature contract
     in
     let args, result =
       Signature_contract.arguments signature.declaration.val_val.val_type
@@ -582,8 +697,9 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
     in
     let* expected, local =
       State.within State.new_local
-        (prepare_callable ~validate:true ctx
-           ~at:operation.operation_signature.site.item_loc ~args ~result
+        (prepare_callable ~validate:true
+           ?raising:(declared_raising ctx operation.operation_contract)
+           ctx ~at:operation.operation_signature.site.item_loc ~args ~result
            operation.operation_contract)
     in
     let* () =
@@ -851,8 +967,10 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
                      State.in_procedure
                      @@
                      let* prepared =
-                       prepare_callable actual_ctx ~at:f.loc ~args:actual_args
-                         ~result:f.body.exp_type f.contract
+                       prepare_callable
+                         ?raising:(declared_raising actual_ctx f.contract)
+                         actual_ctx ~at:f.loc ~args:actual_args ~result:f.body.exp_type
+                         f.contract
                      in
                      let prepared =
                        {
@@ -980,15 +1098,7 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
                          let actual_args, actual_result =
                            Signature_contract.arguments value.val_type
                          in
-                         let own_preds =
-                           List.filter_map library_preds ~f:(fun (library, p, ts) ->
-                               Option.some_if
-                                 (Path.same library.Library_modules.library_path
-                                    lib.library_path)
-                                 ( p.S.pred_name.pid_str,
-                                   (library.library_name ^ "." ^ p.pred_name.pid_str, ts)
-                                 ))
-                         in
+                         let own_preds = library_own_preds lib in
                          let own_inputs =
                            List.filter_map own_preds ~f:(fun (local, (target, _)) ->
                                Option.map
@@ -1030,8 +1140,10 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
                          in
                          let+ prepared =
                            State.in_procedure
-                             (prepare_callable actual_ctx ~at:value.val_loc
-                                ~args:actual_args ~result:actual_result contract)
+                             (prepare_callable
+                                ?raising:(declared_raising actual_ctx contract)
+                                actual_ctx ~at:value.val_loc ~args:actual_args
+                                ~result:actual_result contract)
                          in
                          let prepared =
                            {
@@ -1138,9 +1250,40 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
              then unsupported at "Public atomic-update tokens in a checked module binding"
              else Ok ()
            in
+           let* () =
+             State.of_result
+             @@
+             if
+               Option.is_some actual.prepared_outcome
+               && Option.is_none expected.prepared_outcome
+             then
+               error at
+                 ~related:[ (actual_at, "The actual operation's contract") ]
+                 "The module operation may raise an exception this view does not declare"
+             else Ok ()
+           in
+           (* An operation that may raise forwards its outcome with its result; one that
+              never raises, behind a view that may, raises none. *)
+           let l = loc at in
+           let var x = R.Expr.var ~loc:l (name ~loc:l x) in
+           let result_targets =
+             if expected.prepared_returns_value then [ var "r" ] else []
+           in
+           let targets, no_outcome =
+             match (expected.prepared_outcome, actual.prepared_outcome) with
+             | Some (raised, _), Some _ -> (result_targets @ [ var raised ], [])
+             | Some (raised, typ), None ->
+                 ( result_targets,
+                   [
+                     R.Stmt.assign ~loc:l
+                       [ var raised ]
+                       (R.Stmt.expr_rhs (no_exception ~loc:l typ));
+                   ] )
+             | None, _ -> (result_targets, [])
+           in
            let* body, _ =
              State.within local
-               (forwarding_body ~actual ~at
+               (forwarding_body ~actual ~targets ~at
                   ~self:
                     (Option.value ctx.given.current_procedure
                        ~default:operation.operation_name)
@@ -1148,6 +1291,7 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
                   ~atomic:(logical_contract operation.operation_contract)
                   expected)
            in
+           let body = body @ no_outcome in
            let related =
              [
                (signature.site.item_loc, "The requested module operation");
@@ -2006,10 +2150,43 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
           ~shared:(shared_for_proof p.pred_name.pid_str)
           ~ocaml_env:(declaration_environment p.pred_name.pid_str)
           ~preds ~spec_funcs ~proof_support ?declaration_name ~generic_predicates
-          ~primitive_namespace ~at ~structures p def param_types)
+          ~primitive_namespace
+          ~polymorphic_functions:
+            (polymorphic_registry (declaration_context p.pred_name.pid_str).destination)
+          ~at ~structures p def param_types)
+  in
+  (* A library's predicate definitions, as its clients read them. *)
+  let* library_bodies =
+    all library_preds ~f:(fun ((lib : Library_modules.t), (p : S.predicate), _) ->
+        match p.pred_body with
+        | None -> Ok []
+        | Some body ->
+            let* environment = Library_modules.environment source lib in
+            let qualify =
+              Program_items.for_callers source lib ~environment:Env.empty
+                ~scheme:Predef.type_unit ~at:p.pred_name.pid_loc
+            in
+            let definition =
+              List.hd_exn (qualify { S.empty_contract with requires = [ body ] }).requires
+            in
+            let entry =
+              {
+                definition;
+                inline = p.pred_inline;
+                openable = false;
+                environment;
+                project_type = Subst.type_expr lib.projection;
+              }
+            in
+            Ok
+              [
+                (lib.source_name ^ "." ^ p.pred_name.pid_str, entry);
+                (lib.library_name ^ "." ^ p.pred_name.pid_str, entry);
+              ])
   in
   let predicate_bodies =
-    List.filter_map predicates ~f:(fun (_, p, definition, _) ->
+    List.concat library_bodies
+    @ List.filter_map predicates ~f:(fun (_, p, definition, _) ->
         match definition with
         | (Body body | Direct_invariant body)
           when Option.is_none (scoped_binding p.pred_name.pid_str) ->
@@ -2024,7 +2201,7 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
                   project_type = Fn.id;
                 } )
         | Body _ | Direct_invariant _ -> None
-        | Invariant _ | View _ -> None)
+        | Abstract | Invariant _ | View _ -> None)
     @ List.filter_map scoped_proofs.bindings ~f:(fun binding ->
         match binding.kind with
         | Predicate (predicate, Plain body)
@@ -2349,6 +2526,10 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
                           ~equal:String.equal)))
                  ~f:(fun signature ->
                    proof_function types ~shared
+                     ~closure:
+                       (Closure_specs.is_describes declaration_name
+                       || List.exists scopes.source.closure_specs ~f:(fun spec ->
+                           String.equal spec.S.closure_name.pid_str declaration_name))
                      ~polymorphic_functions:
                        (polymorphic_registry
                           (declaration_context declaration_name).destination)
@@ -2592,6 +2773,18 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
         | _ ->
             let* environment = State.of_result (body_environment f) in
             let f = { f with environment } in
+            (* With proof code, its procedure proves the contract that its function then
+               assumes; a recursive one's variant shows that the function terminates. *)
+            let proved = Program_items.has_proof_code annotations f in
+            let* () =
+              if not proved then State.return ()
+              else
+                let* recursive = State.of_result (Program_items.recursive funcs f) in
+                State.of_result
+                  (Variants.require ~what:"pure function with proof code" ~recursive
+                     ~at:f.name_loc
+                     (Option.value_map f.contract ~default:[] ~f:(fun c -> c.S.variant)))
+            in
             let data, predicates, _, pure_functions, spec_funcs, proof_support =
               body_context f
             in
@@ -2614,7 +2807,8 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
                   (Program_declarations.enclosing_worker polymorphic_functions f)
                 f
             in
-            Some (f, member))
+            let member = R.Member.callable member in
+            Some (f, if proved then R.Member.free member else member))
   in
   (* The procedures that may raise, with what they may raise. *)
   let translated =
@@ -2674,7 +2868,10 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
     |> Result.map ~f:List.concat
   in
   let* domain_plans =
-    if List.is_empty decls.tasks then Ok []
+    if
+      List.is_empty decls.tasks
+      && not (List.exists funcs ~f:(fun f -> Domain_calls.uses_domain f.body))
+    then Ok []
     else
       let tasks = List.map decls.tasks ~f:(Task_facades.signature ~types:decls.types) in
       let* functions =
@@ -2830,6 +3027,14 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
     | Raises_any -> Raises_any
   in
   let raising = for_applications raising ~rename:rename_set in
+  (* The procedures of the closures raise what their callback clauses declare. *)
+  let raising =
+    raising
+    @ List.concat_map polymorphic_functions ~f:(fun (worker : Polymorphic_functions.t) ->
+        List.filter_map worker.callbacks ~f:(fun callback ->
+            Option.map (callback_raising callback) ~f:(fun set ->
+                (Polymorphic_functions.callback_procedure worker callback, set))))
+  in
   (* A function of a functor body its applications share, whose exceptions are given by
      the worker's module [App]. *)
   let shared_exceptions_of f =
@@ -2934,6 +3139,10 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
         contracted_values;
         local_calls;
         shared_exceptions = shared_exceptions_of f;
+        instances =
+          List.map scopes.source.proof_applications
+            ~f:(fun (application : Functor_context.application) ->
+              (application.result, application.bindings));
         universal_result = Option.map f.universal ~f:(fun u -> u.result);
         specialized_calls;
         annotations;
@@ -2972,8 +3181,12 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
     let open State.Syntax in
     let* signatures =
       State.all procedure_contexts ~f:(fun (f, given, _) ->
-          if not (Option.exists f.contract ~f:(fun contract -> contract.atomic)) then
-            State.return None
+          (* Earlier calls name their implicit arguments: [with { x = t }]. *)
+          if
+            not
+              (Option.exists f.contract ~f:(fun contract -> contract.atomic)
+              || Closure_specs.is_apply (Ident.name f.id))
+          then State.return None
           else
             let+ parameters =
               procedure_implicit_names ~given
@@ -3003,6 +3216,48 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
         in
         Some (f, member))
   in
+  let* callback_interfaces, state =
+    State.run_from state
+    @@
+    let open State.Syntax in
+    State.all procedure_contexts ~f:(fun (f, given, _) ->
+        match given.current_polymorphic with
+        | Some worker
+          when (not (List.is_empty worker.callbacks))
+               && Ident.same worker.Polymorphic_functions.id f.id ->
+            let* given = State.of_result (with_given_predicates given f) in
+            let+ interfaces = callback_interface ~given ~contract:f.contract worker in
+            Some interfaces
+        | _ -> State.return None)
+  in
+  let callback_interfaces =
+    List.concat (List.filter_opt callback_interfaces) @ library_callback_interfaces
+  in
+  let* closures, state =
+    let requests = state.State.tables.closure_requests in
+    State.run_from state
+    @@
+    let open State.Syntax in
+    State.all requests ~f:(fun (request : closure_request) ->
+        let* f, given =
+          State.of_result
+            (Report.expect ~at:request.closure_loc "The context of a closure's call"
+               (List.find_map procedure_contexts ~f:(fun (f, given, _) ->
+                    Option.some_if
+                      (String.equal (body_proc_name f) request.closure_caller)
+                      (f, given))))
+        in
+        (* The caller's own given predicates, which choices may name. *)
+        let* given = State.of_result (with_given_predicates given f) in
+        let+ member, dependencies = closure_module ~given request in
+        {
+          closure_module_namespace = request.closure_namespace;
+          closure_module_name = request.closure_name;
+          closure_member = member;
+          closure_dependencies = dependencies;
+        })
+  in
+  let state = { state with State.tables = { state.State.tables with closures } } in
   let* task_members, state =
     State.run_from state
     @@ let open State.Syntax in
@@ -3046,5 +3301,6 @@ let run (scopes : Program_scopes.t) (decls : Program_declarations.t)
         pure_funcs;
         procs;
         task_members;
+        callback_interfaces;
       },
       state )

@@ -15,15 +15,147 @@ type witness = {
 }
 (** The witness of a function whose result types a GADT witness parameter selects. *)
 
+type callback = {
+  callback_parameter : Ident.t;
+  callback_name : string;  (** The parameter's source name. *)
+  callback_type : Types.type_expr;  (** The parameter's function type. *)
+  callback_contract : Caravan_spec.Spec_ast.contract;
+  callback_position : int;  (** The parameter's position among the function's. *)
+  callback_raises : [ `Exceptions of string list | `Any ] option;
+      (** What the clause says the callback may raise, if it may: the keys of declared
+          exceptions, or any exception, when a clause binds it, [raises e -> ...]. *)
+  callback_outer : string list;
+      (** The function's parameters and implicit parameters that the clause names, which
+          the callback takes after its arguments, as ghost parameters. *)
+  callback_nested : callback list;
+      (** The callback's own function-valued parameters, with their nested clauses. *)
+}
+(** A function-valued parameter with its callback contract. *)
+
 type t = {
   id : Ident.t;
   paths : Path.t list;
   scheme : scheme;
   restriction : restriction option;
   witness : witness option;
+  callbacks : callback list;
+      (** The function-valued parameters, which make the worker a functor over a closure
+          module. *)
+  given_predicates : Caravan_spec.Spec_ast.given list;
+      (** The predicates that the callers creating closures choose. *)
+  contract_variables : (string * Types.type_expr) list;
+      (** The type variables that its contract's given predicates and implicit parameters
+          name, where the function's type does not name them. *)
+  carried : Types.type_expr;
+      (** A type node of its own that stands for the closure module's [Carried] type. *)
+  carries : bool;
+      (** Whether the function's contract names the carried value, which callers creating
+          closures then pass as its first implicit argument. *)
+  implicit_defaults : (string * Caravan_spec.Spec_ast.term) list;
+      (** The values that callers creating closures pass for implicit parameters. *)
+  parameter_names : string option list;
+      (** The function's parameters, by which its defaults name them. *)
   name : string;
+  closure_interface : string option;
+      (** The interface of its closure modules, if not the one named after it. *)
   loc : Location.t;
 }
+
+(** The closure module parameter of a worker with callbacks. *)
+let closure_parameter = "C"
+
+(** The environment type of [callback] in a closure module. *)
+let environment_type callback = "Env_" ^ callback.callback_name
+
+(** The procedure of the closure module that a call of [callback] in [worker] runs. *)
+let callback_procedure worker callback =
+  Printf.sprintf "%s.%s.call_%s" worker.name closure_parameter callback.callback_name
+
+(** The mask member of a closure module that bounds what the procedure of [callback]
+    opens. *)
+let mask_member callback = "mask_" ^ callback.callback_name
+
+(** The member [member] of the closure module that [worker] takes. *)
+let closure_member worker member =
+  Printf.sprintf "%s.%s.%s" worker.name closure_parameter member
+
+(** The mask member of the closure module of [worker] for [callback]. *)
+let callback_mask worker callback = closure_member worker (mask_member callback)
+
+(** The functor member of a closure module that a callback with nested callbacks is, which
+    takes the closure module of their arguments. *)
+let nested_member callback = "H_" ^ callback.callback_name
+
+(** The signature of [nested_member callback], a parameterized interface of the closure
+    modules' interface. *)
+let nested_signature callback = "H_Signature_" ^ callback.callback_name
+
+(** The relation of [callback]'s closure modules between the closure's environment and the
+    value of its tied implicit parameter [x]. *)
+let tie_member callback x = "tie_" ^ callback.callback_name ^ "_" ^ x
+
+(** The type of the ghost value that a closure module's given predicates take. *)
+let carried_type = "Carried"
+
+(** A fresh type node to stand for a worker's carried type. *)
+let fresh_carried () =
+  Btype.newgenty (Tarrow (Nolabel, Predef.type_unit, Predef.type_unit, Types.commu_ok))
+
+(** The interface of [worker]'s closure modules: that of a nested callback's arguments is
+    a member of the interface of its function's closure modules. *)
+let closure_interface_name worker =
+  Option.value worker.closure_interface ~default:(worker.name ^ "$Callbacks")
+
+(** The interface of [worker]'s closure modules as a member of the module at [base], which
+    implements the interface it is a member of; at [worker]'s function's closure module by
+    default. Outside interfaces, a nested interface is named through such a module. *)
+let interface_at ?base worker =
+  match worker.closure_interface with
+  | None -> closure_interface_name worker
+  | Some name ->
+      let base =
+        Option.value_or_thunk base ~default:(fun () ->
+            String.rsplit2_exn worker.name ~on:'.' |> fst)
+      in
+      base ^ "." ^ (String.rsplit2 name ~on:'.' |> Option.value_map ~default:name ~f:snd)
+
+(** The worker that [callback] of [worker] is, if it has nested callbacks: the functor
+    member of [worker]'s closure module, over the closure module of their arguments. *)
+let nested_worker worker callback =
+  Option.some_if
+    (not (List.is_empty callback.callback_nested))
+    {
+      id = callback.callback_parameter;
+      paths = [];
+      scheme = { typ = callback.callback_type; variables = [] };
+      restriction = None;
+      witness = None;
+      callbacks = callback.callback_nested;
+      given_predicates = [];
+      contract_variables = [];
+      carried = fresh_carried ();
+      carries = false;
+      implicit_defaults = [];
+      parameter_names =
+        List.map
+          (Option.value_map callback.callback_contract.header ~default:[] ~f:(fun h ->
+               h.Caravan_spec.Spec_ast.hd_args))
+          ~f:(function Caravan_spec.Spec_ast.Lvar x -> Some x.pid_str | _ -> None);
+      name =
+        String.concat ~sep:"." [ worker.name; closure_parameter; nested_member callback ];
+      closure_interface =
+        Some (closure_interface_name worker ^ "." ^ callback.callback_name ^ "$Callbacks");
+      loc = worker.loc;
+    }
+
+(** The name by which specification types denote the type variable [typ]: its own, or one
+    made from its identity. *)
+let identity_name typ = "caravan_variable_" ^ Int.to_string (Types.get_id typ)
+
+let variable_name typ =
+  match Types.get_desc typ with
+  | Tvar (Some name) | Tunivar (Some name) -> name
+  | _ -> identity_name typ
 
 let same_variable left right = Int.equal (Types.get_id left) (Types.get_id right)
 let source_arguments _ arguments = arguments
@@ -67,8 +199,16 @@ let all_variables typ =
   let _, variables = visit (Set.empty (module Int), []) typ in
   List.rev variables
 
+(** The variables of [worker] that only its function's contract names, not its type: a
+    call takes their types from its choices. *)
+let contract_only worker =
+  let in_type = all_variables worker.scheme.typ in
+  List.filter worker.contract_variables ~f:(fun (_, variable) ->
+      List.mem worker.scheme.variables variable ~equal:same_variable
+      && not (List.mem in_type variable ~equal:same_variable))
+
 (** Projection selects dictionary-bearing arguments without changing source schemes. *)
-let discover ?(excluded = []) ?(additional = []) ?(expand = Fn.id)
+let discover ?(excluded = []) ?(quantified = []) ?(additional = []) ?(expand = Fn.id)
     ?(project = source_arguments) ~at typ =
   let excluded = List.concat_map excluded ~f:all_variables in
   let unsupported () =
@@ -83,7 +223,8 @@ let discover ?(excluded = []) ?(additional = []) ?(expand = Fn.id)
       match Types.get_desc typ with
       | Tvar _ ->
           let quantified =
-            Types.get_level typ = Btype.generic_level
+            (Types.get_level typ = Btype.generic_level
+            || List.mem quantified typ ~equal:same_variable)
             && not (List.mem excluded typ ~equal:same_variable)
           in
           Ok (seen, if quantified then typ :: variables else variables)
@@ -98,11 +239,21 @@ let discover ?(excluded = []) ?(additional = []) ?(expand = Fn.id)
       | Tpackage _ | Tfunctor _ ->
           unsupported ()
   in
+  (* A function-valued parameter, whose contract a callback clause gives; its arguments
+     may be functions too, with nested callback clauses. *)
+  let rec parameter state typ =
+    match Types.get_desc (expand typ) with
+    | Tarrow (_, argument, result, _) ->
+        let* state = parameter state argument in
+        parameter state result
+    | Tpoly (body, []) -> parameter state body
+    | _ -> value state typ
+  in
   let rec function_type state typ =
     let typ = expand typ in
     match Types.get_desc typ with
     | Tarrow (_, argument, result, _) ->
-        let* state = value state argument in
+        let* state = parameter state argument in
         function_type state result
     | Tpoly (body, []) -> function_type state body
     (* An explicitly polymorphic function, as one with locally abstract types. *)
@@ -110,7 +261,7 @@ let discover ?(excluded = []) ?(additional = []) ?(expand = Fn.id)
     | _ -> value state typ
   in
   let* state = function_type (Set.empty (module Int), []) typ in
-  let* _, variables = List.fold_result additional ~init:state ~f:value in
+  let* _, variables = List.fold_result additional ~init:state ~f:parameter in
   Ok { typ; variables = List.rev variables }
 
 (** [typ] after [expand], without [Tpoly] wrappers: trivial ones, and those of explicitly
@@ -140,6 +291,31 @@ let same_type ?(expand = Fn.id) ?(project = source_arguments) left right =
   in
   equal [] left right
 
+(** The types that [occurrence], an instance of [declaration], gives the type variables of
+    [declaration], in their order there, matched structurally: without discovering a
+    scheme, so types it does not support, as indices, may appear. *)
+let instance_arguments ~declaration ~occurrence =
+  let found = ref [] in
+  let rec walk declared actual =
+    match (Types.get_desc declared, Types.get_desc actual) with
+    | (Tvar _ | Tunivar _), _ ->
+        if not (List.Assoc.mem !found declared ~equal:same_variable) then
+          found := (declared, actual) :: !found
+    | Tpoly (declared, _), _ -> walk declared actual
+    | _, Tpoly (actual, _) -> walk declared actual
+    | Tarrow (_, a, b, _), Tarrow (_, a', b', _) ->
+        walk a a';
+        walk b b'
+    | Ttuple xs, Ttuple ys when List.length xs = List.length ys ->
+        List.iter2_exn xs ys ~f:(fun (_, x) (_, y) -> walk x y)
+    | Tconstr (p, xs, _), Tconstr (q, ys, _)
+      when Path.same p q && List.length xs = List.length ys ->
+        List.iter2_exn xs ys ~f:walk
+    | _ -> ()
+  in
+  walk declaration occurrence;
+  List.rev !found
+
 let instantiate ?(expand = Fn.id) ?(project = source_arguments) ~at scheme ~declaration
     ~occurrence =
   let mismatch () =
@@ -147,9 +323,12 @@ let instantiate ?(expand = Fn.id) ?(project = source_arguments) ~at scheme ~decl
   in
   let mono = monomorphic ~expand in
   let equal = same_type ~expand ~project in
-  let* declared = discover ~expand ~project ~at declaration in
+  (* The scheme's variables, though elaboration may have lowered their levels. *)
+  let* declared =
+    discover ~quantified:scheme.variables ~expand ~project ~at declaration
+  in
   let* _ = discover ~expand ~project ~at occurrence in
-  let* native = discover ~expand ~project ~at scheme.typ in
+  let* native = discover ~quantified:scheme.variables ~expand ~project ~at scheme.typ in
   let inferred =
     List.filter native.variables ~f:(fun variable ->
         List.mem scheme.variables variable ~equal:same_variable)

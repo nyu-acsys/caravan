@@ -18,8 +18,6 @@ module Test (Stack : S) = struct
       && (if active then Stack.stack st items && List.length items = left + right
           else left = 10 && right = 10)
 
-  module Work = Ghost.Task (struct let operation = work end)
-
   proof work [registration : Ghost.t] id st
     requires (running st registration && (id = 1 || id = 2)
       && progress registration id 0)

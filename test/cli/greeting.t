@@ -1,2 +1,2 @@
   $ caravan
-  Caravan version 0.2.0 (raven-ivl.api version 1)
+  Caravan version 0.3.0 (raven-ivl.api version 1)

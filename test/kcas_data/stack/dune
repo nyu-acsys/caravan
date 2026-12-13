@@ -1,0 +1,14 @@
+(library
+ (name caravan_kcas_data_stack)
+ (wrapped false)
+ (modules stack stack_intf elems)
+ (modules_without_implementation elems)
+ (libraries caravan_kcas))
+
+(cram
+ (deps
+  %{bin:caravan}
+  (glob_files *.ml)
+  (glob_files *.mli)
+  (glob_files *.mlp)
+  (glob_files ../kcas/*.mli)))

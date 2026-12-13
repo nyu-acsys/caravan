@@ -36,8 +36,15 @@ let emit_rav =
   Arg.(value & flag & info [ "emit-rav" ] ~doc)
 
 let check_stdlib =
-  let doc = "Verify the bundled standard-library mathematical models and lemmas." in
-  Arg.(value & flag & info [ "check-stdlib" ] ~doc)
+  let doc =
+    "Verify the bundled standard library: its implementations against their contracts, \
+     and its mathematical models and lemmas. $(docv) restricts this to the given \
+     modules, such as $(b,List)."
+  in
+  Arg.(
+    value
+    & opt ~vopt:(Some []) (some (list string)) None
+    & info [ "check-stdlib" ] ~docv:"MODULES" ~doc)
 
 let manifest =
   let doc = "Print the tool version and compatibility information as JSON, then exit." in
@@ -67,6 +74,29 @@ let smt_timeout =
     value
     & opt int Raven_api.default_options.smt_timeout
     & info [ "smt-timeout" ] ~docv:"MS" ~doc)
+
+let backend =
+  let doc =
+    "Verify by verification condition generation (vcg) or by symbolic execution \
+     (symbolic), as Raven's option of the same name."
+  in
+  Arg.(
+    value
+    & opt (enum [ ("vcg", `Vcg); ("symbolic", `Symbolic) ]) `Vcg
+    & info [ "backend" ] ~docv:"BACKEND" ~doc)
+
+let symbolic_joins =
+  let doc = "With --backend=symbolic, join paths, as Raven's option of the same name." in
+  Arg.(value & flag & info [ "symbolic-joins" ] ~doc)
+
+let options =
+  let make smt_timeout backend joins : Raven_api.options =
+    let backend : Raven_api.backend =
+      match backend with `Vcg -> Vcg | `Symbolic -> Symbolic { joins }
+    in
+    { Raven_api.default_options with smt_timeout; backend }
+  in
+  Term.(const make $ smt_timeout $ backend $ symbolic_joins)
 
 let cache_dir =
   let doc = "Reuse successful verification results from the cache in $(docv)." in
@@ -114,8 +144,8 @@ let print text =
   Protocol.app (fun m -> m "%s" text)
 
 let main ?on_progress ?(emit = print) () no_greeting include_dirs no_dune history emit_rav
-    check_stdlib manifest lsp_mode lsp_annotations lsp_annotations_only smt_timeout
-    cache_dir only files =
+    check_stdlib manifest lsp_mode lsp_annotations lsp_annotations_only options cache_dir
+    only files =
   if manifest then begin
     emit
       (Caravan_editor.Editor_report.manifest ~version:Caravan_config.version
@@ -127,7 +157,10 @@ let main ?on_progress ?(emit = print) () no_greeting include_dirs no_dune histor
     Logs.err (fun m -> m "--lsp-mode and --emit-rav cannot be used together");
     1
   end
-  else if Option.is_some only && (emit_rav || check_stdlib || lsp_annotations_only) then begin
+  else if
+    Option.is_some only
+    && (emit_rav || Option.is_some check_stdlib || lsp_annotations_only)
+  then begin
     Logs.err (fun m ->
         m
           "--only cannot be combined with --emit-rav, --check-stdlib or \
@@ -138,7 +171,7 @@ let main ?on_progress ?(emit = print) () no_greeting include_dirs no_dune histor
     Logs.err (fun m -> m "--only requires a source file");
     1
   end
-  else if check_stdlib && (lsp_mode || files <> []) then begin
+  else if Option.is_some check_stdlib && (lsp_mode || files <> []) then begin
     Logs.err (fun m ->
         m "--check-stdlib cannot be combined with --lsp-mode or source files");
     1
@@ -157,7 +190,7 @@ let main ?on_progress ?(emit = print) () no_greeting include_dirs no_dune histor
       else
         List.map
           (Caravan_core.Check.run ?only ?cache_dir ?on_progress ~include_dirs
-             ~discover_dependencies:(not no_dune) ~history ~smt_timeout)
+             ~discover_dependencies:(not no_dune) ~history ~options)
           files
     in
     emit (Caravan_editor.Editor_report.to_string ~annotations:lsp_annotations results);
@@ -173,23 +206,23 @@ let main ?on_progress ?(emit = print) () no_greeting include_dirs no_dune histor
     if List.for_all succeeded results then 0 else 1)
   else begin
     if not no_greeting then Logs.app (fun m -> m "%s" greeting);
-    if check_stdlib then
-      begin if
-        Caravan_core.Check.standard_library ?cache_dir ~history ~emit_rav ~smt_timeout ()
-      then 0
-      else 1
-      end
-    else begin
-      (* Every file is checked, also after one that fails. *)
-      let results =
-        List.map
-          (Caravan_core.Check.file ?only ?cache_dir ~include_dirs
-             ~discover_dependencies:(not no_dune) ~history ~emit_rav ~smt_timeout)
-          files
-      in
-      let verified = List.for_all Fun.id results in
-      if verified then 0 else 1
-    end
+    match check_stdlib with
+    | Some modules ->
+        if
+          Caravan_core.Check.standard_library ?cache_dir ~history ~emit_rav ~options
+            modules
+        then 0
+        else 1
+    | None ->
+        (* Every file is checked, also after one that fails. *)
+        let results =
+          List.map
+            (Caravan_core.Check.file ?only ?cache_dir ~include_dirs
+               ~discover_dependencies:(not no_dune) ~history ~emit_rav ~options)
+            files
+        in
+        let verified = List.for_all Fun.id results in
+        if verified then 0 else 1
   end
 
 let cmd ?emit ?on_progress () =
@@ -198,8 +231,8 @@ let cmd ?emit ?on_progress () =
     Term.(
       const (main ?emit ?on_progress)
       $ setup $ no_greeting $ include_dirs $ no_dune $ history $ emit_rav $ check_stdlib
-      $ manifest $ lsp_mode $ lsp_annotations $ lsp_annotations_only $ smt_timeout
-      $ cache_dir $ only $ files)
+      $ manifest $ lsp_mode $ lsp_annotations $ lsp_annotations_only $ options $ cache_dir
+      $ only $ files)
 
 let serve defaults =
   Logs.set_reporter (Logs_fmt.reporter ());

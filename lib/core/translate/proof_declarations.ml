@@ -331,9 +331,9 @@ let check_lemma_recursion ?(resolve = fun _ q -> qualid_key q) declarations =
   in
   Result.all_unit
     (List.map declarations ~f:(function
-      | S.Proof_lemma { lemma_name; lemma_variant = []; _ } when cyclic lemma_name.pid_str
-        ->
-          error lemma_name.pid_loc "A recursive lemma needs a variant"
+      | S.Proof_lemma { lemma_name; lemma_variant; _ } ->
+          Variants.require ~what:"lemma" ~recursive:(cyclic lemma_name.pid_str)
+            ~at:lemma_name.pid_loc lemma_variant
       | _ -> Ok ()))
 
 (** Checked proof declarations share logical types, but introduce no runtime code. *)
@@ -444,7 +444,7 @@ let proof_lemma types ~shared ~ocaml_env ~preds ~spec_funcs ~proof_lemmas ~proof
             let+ value = formula env t in
             R.Spec.make ~triggers value)
       in
-      let* decreases = State.all lemma_variant ~f:(formula env) in
+      let* decreases = Variants.decreases env lemma_variant in
       let* opens =
         match lemma_opens with
         | None -> State.return None
@@ -476,12 +476,12 @@ let proof_lemma types ~shared ~ocaml_env ~preds ~spec_funcs ~proof_lemmas ~proof
 (** The predicate [p], declared at [at], whose parameters have the OCaml types
     [param_types], defined as [def]. Each stateful invariant holds half of its views. *)
 let predicate types ~shared ~ocaml_env ~preds ~spec_funcs ~proof_support ?declaration_name
-    ?(generic_predicates = []) ?(primitive_namespace = []) ~at ~structures
-    (p : S.predicate) (def : definition) param_types :
+    ?(generic_predicates = []) ?(primitive_namespace = []) ?polymorphic_functions ~at
+    ~structures (p : S.predicate) (def : definition) param_types :
     (R.Callable.t * R.Callable.t list) State.t =
   let ctx =
     spec_context types ~shared ~ocaml_env ~preds ~spec_funcs ~proof_support
-      ~generic_predicates ~primitive_namespace ()
+      ~generic_predicates ~primitive_namespace ?polymorphic_functions ()
   in
   State.in_procedure
   @@
@@ -493,6 +493,13 @@ let predicate types ~shared ~ocaml_env ~preds ~spec_funcs ~proof_support ?declar
   let vars = List.map ~f:(fun (_, _, _, v) -> v) in
   let name = ident ~loc:l (Option.value declaration_name ~default:p.pred_name.pid_str) in
   match def with
+  | Abstract ->
+      let+ implicit = State.of_result (implicit_parameters p) in
+      let explicit, implicit = List.split_n params (List.length params - implicit) in
+      ( R.Callable.func ~loc:l
+          ~kind:(if p.pred_persistent then Inv else Pred)
+          ~formals:(vars explicit) ~returns:(vars implicit) name None,
+        [] )
   | Direct_invariant body ->
       let* body = quantified env body in
       let+ implicit = State.of_result (implicit_parameters p) in
@@ -584,6 +591,7 @@ let predicate types ~shared ~ocaml_env ~preds ~spec_funcs ~proof_support ?declar
                   (var j)))
         in
         let position = R.Expr.index ~loc:l index (var c) in
+        let entry = R.Expr.index ~loc:l entries position in
         let entry_env =
           {
             (bind state_env i.S.pid_str (Value position)) with
@@ -604,9 +612,8 @@ let predicate types ~shared ~ocaml_env ~preds ~spec_funcs ~proof_support ?declar
           | None -> State.of_result (error at "Entries owned by index are atomics")
         in
         let owned =
-          (* No trigger: one on the index map loops with the positions' trigger, through
-             the next entry that an entry's value names. *)
-          R.Expr.forall ~loc:l
+          (* A membership lookup anchors the chunk at its own entry. *)
+          R.Expr.forall ~loc:l ~triggers:[ [ entry ] ]
             [ R.Var.make ~loc:l (ident ~loc:l c) elt_typ ]
             (bin Impl
                (bin And
@@ -614,7 +621,7 @@ let predicate types ~shared ~ocaml_env ~preds ~spec_funcs ~proof_support ?declar
                      (bin And
                         (bin Leq (R.Expr.int ~loc:l 0) position)
                         (bin Lt position (length entries)))
-                     (bin Eq (R.Expr.index ~loc:l entries position) (var c)))
+                     (bin Eq entry (var c)))
                   guard)
                (R.Expr.own ~loc:l
                   [ R.Expr.field ~loc:l (var c) (qualified_name ~loc:l field); value ]))
@@ -965,9 +972,9 @@ let predicates (source : Source.t) inventory =
     all source.proof ~f:(function
       | S.Proof_predicate p ->
           Ok (Some (p.pred_name.pid_loc, p, Option.map p.pred_body ~f:(fun b -> Body b)))
-      | Proof_module _ | Proof_definition _ | Proof_state _ | Proof_action _
-      | Proof_lemma _ | Proof_type _ | Proof_resource _ | Proof_field _ | Proof_function _
-      | Proof_au _ | Proof_task _ | Proof_access_field _ ->
+      | Proof_module _ | Proof_module_type _ | Proof_definition _ | Proof_state _
+      | Proof_action _ | Proof_lemma _ | Proof_type _ | Proof_resource _ | Proof_field _
+      | Proof_function _ | Proof_au _ | Proof_task _ | Proof_access_field _ ->
           Ok None
       | Proof_invariant
           { inv_name; inv_params; inv_state = state, state_type; inv_body; inv_ancestry }
@@ -1069,7 +1076,7 @@ let predicates (source : Source.t) inventory =
                      (name p))
           | None -> error at "A view without an interface declaration"
           end
-      | Some (Body _ | Direct_invariant _) | None ->
+      | Some (Abstract | Body _ | Direct_invariant _) | None ->
           Source.ocaml_types source.env ~at (List.map p.pred_params ~f:snd)
     in
     let* _ = implicit_parameters p in
@@ -1096,7 +1103,7 @@ let predicates (source : Source.t) inventory =
   in
   let is_invariant = function
     | Direct_invariant _ | Invariant _ -> true
-    | Body _ | View _ -> false
+    | Abstract | Body _ | View _ -> false
   in
   let public x = List.exists declared ~f:(fun (_, p, _, _) -> String.equal (name p) x) in
   let intermediate x =
@@ -1193,10 +1200,54 @@ let pure_logical_body env (t : S.term) =
              "A pure logical function cannot use ownership or predicates"
          else Ok ()))
 
+(** The definition of a closure specification with the parameters [params], the closure
+    last: the closure is one of the closure values whose captured values are the other
+    parameters. *)
+let closure_holds ctx ~ocaml_env ~at params =
+  let open State.Syntax in
+  let l = loc at in
+  let types = ctx.given.types in
+  let var raven = R.Expr.var ~loc:l (name ~loc:l raven) in
+  let captured, closure = List.split_n params (List.length params - 1) in
+  let _, closure_raven, closure_type, _ = List.hd_exn closure in
+  match Datatypes.desc types closure_type with
+  | Tconstr (path, arguments, _) ->
+      let data =
+        List.find types ~f:(fun (data : Datatypes.t) ->
+            Option.is_some data.closure
+            && Option.exists data.id ~f:(fun id -> Path.same path (Path.Pident id)))
+      in
+      let* closure_typ = State.typ ctx ~at closure_type in
+      let conforming (data : Datatypes.t) (ctor : Datatypes.ctor) =
+        (not (Closure_values.is_external_constructor ctor.ocaml))
+        && List.length ctor.args = List.length captured
+        && List.for_all2_exn ctor.args captured ~f:(fun argument (_, _, typ, _) ->
+            Datatypes.same_type types
+              (Ctype.apply ocaml_env data.parameters argument arguments)
+              typ)
+      in
+      let disjuncts =
+        Option.value_map data ~default:[] ~f:(fun data ->
+            List.filter_map data.ctors ~f:(fun ctor ->
+                Option.some_if (conforming data ctor)
+                  (R.Expr.binary ~loc:l Eq (var closure_raven)
+                     (R.Expr.annotated
+                        (R.Expr.call ~loc:l
+                           (Datatypes.ctor_name ~loc:l data ctor)
+                           (List.map captured ~f:(fun (_, raven, _, _) -> var raven)))
+                        closure_typ))))
+      in
+      State.return
+        (Option.value
+           (List.reduce disjuncts ~f:(R.Expr.binary ~loc:l Or))
+           ~default:(R.Expr.bool ~loc:l false))
+  | _ ->
+      State.of_result (error at "A closure specification's last parameter is a closure")
+
 (** Logical definitions and their termination measures are checked with the proof. *)
 let proof_function types ~shared ~ocaml_env ~preds ~spec_funcs ~proof_support ?member_name
     ?(primitive_namespace = []) ?(generic_predicates = []) ?polymorphic_functions
-    ?signature ~as_value declaration =
+    ?signature ?(closure = false) ~as_value declaration =
   match declaration with
   | S.Proof_function
       {
@@ -1210,10 +1261,12 @@ let proof_function types ~shared ~ocaml_env ~preds ~spec_funcs ~proof_support ?m
       let open State.Syntax in
       let l = loc function_name.pid_loc in
       let* () =
-        if function_recursive && List.is_empty function_variant then
+        let* () =
           State.of_result
-            (error function_name.pid_loc "A recursive logical function needs a variant")
-        else if function_recursive && List.is_empty function_params then
+            (Variants.require ~what:"logical function" ~recursive:function_recursive
+               ~at:function_name.pid_loc function_variant)
+        in
+        if function_recursive && List.is_empty function_params then
           State.of_result
             (error function_name.pid_loc "A recursive logical definition needs parameters")
         else if (not function_recursive) && not (List.is_empty function_variant) then
@@ -1280,8 +1333,11 @@ let proof_function types ~shared ~ocaml_env ~preds ~spec_funcs ~proof_support ?m
           (Source.check_logical_function ocaml_env ~functions:(List.map spec_funcs ~f:fst)
              declaration)
       in
-      let* body = formula env function_body in
-      let* decreases = State.all function_variant ~f:(formula env) in
+      let* body =
+        if closure then closure_holds ctx ~ocaml_env ~at:function_name.pid_loc params
+        else formula env function_body
+      in
+      let* decreases = Variants.decreases env function_variant in
       let+ result = State.fresh "result" in
       let member =
         ident ~loc:l (Option.value member_name ~default:function_name.pid_str)
@@ -1318,8 +1374,8 @@ let check_adapter_shape ~at (contract : S.contract option) =
       in
       if ghost then
         unsupported at "Explicit ghost inputs or outputs in a checked module binding"
-      else if Procedures.raising_contract c then
-        unsupported at "A raising operation in a checked module binding"
+      else if Procedures.raising_contract c && c.atomic then
+        unsupported at "A raising atomic operation in a checked module binding"
       else if Option.is_some c.continues || not (List.is_empty c.variant) then
         unsupported at "A continuation or variant contract in a checked module binding"
       else if c.atomic && List.is_empty (c.atomic_requires @ c.atomic_ensures) then
@@ -1476,13 +1532,12 @@ let generic_modules ?(universal = []) (source : Source.t) ~types ~functions inve
         let body = body_location group.representative.template in
         let explicit_proofs =
           List.exists annotations ~f:(fun annotation ->
-              let at = annotation.Annotation.loc in
-              at.loc_start.pos_cnum >= body.loc_start.pos_cnum
-              && at.loc_end.pos_cnum <= body.loc_end.pos_cnum
+              Declaration_scope.contains_in_source ~separate:source.separate_inputs body
+                annotation.Annotation.loc
               &&
               match Annotation.kind annotation with
-              | Contract | Loop | Manual | Scope | Ghost | Returns | Proof | Initially
-              | Initializes | Linearization ->
+              | Contract | Loop | Choices | Manual | Scope | Ghost | Returns | Proof
+              | Initially | Initializes | Linearization | Trusted ->
                   false
               | _ -> true)
         in
@@ -1534,6 +1589,11 @@ let generic_modules ?(universal = []) (source : Source.t) ~types ~functions inve
              && (not explicit_proofs)
              && (record_parameters group.representative
                 || not (List.exists parameter_contracts ~f:field_contract))
+             && (not
+                   (List.exists group.representative.parameters ~f:(fun instance ->
+                        List.exists
+                          instance.Module_inventory.argument.expected.signature_values
+                          ~f:(fun (_, signature) -> higher_order signature))))
              && List.for_all (List.concat modes) ~f:Fn.id)
              group))
   in
@@ -1575,6 +1635,7 @@ let scoped_predicate (binding : Proof_bindings.binding) =
                 field_scope = Some state_scope;
               }
         | View value -> View { value }
+        | Abstract -> Abstract
       in
       Some (p.pred_name.pid_loc, p, definition, binding.private_types)
   | Lemma _ | Function _ | Resource _ | Field _ | Atomic _ | Task _ | State _ | Action _

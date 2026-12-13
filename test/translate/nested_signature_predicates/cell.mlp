@@ -1,0 +1,11 @@
+predicate holds (c : t) (v [@implicit] : int) = own c v
+
+proof make = on return fold holds c v
+
+module Reader = struct
+  proof get = at (Atomic.get c) commit
+end
+
+module Refined = struct
+  proof get = at (Atomic.get c) commit
+end

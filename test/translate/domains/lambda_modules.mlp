@@ -1,0 +1,6 @@
+module Plain = struct
+  proof doubled () =
+    at (Domain.spawn (fun () -> cell := !cell + 1; !cell * 2))
+      given pre = own cell.contents 7
+      given post r = r = 16
+end

@@ -1,8 +1,5 @@
 let make value =
-  let cell =
-    Atomic.make value
-    (*@ initializes [Ghost.init saved None] *)
-  in
+  let cell = Atomic.make value (*@ initializes [Ghost.init saved None] *) in
   (*@ proof fold guarded cell {value = value; remembered = None} *)
   cell
 (*@ manual *)

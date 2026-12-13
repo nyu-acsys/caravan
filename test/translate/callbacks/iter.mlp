@@ -1,0 +1,26 @@
+proof iter f xs =
+  at (iter f rest) (fun step ->
+    let result = step () in
+    Stdlib_model.List.append_assoc seen [x] rest;
+    result);
+  on return Stdlib_model.List.append_empty seen
+
+proof nonempty xs =
+  at (iter (fun _ -> touched := true) xs)
+    given inv seen = own touched.contents (seen <> [])
+
+proof walk xs =
+  at (iter skip xs)
+    given inv seen = true
+
+proof touch xs =
+  at (iter (set_flag flag) xs)
+    given inv seen = own flag.contents (seen <> [])
+
+proof both xs =
+  at (iter (fun _ -> first := true; second := true) xs)
+    given inv seen = own first.contents (seen <> []) && own second.contents (seen <> [])
+
+proof both_named xs =
+  at (iter (set_both first second) xs)
+    given inv seen = own first.contents (seen <> []) && own second.contents (seen <> [])

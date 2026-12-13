@@ -1,4 +1,4 @@
-# 5. OCaml coverage
+# 6. OCaml coverage
 
 Caravan uses OCaml's typed program, but accepts a subset of OCaml rather than
 every type-correct program. Unsupported constructs normally produce a source
@@ -9,14 +9,14 @@ compiler does not make an arbitrary library call verifiable.
 
 | Area | Supported | Important restrictions |
 | --- | --- | --- |
-| Values | `int`, `bool`, `unit`, tuples, lists, options, variants, immutable records, arrays. | No general support for strings, floats, or objects. |
+| Values | `int`, `bool`, `unit`, tuples, lists, options, variants, immutable records, arrays; floats passed through and compared with `===`. | No general support for strings or objects; no float constants, arithmetic, or comparisons. |
 | Control flow | `let`, `if`, pattern matching, sequencing, recursive functions, `while` and `for` loops. | Supply loop invariants when the inferred facts are insufficient; `variant` annotations on executable functions and loops are not yet supported. |
-| Functions | Named first-order functions, fully supplied labelled and optional arguments, local helpers and captures, recursion, and rank-one polymorphism. | No general partial applications, function-valued parameters, returned closures, or callbacks beyond inline `List.fold_left` functions; no independently generalized helper that also depends on enclosing type parameters. |
+| Functions | Named functions, fully supplied labelled and optional arguments, local helpers and captures, recursion, rank-one polymorphism, and function-valued parameters with `callback` contracts, passed lambdas, functions, their partial applications, or the caller's own callback parameters; functions whose body is a function, their partial applications bound by `let`, and partial applications and lambdas stored in data or returned, such as the tail of a `Seq.Cons`. | No calls of closures found in data without a closure specification for their type, lambdas producing closures that use local functions, closure specifications in module types with arguments other than libraries and the program's modules, or dynamically selected callbacks; no independently generalized helper that also depends on enclosing type parameters. |
 | Data types | Parameterized variants and records, including mutable records and mutable inline constructor records, regular recursive types, and aliases. | Immutable inline constructor records and nonregular recursive data types are unsupported. |
 | Mutable state | References, mutable records, arrays (`Array.make`, `length`, `get`, `set`), supported `Atomic` operations, and explicit frozen/relaxed field disciplines. | Default reads/writes require ownership; advanced modes require [visibility and journal proofs](./weak-memory). Array indices and lengths must be shown in bounds; array literals and the higher-order `Array` functions are unsupported. |
 | GADTs | Constant witness types, including Saturn's result-selection witnesses, and payload constructors indexed by sets of constant polymorphic-variant tags. | No arbitrary dependent payloads, existential payload types, or runtime polymorphic variants. |
 | Exceptions | Declared exceptions, supported handlers, and normal and exceptional contracts. | Contracts must account for exceptional outcomes; this is not a model of every runtime or system exception. |
-| Concurrency | Atomics, shared invariants, logically atomic contracts, explicit ghost resources, helping proofs, statically known polymorphic `Domain.spawn`/`Domain.join` tasks, native mutexes with ownership effects and task cleanup, and native conditions. | `Mutex.protect` is unsupported; blocking and deadlock freedom are not proved. |
+| Concurrency | Atomics, shared invariants, logically atomic contracts, explicit ghost resources, helping proofs, statically known polymorphic `Domain.spawn`/`Domain.join` tasks, native mutexes with ownership effects and task cleanup, `Mutex.protect`, and native conditions. | Blocking and deadlock freedom are not proved. |
 
 Each array index is a cell of its own, which contracts own through `Array.cell a i`, as
 in `own (Array.cell a i) v`; `Array.length a` is the array's fixed length. Ownership of
@@ -60,7 +60,7 @@ expression, but facts exported there cannot be used on paths that skip it.
 Mutable records may have type parameters. Their fields use the usual ownership
 contracts; the same generic operation can store integers or Booleans:
 
-```ocaml
+```caravan
 type 'a cell = { mutable contents : 'a }
 
 let replace cell value = cell.contents <- value
@@ -94,30 +94,58 @@ existential payload types. Abstract constructor-set indices and polymorphic indi
 shared between an argument and result are not yet supported; independent producer
 rows and fixed constructor sets are supported.
 
-Checked `variant` annotations currently apply to logical functions and lemmas in
-`.mlp` files. Executable functions and loops are verified for partial correctness,
-without proving termination.
+Checked `variant` annotations apply to logical functions and lemmas in `.mlp` files,
+and to recursive `pure` functions whose proofs use ghost code: such a function's
+contract is proved by its procedure and then assumed wherever specifications use it, so
+its variant must show that it terminates. Other executable functions and loops are
+verified for partial correctness, without proving termination.
 
 Assertions, loop invariants, and contracts carry proof obligations. For an exception
 contract, use `raises Exception -> proposition` (or `atomic raises` for an atomic
-outcome). A logical `pure` function can be used in specifications when it meets
+outcome). A clause that binds the exception, `raises e -> proposition`, or `raises _`
+covers every exception; an exception that no clause covers has the postcondition
+`false`. When a call may raise exceptions not known in advance, as a function that
+passes on its callback's, verification proves that those the contract does not declare
+cannot escape. A logical `pure` function can be used in specifications when it meets
 Caravan's purity and termination requirements; arbitrary OCaml calls cannot be
 embedded in a proposition.
 
 ## Domain tasks {#sec:domain-tasks}
 
-Declare a facade in the companion `.mlp` file for each operation to run in a
-domain:
+A domain runs the task that `Domain.spawn` receives. `Domain.join domain` returns
+its result with what its contract ensures, or propagates an exception it raises
+with its exceptional postcondition.
+
+When the task calls a function with a contract, as `Domain.spawn (fun () -> work cell)`
+or `Domain.spawn work` do, that contract is the task's: the spawn transfers the
+resources its precondition requires. Any other lambda gets its contract from choices
+at the spawn, written in the companion proof or in a comment after the call:
+
+```proof
+proof client () =
+  at (Domain.spawn (fun () -> cell := !cell + 1; !cell * 2))
+    given pre = own cell.contents 7
+    given post r = own cell.contents 8 && r = 16
+```
+
+`pre` is what the task starts from, and `post r` what it ends with, with its result
+`r`. `given abort e` states what holds when it raises `e`; without that choice, the
+task may not raise. The choices can name the caller's variables, and its ghost values
+when `pre`'s resources determine them, as `n` in `own cell.contents n`. Proof steps can
+select code inside the lambda, and `at (fun () -> ...) on return` adds one at its end.
+
+A handle that crosses a function boundary needs a name for its task. Declare a facade
+for the operation in the companion `.mlp` file:
 
 ```proof
 module Job = Ghost.Task (struct let operation = work end)
 ```
 
-The operation needs an ordinary, explicit contract. A call such as
-`Domain.spawn (fun () -> work cell)` transfers that contract's precondition to
-the task. `Domain.join domain` recovers its normal postcondition or propagates a
-declared exception with its exceptional postcondition. A named unit operation
-can also be passed directly: `Domain.spawn work`.
+The spatial predicate `Job.handle domain cell` records the right to join this
+task with captured argument `cell`. Use it in contracts when passing handles
+between functions. Handles may be aliased, but the resource can be consumed only
+once. OCaml itself allows repeated joins; the current verification contract
+supports one resource-recovering join.
 
 Tasks and their callers may be polymorphic. Type arguments are inferred from the
 call and carried by the handle resource, including type parameters that occur only
@@ -134,12 +162,6 @@ applications keep their completion resources distinct. Facades respect the funct
 result's signature boundary. This uses the shared generic translation; applications
 that require an unsupported specialized proof body are rejected explicitly.
 
-The spatial predicate `Job.handle domain cell` records the right to join this
-task with captured argument `cell`. Use it in contracts when passing handles
-between functions. Handles may be aliased, but the resource can be consumed only
-once. OCaml itself allows repeated joins; the current verification contract
-supports one resource-recovering join.
-
 Task operations may also declare ghost inputs and results. A `Ghost.scope` attached
 to `Domain.spawn` supplies the ghost inputs, using the same syntax as a checked
 procedure call. The handle stores these inputs together with inferred precondition
@@ -151,11 +173,9 @@ precondition witnesses remain implicit. Past-fact witnesses follow the same tran
 precondition snapshots are captured at spawn, and returned facts are recovered at
 join.
 
-Inline thunks must call a known task with captured values or constants. Put
-computed arguments and more elaborate child code in a separately verified task;
-Caravan does not move their effects into the parent. Logically atomic task
-contracts are not yet supported. Joins need enough information to select a unique
-task facade, from the handle's origin or its contract.
+Logically atomic task contracts are not yet supported. Joins need enough information
+to select a unique task, from the handle's origin or its contract. In a functor body,
+a lambda whose task owns fields of the values it captures is not yet supported.
 
 With a Mutex facade present, each spawned task receives a fresh execution owner
 and an empty held-lock set. Implicit owner and held-set names in the worker's
@@ -306,8 +326,18 @@ uses this mechanism with a polymorphic list. Its constructor returns ghost mutex
 and condition handles, and its operation contracts take them as explicit ghost
 arguments. This keeps invariant masks precise across calls. An access scope passes
 the handles together as `invoke (mutex, condition)`; runtime calls stay unchanged.
-`Mutex.protect` is not supported yet. The
-[focused mutex examples](https://github.com/nyu-acsys/caravan/tree/main/test/translate/mutex)
+`Mutex.protect mutex f` needs no proof steps of its own: after locking, Caravan
+unfolds the protected resource for `f ()`, and it folds the resource again before
+unlocking, both when `f ()` returns and when it raises. A body that breaks the resource
+fails that fold. `f` may be a lambda, a function or a partial application, or a callback
+parameter.
+
+```caravan
+let bump (mutex : Mutex.t) (cell : int ref) =
+  Mutex.protect mutex (fun () -> if !cell < 50 then cell := !cell + 1)
+```
+
+The [focused mutex examples](https://github.com/nyu-acsys/caravan/tree/main/test/translate/mutex)
 show complete critical sections and exceptional cleanup.
 
 ### Native condition variables
@@ -334,7 +364,12 @@ Caravan supports ordinary and nested `module ... = struct ... end`, aliases,
 named signatures, `.mli` abstraction, `open`, and `include` of modules, functor
 applications, and structures. Export contracts in the signature; callers through an
 interface use those contracts, not private implementation definitions. A signature
-cannot restate the contract of an included function that has one. Opened and
+cannot restate the contract of an included function that has one. Signatures can be
+refined with `with type t = ...` and `with type t := ...`. Contracts written after an
+`include` of a signature or a module declaration with one give the contracts of its
+values that have none, named by their headers; this lets each use of a shared module
+type give contracts for its own arguments. A module that declares only module types
+serves as its own interface. Opened and
 included modules also bring their proof modules' predicates and lemmas into scope. Proof modules mirror source modules and may contain
 logical types, predicates, invariants, lemmas, ghost fields, and resource-algebra
 instances.
@@ -368,7 +403,7 @@ Important remaining module restrictions include:
 - Signature includes containing abstract proof modules; repeated callable
   ascription of already checked module views and polymorphic forwarding through
   those views.
-- Raising operations, explicit ghost adaptations, public update tokens, and
+- Raising atomic operations, explicit ghost adaptations, public update tokens, and
   nested members in contract-adapting checked aliases.
 
 Named constrained aliases can check a requested contract against an existing
@@ -396,8 +431,10 @@ Bundled annotated subsets of the standard library currently include:
 | --- | --- |
 | `List.length` | Runtime calls return an OCaml `int`; specifications use total mathematical length. |
 | `List.rev`, `List.rev_append` | List reversal, usable in implementations and specifications. |
-| `List.fold_left` | Fully supplied calls with an inline two-parameter function, checked as a loop. |
-| `Seq.empty`, `List.to_seq`, `List.of_seq` | Finite, reusable snapshots, described by `Seq.persistent sequence values`. |
+| `List.iter`, `List.iteri`, `List.map`, `List.fold_left`, `List.fold_right`, `List.exists`, `List.for_all` | Fully supplied calls, whose callers choose the invariant of their callback contracts. |
+| `Option.iter`, `Option.map` | Fully supplied calls, whose callers choose the callback's pre- and postcondition. |
+| `Fun.protect` | Fully supplied calls, whose callers choose the states before, between and after `work` and `finally`; `finally` may not raise. |
+| `Seq.empty`, `List.to_seq`, `List.of_seq` | Finite, reusable snapshots, described by `Seq.persistent sequence values`, whose call clause describes calling them. |
 
 The runtime `List.length` contract requires the length to fit in an OCaml `int`:
 
@@ -411,11 +448,23 @@ let size values = List.length values
 The same expression in a specification denotes mathematical length even when
 that bound does not hold.
 
-For `List.fold_left`, attach an invariant to the call in the companion proof:
-`at (List.fold_left callback initial values) invariant (fun accumulator remaining -> proposition)`.
-The anchor must contain the actual inline callback. Tuple accumulator patterns are
-supported; a third invariant parameter can name the inherited `Ghost.State` state.
-Callback effects, proof scopes, and exceptions use the usual translation rules.
+For the list functions, choose the invariant `inv` of their contracts at the call in
+the companion proof, as in [higher-order functions](./higher-order):
+`at (List.fold_left callback initial values) given inv accumulator seen remaining = proposition`,
+where `seen` and `remaining` split the list. `List.map`'s invariant also takes the
+results so far, `inv seen mapped remaining`. `List.fold_right` folds from the end, so
+its invariant takes the elements still to fold and those folded,
+`inv accumulator remaining folded`. `List.exists` and `List.for_all` take the
+result so far, `inv seen remaining result`, and stop at the first element that
+decides it. `List.iteri`'s callback also requires its index to
+be the length of `seen`. For `Option.iter` and `Option.map`, choose the
+callback's precondition `pre x` and postcondition, `post x` or `post x y` with its
+result `y`. For `Fun.protect ~finally work`, choose `pre`, which `work` starts from,
+`between`, which `work` leaves for `finally`, `finished`, which `finally` establishes,
+`post r` about `work`'s result, and `abort e` about an exception it raises: `finally`
+runs either way. A `with carried` clause before the choices names values of the caller that
+they use. The callback's effects, proof scopes, and exceptions are verified with its own
+body.
 
 Snapshots remain usable after the originating data structure changes. User-defined
 sequence producers, direct sequence-thunk calls, stateful/one-shot sequences, and

@@ -126,3 +126,16 @@ linearized: a second call after the first is rejected.
          ^^^^^^^^^
   Unsupported Error: A call that may raise, other than a retry, in a function with an atomic contract is not supported yet.
   [1]
+
+A raises clause binding the exception holds where the function raises.
+
+  $ caravan --shh any_wrong.ml
+  [Error] File "any_wrong.ml", line 10, columns 23-48:
+  10 | let caller (n : int) = try pick n with Stop -> 1
+                              ^^^^^^^^^^^^^^^^^^^^^^^^^
+  Verification Error: A postcondition may not hold at this return point.
+  File "any_wrong.ml", line 13, columns 16-22:
+  13 |     raises e -> n < -1 *)
+                       ^^^^^^
+  Related Location: This assertion may not hold.
+  [1]

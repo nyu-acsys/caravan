@@ -7,6 +7,33 @@ current execution owner and entry lock set through helpers, loops and exceptions
   Verification successful.
   $ caravan --shh cleanup.ml
   Verification successful.
+
+Mutex.protect unfolds the resource after locking and folds it before unlocking, on return
+and on an exception; a body that breaks the resource fails the fold. Its argument is a
+lambda, a function or a partial application, or a callback parameter.
+
+  $ caravan --shh protect.ml
+  Verification successful.
+  $ caravan --shh protect_fail.ml
+  [Error] File "protect_fail.ml", line 2, columns 2-51:
+  2 |   Mutex.protect mutex (fun () -> cell := !cell + 1)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  Verification Error: Failed to fold predicate. The body of the predicate may not hold at this point.
+  File "protect_fail.mlp", line 3, columns 83-90:
+  3 |   predicate resource (cell : t) = exists n : int. own cell.contents n && 0 <= n && n < 100
+                                                                                         ^^^^^^^
+  Related Location: This assertion may not hold.
+  [Error] File "protect_fail.ml", line 9, columns 49-81:
+  9 | let spoiled (mutex : Mutex.t) (cell : int ref) = Mutex.protect mutex (spoil cell)
+                                                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  Verification Error: Failed to fold predicate. The body of the predicate may not hold at this point.
+  File "protect_fail.mlp", line 3, columns 73-79:
+  3 |   predicate resource (cell : t) = exists n : int. own cell.contents n && 0 <= n && n < 100
+                                                                               ^^^^^^
+  Related Location: This assertion may not hold.
+  [1]
+  $ caravan --shh protect_named.ml
+  Verification successful.
   $ caravan --shh trivial.ml
   Verification successful.
   $ caravan --shh --emit-rav critical.ml > critical.rav

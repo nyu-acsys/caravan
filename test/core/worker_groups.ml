@@ -2,7 +2,7 @@ open Base
 module C = Caravan_core
 module W = C.Worker_groups
 
-let worker name = W.{ name; arity = 1; witness = false }
+let worker name = W.{ name; arity = 1; solitary = false }
 let use namespace target = W.{ namespace; target; arguments = None }
 
 let get = function
@@ -60,3 +60,17 @@ let () =
   | Error _ -> ()
   | Ok _ ->
       failwith "An application of the parent at other arguments remains a dependency"
+
+(* A solitary worker, as one with callbacks, takes its closure module rather than
+   dictionaries, so it shares no functor with the workers that would join it. *)
+let () =
+  let drain = worker "Outer.Drain" in
+  let iterate = { (worker "Outer.Iterate") with solitary = true } in
+  let uses = [ use [ "Outer" ] drain.name; use [ "Outer" ] iterate.name ] in
+  let groups =
+    get (W.create ~generic_modules:[ "Outer" ] ~applications:[] [ drain; iterate ] uses)
+  in
+  assert (
+    not
+      (List.exists groups ~f:(fun group ->
+           List.mem group iterate.name ~equal:String.equal)))

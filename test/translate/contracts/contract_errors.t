@@ -30,3 +30,9 @@ Each function stops the run at its first error, so each has its own run.
                       ^
   Syntax Error: Syntax error.
   [1]
+  $ caravan --shh contract_error_6.ml
+  [Error] File "contract_error_6.ml", line 3, columns 19-20:
+  3 |     ensures exists y [@implicit] : int. y = r *)
+                         ^
+  Type Error: Only [@ghost] is supported on bound variables, not [@implicit].
+  [1]

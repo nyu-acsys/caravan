@@ -1,5 +1,5 @@
 let invalid (cell : int Atomic.t) = Atomic.get cell
-(*@ Ghost.State.scope (fun step () ->
+(*@ Ghost.Carry.scope (fun step () ->
     let result = step () in
     (result, (cell : bool Atomic.t))) *)
 (*@ manual *)

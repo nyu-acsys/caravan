@@ -25,16 +25,4 @@ A namespace in the opens clause is no instance to open.
   5 | let get_namespace (c : int Atomic.t) = Atomic.get c
                                              ^^^^^^^^^^^^
   Verification Error: Could not assert sufficient permissions to access this field.
-  [Error] File "namespace_fail.ml", line 5, columns 51-51:
-  5 | let get_namespace (c : int Atomic.t) = Atomic.get c
-                                                         ^
-  Verification Error: A postcondition may not hold at this return point.
-  File "namespace_fail.ml", line 5, columns 0-51:
-  5 | let get_namespace (c : int Atomic.t) = Atomic.get c
-      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  Related Location: This assertion may not hold.
-  File "namespace_fail.mlp", line 36, columns 24-35:
-  36 |   ensures (counter c && 0 <= result) =
-                               ^^^^^^^^^^^
-  Related Location: This assertion may not hold.
   [1]

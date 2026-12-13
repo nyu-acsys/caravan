@@ -206,6 +206,12 @@ let protocol ~loc () =
         (Some
            (local_owner "snapshot" @ release snapshot
            @ [ invoke (call "store_unlock" (raw_arguments @ [ snapshot ])) ]));
+      procedure ~kind:Lemma ~trusted:true "protected_value"
+        [ native_mutex; protected_parameter ~implicit:true () ]
+        [ R.Var.make ~loc ~ghost:true (ident ~loc "s") resource_type ]
+        [ association ]
+        [ association; R.Expr.binary ~loc Eq (variable ~loc "s") r ]
+        None;
       procedure "lock" public_formals []
         [ current; association; not_held; visible ]
         acquired_resource

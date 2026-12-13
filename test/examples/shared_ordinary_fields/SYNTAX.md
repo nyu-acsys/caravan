@@ -123,8 +123,8 @@ or visibility evidence for another owner, does not authorize the read.
 non-atomic frozen-read contract. Unannotated reads keep the private-read
 contract. The distinction keeps private procedures free of a requirement to
 open the frozen invariant. The wrapper must attach to an ordinary Frozen field
-read in a manual proof. `Ghost.State.frozen_scope` provides the same selection
-with lexical proof state. Cross-domain publication contracts and the Relaxed
+read in a manual proof. `Ghost.Carry.frozen_scope` provides the same selection
+with a carried value. Cross-domain publication contracts and the Relaxed
 source bridge remain pending.
 Defining signatures can supply disciplines to fresh fields. Caravan checks
 established disciplines at supported ascriptions and functor applications.

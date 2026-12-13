@@ -103,7 +103,8 @@ The `.mli` and `.mlp` are optional. When an interface exists, Caravan uses
 OCaml's signature-inclusion checker to check the implementation against it.
 Private functions are also verified unless explicitly marked `trusted`.
 
-Outlines can also select an access with `at (expression)`, as in the next chapter.
+Outlines can also select an access with `at (expression)`, as in
+[concurrent proofs](./concurrent-proofs).
 Matching ignores formatting and parentheses; ambiguous matches are rejected.
 Outlines for local helpers nest inside the enclosing function's outline, and
 source modules have corresponding `module ... = struct ... end` proof blocks.
@@ -161,6 +162,12 @@ its own, which can make it apply a lemma too often and slow down verification.
 Quantifiers take triggers the same way, as in
 `forall x y [f x y | g x, h y]. p`: `|` separates alternative triggers, and a
 trigger of several terms, separated by `,`, matches only when all of them occur.
+
+A bound variable ranges over the values of its OCaml type: a bound `int` is a
+machine integer, and a bound `'a list` holds only values of `'a`. A binder marked
+`[@ghost]`, as in `exists rest [@ghost] : 'a list. p`, ranges over all values of
+its logical type instead, as ghost parameters do. Use it for values that only
+feed predicates, such as the parts of a list that an invariant splits it into.
 
 Trailing parameters marked `[@implicit]` may be inferred from owned resources.
 This applies to ordinary predicates and to lemma parameters:
@@ -226,4 +233,4 @@ frame-preserving updates. The
 techniques; the [segment queue proof](https://github.com/nyu-acsys/caravan/tree/main/test/saturn/michael_scott_queue_lseg)
 shows their Caravan syntax in a complete example.
 
-Continue with [concurrent proofs](./concurrent-proofs).
+Continue with [higher-order functions](./higher-order).

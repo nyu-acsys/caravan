@@ -84,8 +84,9 @@ let declaration_references = function
           Translate_context.term_references
             (Option.value_map contents ~default:[] ~f:Translate_context.pat_names)
             result)
-  | Proof_module _ | Proof_definition _ | Proof_type _ | Proof_resource _ | Proof_au _
-  | Proof_task _ | Proof_field _ | Proof_state _ | Proof_access_field _ ->
+  | Proof_module _ | Proof_module_type _ | Proof_definition _ | Proof_type _
+  | Proof_resource _ | Proof_au _ | Proof_task _ | Proof_field _ | Proof_state _
+  | Proof_access_field _ ->
       []
 
 let annotation_references (annotation : Annotation.t) =
@@ -111,8 +112,8 @@ let annotation_references (annotation : Annotation.t) =
             | Fold_with (term, witnesses) -> terms (term :: List.map witnesses ~f:snd)))
   | Initializes ->
       Result.map (Annotation.initializes annotation) ~f:(fun term -> terms [ term ])
-  | Initially | Contract | Loop | Predicate | Ghost_module | Manual | Linearization
-  | Trusted ->
+  | Initially | Contract | Loop | Choices | Predicate | Closure | Ghost_module | Manual
+  | Linearization | Trusted ->
       Ok []
 
 (** Nested functions are registered and scanned as their own declaration workers. *)
@@ -124,8 +125,7 @@ let rec runtime_references (expression : Typedtree.expression) =
         (body :: List.map bindings ~f:(fun binding -> binding.Typedtree.vb_expr), [])
     | Texp_apply (callee, arguments) ->
         ( callee
-          :: Option.to_list (Translate_context.inline_list_fold_left_body expression)
-          @ List.filter_map arguments ~f:(function
+          :: List.filter_map arguments ~f:(function
             | _, Typedtree.Arg argument -> Some argument
             | _, Omitted () -> None),
           [] )
@@ -398,7 +398,7 @@ let create (scopes : Program_scopes.t) (decls : Program_declarations.t)
                         (Source.value_path field_environment
                            (S.Qid (S.mk_id ~loc:field.sf_name.pid_loc operation)))
                         ~f:runtime_path))
-          | Invariant _ | Body _ | Direct_invariant _ | View _ -> [])
+          | Invariant _ | Abstract | Body _ | Direct_invariant _ | View _ -> [])
     in
     let tasks =
       List.concat_map decls.tasks ~f:(fun task ->

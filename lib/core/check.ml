@@ -101,12 +101,9 @@ let source_dependencies (source : Source.t) =
   |> List.filter ~f:(fun file -> not (String.is_empty file))
   |> List.dedup_and_sort ~compare:String.compare
 
-let analyze ?(check_standard_library = false) ?(discover_dependencies = true)
-    ~include_dirs file =
+let analyze ?origin ?(discover_dependencies = true) ~include_dirs file =
   let ( let* ) result f = Result.bind result ~f in
-  let* source =
-    Source.load ~include_dirs ~discover_dependencies ~check_standard_library file
-  in
+  let* source = Source.load ~include_dirs ~discover_dependencies ?origin file in
   let* scopes = Program_scopes.run source in
   Ok (source, scopes, Editor_annotations.collect scopes, Editor_members.collect scopes)
 
@@ -153,8 +150,8 @@ let prepare ?(discover_dependencies = true) ~include_dirs ~history file =
     (analyze ~include_dirs ~discover_dependencies file)
     ~f:(prepare_scopes ~history)
 
-let verify_prepared ?selection ?cache_dir ?on_progress ~collect_members ~smt_timeout
-    prepared =
+let verify_prepared ?selection ?cache_dir ?on_progress ~collect_members ~options prepared
+    =
   let explain diagnostic =
     blame ~explicit_proof_files:prepared.explicit_proof_files
       (explain prepared.origins diagnostic)
@@ -215,15 +212,13 @@ let verify_prepared ?selection ?cache_dir ?on_progress ~collect_members ~smt_tim
     let select_member =
       Option.map selection ~f:(Editor_members.selected_check prepared.members)
     in
-    R.verify ?select_member
-      ~options:{ R.default_options with smt_timeout }
-      ?cache_dir ?on_progress prepared.program
+    R.verify ?select_member ~options ?cache_dir ?on_progress prepared.program
   in
   ( result.verified,
     prepared.warnings @ List.map result.diagnostics ~f:explain,
     Editor_members.finish ~verified:result.verified !latest )
 
-let verify ?only ?cache_dir ?on_progress ~collect_members ~smt_timeout prepared =
+let verify ?only ?cache_dir ?on_progress ~collect_members ~options prepared =
   let selection =
     match only with
     | None -> Ok None
@@ -235,7 +230,7 @@ let verify ?only ?cache_dir ?on_progress ~collect_members ~smt_timeout prepared 
         prepared.warnings @ [ Report.to_diagnostic error ],
         Editor_members.finish ~verified:false prepared.members )
   | Ok selection ->
-      verify_prepared ?selection ?cache_dir ?on_progress ~collect_members ~smt_timeout
+      verify_prepared ?selection ?cache_dir ?on_progress ~collect_members ~options
         prepared
 
 (** Structured verification results shared by the command line and editors. *)
@@ -263,7 +258,7 @@ let annotations_only ?(discover_dependencies = true) ~include_dirs file =
       }
 
 let run ?only ?cache_dir ?on_progress ?(collect_members = true)
-    ?(discover_dependencies = true) ~include_dirs ~history ~smt_timeout file =
+    ?(discover_dependencies = true) ~include_dirs ~history ~options file =
   match analyze ~include_dirs ~discover_dependencies file with
   | Error error -> analysis_error file error
   | Ok ((source, _, annotations, members) as analysis) ->
@@ -279,7 +274,7 @@ let run ?only ?cache_dir ?on_progress ?(collect_members = true)
           }
       | Ok prepared ->
           let verified, diagnostics, members =
-            verify ?only ?cache_dir ?on_progress ~collect_members ~smt_timeout prepared
+            verify ?only ?cache_dir ?on_progress ~collect_members ~options prepared
           in
           {
             file;
@@ -293,7 +288,7 @@ let run ?only ?cache_dir ?on_progress ?(collect_members = true)
 
 (** The human-readable command line, including the generated-program escape hatch. *)
 let file ?only ?cache_dir ?(discover_dependencies = true) ~include_dirs ~history ~emit_rav
-    ~smt_timeout file =
+    ~options file =
   if emit_rav then (
     match prepare ~include_dirs ~discover_dependencies ~history file with
     | Error error ->
@@ -306,34 +301,56 @@ let file ?only ?cache_dir ?(discover_dependencies = true) ~include_dirs ~history
   else
     let result =
       run ?only ?cache_dir ~collect_members:false ~include_dirs ~discover_dependencies
-        ~history ~smt_timeout file
+        ~history ~options file
     in
     List.iter result.diagnostics ~f:Report.print_diagnostic;
     if result.verified then Logs.app (fun m -> m "Verification successful.");
     result.verified
 
-(** Checks the bundled mathematical models and lemmas against their imported contracts. *)
-let standard_library ?cache_dir ~history ~emit_rav ~smt_timeout () =
-  let file = "caravan/stdlib/check.ml" in
-  let prepared =
-    Result.bind
-      (analyze ~check_standard_library:true ~include_dirs:[] file)
-      ~f:(prepare_scopes ~history)
+(** Checks the standard library's modules that have an implementation or a proof, each as
+    a program of its own: its implementation against its contracts, with its models and
+    lemmas. [modules] restricts this to those named, unless empty. *)
+let standard_library ?cache_dir ~history ~emit_rav ~options modules =
+  let check name =
+    let file = Source.standard_file name ".ml" in
+    match
+      Result.bind
+        (analyze ~origin:(Standard_module name) ~include_dirs:[] file)
+        ~f:(prepare_scopes ~history)
+    with
+    | Error error ->
+        Report.print error;
+        false
+    | Ok prepared ->
+        List.iter prepared.warnings ~f:Report.print_diagnostic;
+        if emit_rav then begin
+          Logs.app (fun m -> m "%a" R.Program.pr prepared.program);
+          true
+        end
+        else
+          let verified, diagnostics, _ =
+            verify ?cache_dir ~collect_members:false ~options prepared
+          in
+          List.iter diagnostics ~f:Report.print_diagnostic;
+          verified
   in
-  match prepared with
-  | Error error ->
-      Report.print error;
-      false
-  | Ok prepared ->
-      List.iter prepared.warnings ~f:Report.print_diagnostic;
-      if emit_rav then begin
-        Logs.app (fun m -> m "%a" R.Program.pr prepared.program);
-        true
-      end
-      else
-        let verified, diagnostics, _ =
-          verify ?cache_dir ~collect_members:false ~smt_timeout prepared
-        in
-        List.iter diagnostics ~f:Report.print_diagnostic;
-        if verified then Logs.app (fun m -> m "Verification successful.");
-        verified
+  let unknown =
+    List.filter modules ~f:(fun name ->
+        not (List.mem Source.checked_standard_modules name ~equal:String.equal))
+  in
+  let selected =
+    if List.is_empty modules then Source.checked_standard_modules
+    else
+      List.filter Source.checked_standard_modules
+        ~f:(List.mem modules ~equal:String.equal)
+  in
+  List.iter unknown ~f:(fun name ->
+      Logs.err (fun m ->
+          m "The bundled standard library has no checked module %s; it has %s" name
+            (String.concat ~sep:", " Source.checked_standard_modules)));
+  (* Every module is checked, also after one that fails. *)
+  let verified =
+    List.is_empty unknown && List.for_all ~f:Fn.id (List.map selected ~f:check)
+  in
+  if verified && not emit_rav then Logs.app (fun m -> m "Verification successful.");
+  verified

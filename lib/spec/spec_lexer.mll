@@ -37,6 +37,8 @@
         "forall", FORALL;
         "if", IF;
         "action", ACTION;
+        "callback", CALLBACK;
+        "closure", CLOSURE;
         "consumes", CONSUMES;
         "continues", CONTINUES;
         "end", END;
@@ -50,6 +52,7 @@
         "atomic", ATOMIC;
         "begin", BEGIN;
         "commit", COMMIT;
+        "by", BY;
         "cut", CUT;
         "rec", REC;
         "fold", FOLD;
@@ -57,6 +60,7 @@
         "in", IN;
         "initially", INITIALLY;
         "invariant", INVARIANT;
+        "given", GIVEN;
         "let", LET;
         "list_segment", LIST_SEGMENT;
         "lemma", LEMMA;
@@ -76,6 +80,7 @@
         "returning", RETURNING;
         "returns", RETURNS;
         "struct", STRUCT;
+        "sig", SIG;
         "then", THEN;
         "type", TYPE;
         "nonrec", NONREC;

@@ -1,0 +1,11 @@
+proof iter f xs =
+  at (iter f rest) (fun step ->
+    let result = step () in
+    Stdlib_model.List.append_assoc seen [x] rest;
+    result);
+  on return Stdlib_model.List.append_empty seen
+
+proof last_before_negative values =
+  at (iter (fun v -> if v < 0 then raise Stop else last := v) values)
+    given inv seen = exists k : int. own last.contents k && k >= 0
+    given abort e = exists k : int. own last.contents k && k >= 0

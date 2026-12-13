@@ -75,6 +75,10 @@ type t = {
   id : Ident.t option;  (** [None] for Raven's [List] and [Option]. *)
   paths : Path.t list;  (** Other paths naming the same implementation type. *)
   variable : Types.type_expr option;  (** A scheme-local source type variable binding. *)
+  callback : Types.type_expr option;
+      (** The function type of a callback parameter, whose environment type this is. *)
+  closure : Types.type_expr option;
+      (** The function type of closure values, which this variant represents. *)
   module_name : string;
   module_path : string list option;
   cell_namespace : string list option;
@@ -112,6 +116,8 @@ let list =
     id = None;
     paths = [];
     variable = None;
+    callback = None;
+    closure = None;
     module_name = "List";
     ctors =
       [
@@ -153,6 +159,8 @@ let option =
     id = None;
     paths = [];
     variable = None;
+    callback = None;
+    closure = None;
     module_name = "Option";
     ctors =
       [
@@ -234,11 +242,61 @@ let is_witness_declaration (decl : Typedtree.type_declaration) =
       && Result.is_ok (witness_of_declaration decl cds)
   | _ -> false
 
+(** The function type of [decl] if it is an unboxed record of one immutable function, as
+    Kcas's [{ tx : xt:'x Xt.t -> 'a }]: Caravan treats it as that function. *)
+let function_wrapper (decl : Typedtree.type_declaration) =
+  match decl.typ_kind with
+  | Ttype_record [ ({ ld_mutable = Immutable; _ } as ld) ]
+    when List.exists decl.typ_attributes ~f:(fun attribute ->
+             List.mem
+               [ "unboxed"; "ocaml.unboxed" ]
+               attribute.Parsetree.attr_name.txt ~equal:String.equal) -> begin
+      let typ =
+        match Types.get_desc ld.ld_type.ctyp_type with
+        | Tpoly (t, []) -> t
+        | _ -> ld.ld_type.ctyp_type
+      in
+      match Types.get_desc typ with Tarrow _ -> Some typ | _ -> None
+    end
+  | _ -> None
+
+(** Whether [typ] is a type that [function_wrapper] treats as its function. *)
+let wraps_function env (typ : Types.type_expr) =
+  match Types.get_desc typ with
+  | Tconstr (path, _, _) -> (
+      match Env.find_type path env with
+      | {
+       type_kind =
+         Type_record ([ { ld_mutable = Immutable; ld_type; _ } ], Record_unboxed _);
+       _;
+      } -> (
+          match Types.get_desc ld_type with
+          | Tarrow _ -> true
+          | Tpoly (t, []) -> (
+              match Types.get_desc t with Tarrow _ -> true | _ -> false)
+          | _ -> false)
+      | _ -> false
+      | exception Stdlib.Not_found -> false)
+  | _ -> false
+
 (** The data type that [decl] declares, if it is a variant type. A GADT witness declares
     its constructors as a data type without parameters, the witness's tags. *)
 let of_declaration (decl : Typedtree.type_declaration) : (t, Report.error) Result.t =
   let at = decl.typ_loc in
   match decl.typ_kind with
+  | Ttype_record _ when Option.is_some (function_wrapper decl) ->
+      Ok
+        {
+          list with
+          id = Some decl.typ_id;
+          paths = [];
+          module_name = String.capitalize decl.typ_name.txt;
+          ctors = [];
+          parameters =
+            List.map decl.typ_params ~f:(fun (parameter, _) -> parameter.ctyp_type);
+          alias = function_wrapper decl;
+          at;
+        }
   | Ttype_variant cds ->
       let indexed = List.exists cds ~f:(fun cd -> Option.is_some cd.Typedtree.cd_res) in
       let* gadt =
@@ -352,6 +410,8 @@ let of_declaration (decl : Typedtree.type_declaration) : (t, Report.error) Resul
           id = Some decl.typ_id;
           paths = [];
           variable = None;
+          callback = None;
+          closure = None;
           module_name = String.capitalize decl.typ_name.txt;
           ctors;
           heap = None;
@@ -426,6 +486,8 @@ let of_declaration (decl : Typedtree.type_declaration) : (t, Report.error) Resul
           id = Some decl.typ_id;
           paths = [];
           variable = None;
+          callback = None;
+          closure = None;
           module_name = String.capitalize name;
           ctors;
           heap;
@@ -458,6 +520,8 @@ let of_declaration (decl : Typedtree.type_declaration) : (t, Report.error) Resul
           id = Some decl.typ_id;
           paths = [];
           variable = None;
+          callback = None;
+          closure = None;
           module_name = String.capitalize decl.typ_name.txt;
           ctors = [];
           heap = None;
@@ -542,6 +606,8 @@ let library_type ~library ~library_id ~at name =
     id = None;
     paths = [];
     variable = None;
+    callback = None;
+    closure = None;
     module_name = library ^ "_" ^ name;
     ctors = [];
     heap = None;
@@ -595,6 +661,21 @@ let variable_type ~variable ~owner ~parameter ~at =
     backend_type = Some Qualified_name.{ path; name = "Carrier" };
     value_constraint = Some Qualified_name.{ path; name = "holds" };
     domain_scope = Some owner;
+    at;
+  }
+
+(** The environment type [backend] of a callback parameter of function type [typ]. *)
+let callback_type ~typ ~backend ~at =
+  {
+    list with
+    variable = None;
+    callback = Some typ;
+    closure = None;
+    module_name = backend.Qualified_name.name;
+    module_path = None;
+    ctors = [];
+    backend_type = Some backend;
+    value_constraint = None;
     at;
   }
 
@@ -652,6 +733,8 @@ let collection id kind =
     id = Some id;
     paths = [];
     variable = None;
+    callback = None;
+    closure = None;
     module_name;
     ctors = [];
     heap = None;
@@ -911,12 +994,86 @@ let alias_body types typ =
   | _ -> None
 
 (** Expands transparent abbreviations at the head of a compiler type. *)
-let rec expand (types : t list) (t : Types.type_expr) =
+let rec expand_aliases (types : t list) (t : Types.type_expr) =
   match alias_body types t with
-  | Some body -> expand types body
+  | Some body -> expand_aliases types body
   | None ->
-      begin match Types.get_desc t with Tpoly (body, []) -> expand types body | _ -> t
+      begin match Types.get_desc t with
+      | Tpoly (body, []) -> expand_aliases types body
+      | _ -> t
       end
+
+(** The name of [path] without the standard library's module prefixes, which tell apart
+    paths of the same type: [Stdlib.Seq.node] and [Stdlib__Seq.node]. *)
+let standard_name path =
+  let name = Path.name path in
+  let name = Option.value (String.chop_prefix name ~prefix:"Stdlib.") ~default:name in
+  Option.value (String.chop_prefix name ~prefix:"Stdlib__") ~default:name
+
+let same_path p q =
+  Path.same p q
+  || Ident.global (Path.head p)
+     && Ident.global (Path.head q)
+     && String.equal (standard_name p) (standard_name q)
+
+(** Whether [a] and [b] are the same type up to the abbreviations of [types]. *)
+let rec same_type (types : t list) a b =
+  let a = expand_aliases types a and b = expand_aliases types b in
+  Types.eq_type a b
+  ||
+  match (Types.get_desc a, Types.get_desc b) with
+  | Tarrow (l, a1, a2, _), Tarrow (m, b1, b2, _) ->
+      Poly.equal l m && same_type types a1 b1 && same_type types a2 b2
+  | Ttuple xs, Ttuple ys ->
+      List.equal
+        (fun (l, x) (m, y) -> Option.equal String.equal l m && same_type types x y)
+        xs ys
+  | Tconstr (p, xs, _), Tconstr (q, ys, _) ->
+      same_path p q && List.equal (same_type types) xs ys
+  | _ -> false
+
+(** The bindings of [pattern]'s type variables that make it [actual], extending
+    [bindings]. *)
+let rec match_type (types : t list) bindings pattern actual =
+  let pattern = expand_aliases types pattern and actual = expand_aliases types actual in
+  match (Types.get_desc pattern, Types.get_desc actual) with
+  | (Tvar _ | Tunivar _), _ ->
+      begin match List.Assoc.find bindings (Types.get_id pattern) ~equal:Int.equal with
+      | Some bound -> Option.some_if (same_type types bound actual) bindings
+      | None -> Some ((Types.get_id pattern, actual) :: bindings)
+      end
+  | Tarrow (l, a1, a2, _), Tarrow (m, b1, b2, _) when Poly.equal l m ->
+      Option.bind (match_type types bindings a1 b1) ~f:(fun bindings ->
+          match_type types bindings a2 b2)
+  | Ttuple xs, Ttuple ys when List.length xs = List.length ys ->
+      List.fold2_exn xs ys ~init:(Some bindings) ~f:(fun bindings (_, x) (_, y) ->
+          Option.bind bindings ~f:(fun bindings -> match_type types bindings x y))
+  | Tconstr (p, xs, _), Tconstr (q, ys, _)
+    when same_path p q && List.length xs = List.length ys ->
+      List.fold2_exn xs ys ~init:(Some bindings) ~f:(fun bindings x y ->
+          Option.bind bindings ~f:(fun bindings -> match_type types bindings x y))
+  | _ -> Option.some_if (same_type types pattern actual) bindings
+
+(** The variant representing closure values of the function type [t], if any, applied to
+    the types that its family's variables stand for in [t]. *)
+let closure_variant (types : t list) (t : Types.type_expr) =
+  match Types.get_desc t with
+  | Tarrow _ ->
+      List.find_map types ~f:(fun data ->
+          Option.bind data.closure ~f:(fun closure ->
+              Option.bind data.id ~f:(fun id ->
+                  Option.bind (match_type types [] closure t) ~f:(fun bindings ->
+                      Option.all
+                        (List.map (Ctype.free_variables closure) ~f:(fun v ->
+                             List.Assoc.find bindings (Types.get_id v) ~equal:Int.equal))
+                      |> Option.map ~f:(Ctype.newconstr (Path.Pident id))))))
+  | _ -> None
+
+(** Expands transparent abbreviations at the head of a compiler type, and a function type
+    of closure values to the variant representing them. *)
+let expand (types : t list) (t : Types.type_expr) =
+  let t = expand_aliases types t in
+  Option.value (closure_variant types t) ~default:t
 
 (** Constructor-set rows retain source constraints despite sharing a runtime carrier. *)
 let indexed_instance types typ =
@@ -1065,9 +1222,19 @@ let rec expand_parameterized types t =
       | Some body -> expand_parameterized types body
       | None -> t
       end
+  | Tarrow _ -> Option.value (closure_variant types t) ~default:t
   | _ -> t
 
 let desc types t = Types.get_desc (expand types t)
+
+(** Whether [t] is a type of closure values. *)
+let is_closure types t =
+  match desc types t with
+  | Tconstr (path, _, _) ->
+      List.exists types ~f:(fun data ->
+          Option.is_some data.closure
+          && Option.exists data.id ~f:(fun id -> Path.same path (Path.Pident id)))
+  | _ -> false
 
 (** Express native locally abstract types through their quantified variables. *)
 let quantified_type types typ =
@@ -1141,6 +1308,43 @@ let find_variable (types : t list) variable =
       List.find types ~f:(fun data ->
           Option.exists data.variable ~f:(fun bound ->
               Int.equal (Types.get_id (expand types bound)) (Types.get_id variable)))
+  | _ -> None
+
+(** The environment type of the callback type [typ]: the one bound to this very type, or
+    else the one environment type bound to equal types, as a copy of a signature has. *)
+let find_callback (types : t list) typ =
+  let original = typ in
+  let typ = expand_aliases types typ in
+  match Types.get_desc typ with
+  | Tarrow _ -> begin
+      let callbacks = List.filter types ~f:(fun data -> Option.is_some data.callback) in
+      let bound_to equal =
+        List.filter callbacks ~f:(fun data ->
+            Option.exists data.callback ~f:(fun bound ->
+                equal (expand_aliases types bound)))
+      in
+      (* An abbreviation expands to a fresh type each time, so its own node identifies it. *)
+      let same_node =
+        List.filter callbacks ~f:(fun data ->
+            Option.exists data.callback ~f:(fun bound ->
+                Int.equal (Types.get_id bound) (Types.get_id original)))
+      in
+      match
+        same_node
+        @ bound_to (fun bound -> Int.equal (Types.get_id bound) (Types.get_id typ))
+      with
+      | data :: _ -> Some data
+      | [] ->
+          begin match
+            bound_to (fun bound -> Ctype.is_equal Env.empty false [ bound ] [ typ ])
+          with
+          | data :: rest
+            when List.for_all rest ~f:(fun other ->
+                     Option.equal Poly.equal other.backend_type data.backend_type) ->
+              Some data
+          | _ -> None
+          end
+    end
   | _ -> None
 
 (** The [ocaml] of the constructor [cstr] of [d]: its name, or for an exception, the key
@@ -1902,6 +2106,8 @@ let rec typ (types : t list) ?self ~(at : Location.t) (t : Types.type_expr) :
   | Tconstr (p, [], _) when Path.same p Predef.path_int -> Ok (R.Type.int ~loc:l)
   | Tconstr (p, [], _) when Path.same p Predef.path_bool -> Ok (R.Type.bool ~loc:l)
   | Tconstr (p, [], _) when Path.same p Predef.path_unit -> Ok (R.Type.tuple ~loc:l [])
+  | Tconstr (p, [], _) when Path.same p Predef.path_float ->
+      Ok (R.Type.named ~loc:l (R.Name.make ~loc:l Prelude.float_type) [])
   | Tconstr (p, [], _) when is_ghost p -> Ok (R.Type.ref ~loc:l)
   | Tconstr (p, [ element ], _) when is_prophecy p ->
       let* element = typ types ?self ~at element in
@@ -1995,6 +2201,12 @@ let rec typ (types : t list) ?self ~(at : Location.t) (t : Types.type_expr) :
       Ok (R.Type.tuple ~loc:l components)
   (* The type of a record label, which is not polymorphic here. *)
   | Tpoly (t, []) -> typ types ?self ~at t
+  | Tarrow _ when Option.is_some (find_callback types t) ->
+      let data = Option.value_exn (find_callback types t) in
+      Ok
+        (R.Type.named ~loc:l
+           (Qualified_name.raven ~loc:l (Option.value_exn data.backend_type))
+           [])
   | _ -> Report.unsupported at (Stdlib.Format.asprintf "The type %a" Printtyp.type_expr t)
 
 (** Instantiates payloads and retains the native owner of dependent constructors. *)
@@ -2503,6 +2715,25 @@ let has_refs (types : t list) (t : Types.type_expr) =
         match find types p with
         | Some { heap = Some _; _ } -> true
         | Some { library = Some _; _ } -> true
+        | Some d when not (List.mem seen p ~equal:Path.same) ->
+            List.exists d.ctors ~f:(fun c -> List.exists c.args ~f:(go (p :: seen)))
+        | _ -> false
+      end
+    | Ttuple components -> List.exists components ~f:(fun (_, t) -> go seen t)
+    | Tpoly (t, []) -> go seen t
+    | _ -> false
+  in
+  go [] t
+
+(** Whether values of [t] contain floats, whose comparisons Raven does not model. *)
+let has_floats (types : t list) (t : Types.type_expr) =
+  let rec go seen t =
+    match desc types t with
+    | Tconstr (p, [], _) when Path.same p Predef.path_float -> true
+    | Tconstr (p, args, _) -> begin
+        List.exists args ~f:(go seen)
+        ||
+        match find types p with
         | Some d when not (List.mem seen p ~equal:Path.same) ->
             List.exists d.ctors ~f:(fun c -> List.exists c.args ~f:(go (p :: seen)))
         | _ -> false

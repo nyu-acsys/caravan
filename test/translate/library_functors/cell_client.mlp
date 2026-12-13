@@ -1,0 +1,7 @@
+module Positive = struct
+  predicate inv (k : key) (x : int) = k <= x
+end
+
+proof client () ensures (true) =
+  at (P.make 0) (fun step -> fold Positive.inv 0 0; let r = step 0 in r);
+  at (P.set c 5) (fun step -> fold Positive.inv 0 5; let r = step 0 in r)

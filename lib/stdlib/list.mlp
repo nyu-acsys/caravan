@@ -18,6 +18,13 @@ lemma append_assoc (first : 'a list) (second : 'a list) (third : 'a list)
   | [] -> ()
   | _ :: tail -> append_assoc tail second third
 
+lemma length_append (first : 'a list) (second : 'a list)
+  ensures (List.length (first @ second) = List.length first + List.length second)
+  variant first =
+  match first with
+  | [] -> ()
+  | _ :: tail -> length_append tail second
+
 lemma reverse_append (first : 'a list) (second : 'a list)
   ensures (reverse (first @ second) === reverse second @ reverse first)
   variant first =

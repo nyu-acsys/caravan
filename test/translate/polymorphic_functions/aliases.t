@@ -3,7 +3,7 @@ Function value aliases and alias chains reuse the defining polymorphic worker.
   $ caravan --shh aliases.ml
   Verification successful.
   $ caravan --shh --emit-rav aliases.ml > aliases.rav
-  $ grep -c '^module Poly_id.*\[' aliases.rav
+  $ grep -c '^module Generic\[' aliases.rav
   1
   $ raven --shh aliases.rav
   Verification successful.

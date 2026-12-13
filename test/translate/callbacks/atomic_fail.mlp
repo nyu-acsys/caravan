@@ -1,0 +1,9 @@
+module Apply = Ghost.AU (struct let operation = apply end)
+
+proof apply f c =
+  at (f ()) (fun step ->
+    let token = Apply.bind () in
+    let n = Apply.access token f c in
+    Apply.commit token f c ();
+    let result = step () in
+    result)

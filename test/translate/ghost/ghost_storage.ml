@@ -16,30 +16,21 @@ let make () =
     ensures own (Ghost.at facts result) (Authority.full (Facts.set (Set.singleton 0))) *)
 
 let make_ref () =
-  let cell =
-    (ref 3 : int ref)
-    (*@ initializes [Ghost.init reference_tag true] *)
-  in
+  let cell = (ref 3 : int ref) (*@ initializes [Ghost.init reference_tag true] *) in
   cell
 (*@ result = make_ref ()
     ensures own result.contents 3
     ensures own (Ghost.at reference_tag result) true *)
 
 let make_record () =
-  let cell =
-    { value = 7 }
-    (*@ initializes [Ghost.init record_tag false] *)
-  in
+  let cell = { value = 7 } (*@ initializes [Ghost.init record_tag false] *) in
   cell
 (*@ result = make_record ()
     ensures own result.value 7
     ensures own (Ghost.at record_tag result) false *)
 
 let make_nested () =
-  let cell =
-    ref @@ ref 0
-    (*@ initializes [Ghost.init nested_tag true] *)
-  in
+  let cell = ref @@ ref 0 (*@ initializes [Ghost.init nested_tag true] *) in
   cell
 (*@ result = make_nested ()
     ensures own (Ghost.at nested_tag result) true *)
@@ -54,10 +45,7 @@ let make_two () =
     ensures own (Ghost.at outer_tag result) false *)
 
 let make_piped () =
-  let cell =
-    ref 0 |> ref
-    (*@ initializes [Ghost.init nested_tag true] *)
-  in
+  let cell = ref 0 |> ref (*@ initializes [Ghost.init nested_tag true] *) in
   cell
 (*@ result = make_piped ()
     ensures own (Ghost.at nested_tag result) true *)

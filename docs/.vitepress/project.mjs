@@ -6,10 +6,11 @@ const root = fileURLToPath(new URL('../', import.meta.url))
 export const tutorialChapters = [
   { path: 'tutorial/', label: '1', title: 'Getting started' },
   { path: 'tutorial/contracts', label: '2', title: 'Contracts and ownership' },
-  { path: 'tutorial/concurrent-proofs', label: '3', title: 'Concurrent proofs' },
-  { path: 'tutorial/weak-memory', label: '4', title: 'Weak memory' },
-  { path: 'tutorial/ocaml-subset', label: '5', title: 'OCaml coverage' },
-  { path: 'tutorial/semantics', label: '6', title: 'Semantics and verification limits' }
+  { path: 'tutorial/higher-order', label: '3', title: 'Higher-order functions' },
+  { path: 'tutorial/concurrent-proofs', label: '4', title: 'Concurrent proofs' },
+  { path: 'tutorial/weak-memory', label: '5', title: 'Weak memory' },
+  { path: 'tutorial/ocaml-subset', label: '6', title: 'OCaml coverage' },
+  { path: 'tutorial/semantics', label: '7', title: 'Semantics and verification limits' }
 ]
 
 export default {

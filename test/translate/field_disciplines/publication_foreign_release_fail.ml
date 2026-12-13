@@ -1,7 +1,7 @@
 type cell = { mutable value : int [@caravan.frozen] }
 
 let publish (payload : cell) = Atomic.make 0
-(*@ Ghost.State.release_scope (fun publish () ->
+(*@ Ghost.Carry.release_scope (fun publish () ->
     let published = Value.release payload in
     let channel = publish published in
     (channel, published)) *)

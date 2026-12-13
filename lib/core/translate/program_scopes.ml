@@ -97,8 +97,58 @@ let resource_has_required_lemma resource =
       Poly.equal kind R.Ast.Callable.Lemma)
 
 let run (source : Source.t) : (t, error) Result.t =
-  let annotations = Source.annotations source in
-  let typed = without_application_operators source.typed in
+  let typed = without_partial_bindings (without_application_operators source.typed) in
+  let* closures, typed =
+    let arities = function_arities typed in
+    let chosen at =
+      match Callback_lifting.choices (Source.annotations source) ~at with
+      | Ok (Some choices) -> choices.choices_closure
+      | Ok None | Error _ -> None
+    in
+    (* The parameters of the libraries' specifications, for their conformance checks. *)
+    let* conformances =
+      all source.library_closure_specs ~f:(fun (owner, spec) ->
+          let at = spec.closure_loc in
+          let* types =
+            Source.ocaml_types source.env ~at (List.map spec.closure_params ~f:snd)
+          in
+          let (closure, _), _ = Closure_specs.closure_parameter spec in
+          let typed = List.zip_exn spec.closure_params types in
+          let closure_type, others =
+            List.partition_tf typed ~f:(fun ((x, _), _) ->
+                String.equal x.S.pid_str closure.S.pid_str)
+          in
+          Ok
+            ( Closure_specs.apply_name { owner = Some owner; spec; role = Conform },
+              ( Ctype.expand_head source.env (snd (List.hd_exn closure_type)),
+                List.map others ~f:snd ) ))
+    in
+    Closure_values.run ~chosen ~conformances
+      ~arity:(fun id -> List.Assoc.find arities id ~equal:Ident.same)
+      typed
+  in
+  (* The contracts of the functions applying closures that the program no longer has. *)
+  let source =
+    let applying =
+      List.concat_map typed.str_items ~f:(fun item ->
+          match item.str_desc with
+          | Tstr_value (_, bindings) ->
+              List.filter_map bindings ~f:(fun binding ->
+                  match binding.vb_pat.pat_desc with
+                  | Tpat_var (id, _, _) when Closure_specs.is_generated (Ident.name id) ->
+                      Some (Ident.name id)
+                  | _ -> None)
+          | _ -> [])
+    in
+    let kept (annotation : Annotation.t) =
+      match Option.bind annotation.parsed ~f:(fun c -> c.header) with
+      | Some h when Closure_specs.is_generated h.hd_name.pid_str ->
+          List.mem applying h.hd_name.pid_str ~equal:String.equal
+      | _ -> true
+    in
+    { source with outline_annotations = List.filter source.outline_annotations ~f:kept }
+  in
+  let* annotations = choice_annotations source typed (Source.annotations source) in
   let* linearizations = linearization_annotations source typed annotations in
   let* initializations = initialization_annotations source typed annotations in
   Fresh_names.reset ();
@@ -273,6 +323,9 @@ let run (source : Source.t) : (t, error) Result.t =
         Option.map backend ~f:(fun backend -> backend ^ "." ^ binding.entry.name.pid_str))
   in
   let* inventory = Module_inventory.build source typed in
+  let inventory =
+    { inventory with types = Closure_values.ordered closures inventory.types }
+  in
   let canonicalize = Source.canonical_field_paths source.proof_scopes in
   let origins, proof_access_fields =
     List.fold_map source.proof_access_fields ~init:[]
@@ -313,8 +366,69 @@ let run (source : Source.t) : (t, error) Result.t =
   List.iter libraries ~f:(fun lib ->
       List.iter lib.Library_modules.signature.signature_types ~f:(fun (name, _) ->
           Fresh_names.reserve [ lib.library_name ^ "_" ^ name ]));
-  let* types, funcs = items ~libraries source inventory in
-  let* lifted = all funcs ~f:(fun f -> local_functions ~source f annotations) in
+  let* types, funcs = items ~closures ~libraries source inventory in
+  (* A functor argument's higher-order operation is its own function, called directly:
+     the module type's contract must be the function's. *)
+  let contract_text (annotation : Annotation.t) =
+    String.split_on_chars annotation.text ~on:[ ' '; '\n'; '\t'; '\r' ]
+    |> List.filter ~f:(Fn.non String.is_empty)
+    |> String.concat ~sep:" "
+  in
+  let* funcs =
+    List.fold_result inventory.bindings ~init:funcs ~f:(fun funcs binding ->
+        if
+          Module_inventory.formal_binding inventory binding
+          || Module_inventory.symbolic_binding inventory binding
+        then Ok funcs
+        else
+          List.fold_result binding.expected.signature_values ~init:funcs
+            ~f:(fun funcs (member, signature) ->
+              if not (higher_order signature) then Ok funcs
+              else
+                let site = signature.site in
+                let actual = Path.Pdot (binding.actual_path, member) in
+                match
+                  List.find funcs ~f:(fun f -> List.mem f.paths actual ~equal:Path.same)
+                with
+                | None ->
+                    unsupported site.item_loc
+                      "A higher-order operation of a functor argument defined outside \
+                       the program"
+                | Some target ->
+                    let* expected =
+                      contract_with_origin_after ~scope:site.scope site.annotations
+                        ~item_loc:site.item_loc ~next:site.next
+                    in
+                    let same =
+                      match (expected, target.contract_origin) with
+                      | Some (_, expected), Some actual ->
+                          String.equal (contract_text expected) (contract_text actual)
+                      | None, None -> true
+                      | Some _, None | None, Some _ -> false
+                    in
+                    if not same then
+                      unsupported site.item_loc
+                        "A higher-order operation of a functor argument whose contract \
+                         differs from the parameter's"
+                    else
+                      let aliases =
+                        List.map binding.paths ~f:(fun path -> Path.Pdot (path, member))
+                      in
+                      Ok
+                        (List.map funcs ~f:(fun f ->
+                             if phys_equal f target then
+                               { f with paths = f.paths @ aliases }
+                             else f))))
+  in
+  let* callees =
+    Result.map (library_callees source libraries) ~f:(fun library -> (funcs, library))
+  in
+  let* callees =
+    let funcs, library = callees in
+    let* own = all funcs ~f:(callee_of_func ~types) in
+    Ok (own @ library)
+  in
+  let* lifted = all funcs ~f:(fun f -> local_functions ~callees ~source f annotations) in
   let lifted =
     List.map (List.concat lifted) ~f:(fun f ->
         { f with raven_name = Fresh_names.fresh f.raven_name })
@@ -470,9 +584,9 @@ let run (source : Source.t) : (t, error) Result.t =
              && not (List.mem !state_targets key ~equal:Poly.equal)
            then
              error a.loc
-               "A stateful scope needs a direct let binding, sequence continuation, \
-                tuple or record operand, lexical tail, or directly nested stateful \
-                atomic access"
+               "A carry scope needs a direct let binding, sequence continuation, tuple \
+                or record operand, lexical tail, or directly nested carrying atomic \
+                access"
            else Ok ()))
   in
   let tails = ref [] in
@@ -487,7 +601,9 @@ let run (source : Source.t) : (t, error) Result.t =
         List.iter cases ~f:(fun c -> collect_tail c.Typedtree.c_rhs)
     | _ -> ()
   in
-  List.iter funcs ~f:(fun f -> collect_tail f.body);
+  (* A generated function takes no return adapter, though it inlines lambdas' bodies. *)
+  List.iter funcs ~f:(fun f ->
+      if not (Closure_specs.is_generated (Ident.name f.id)) then collect_tail f.body);
   let* return_proofs =
     attached_annotations ~all_expressions:true ~innermost:true source typed annotations
       ~kind:Annotation.Returns
@@ -502,7 +618,8 @@ let run (source : Source.t) : (t, error) Result.t =
       (List.map (access_proofs @ return_proofs) ~f:(fun ((start, finish), annotation) ->
            let owners =
              List.filter funcs ~f:(fun f ->
-                 start >= f.body.exp_loc.loc_start.pos_cnum
+                 (not (Closure_specs.is_generated (Ident.name f.id)))
+                 && start >= f.body.exp_loc.loc_start.pos_cnum
                  && finish <= f.body.exp_loc.loc_end.pos_cnum)
            in
            match
@@ -516,9 +633,23 @@ let run (source : Source.t) : (t, error) Result.t =
                error annotation.loc "Ghost.scope cannot be used in a trusted function"
            | _ -> error annotation.loc "Ghost.scope requires a manual function proof"))
   in
+  (* A library type that closure values import is their abbreviation, not the model's. *)
+  let imported_abbreviation path =
+    List.exists closures.imports ~f:(fun import ->
+        import.abbreviation
+        && String.equal
+             (Closure_values.external_name import.original)
+             (Closure_values.external_name path))
+  in
   let* library_types =
     all libraries ~f:(fun (lib : Library_modules.t) ->
         let* declarations = Library_modules.type_declarations lib in
+        let declarations =
+          List.filter declarations ~f:(fun declaration ->
+              not
+                (imported_abbreviation
+                   (Path.Pdot (lib.library_path, declaration.Typedtree.typ_name.txt))))
+        in
         all declarations ~f:(fun declaration ->
             let path = Path.Pdot (lib.library_path, declaration.Typedtree.typ_name.txt) in
             match (declaration.typ_kind, declaration.typ_manifest) with
@@ -579,8 +710,34 @@ let run (source : Source.t) : (t, error) Result.t =
                      [ path ])
             | _ -> unsupported declaration.typ_loc "This imported type representation"))
   in
+  (* An imported abbreviation stands for its external type before the library's model. *)
+  let abbreviations, types =
+    List.partition_tf types ~f:(fun data ->
+        List.exists closures.imports ~f:(fun import ->
+            import.abbreviation
+            && Option.exists data.Datatypes.id ~f:(Ident.same import.imported.typ_id)))
+  in
+  (* The library's own declarations name the abbreviation by its library path. *)
+  let abbreviations =
+    List.map abbreviations ~f:(fun data ->
+        let library_paths =
+          List.concat_map libraries ~f:(fun (lib : Library_modules.t) ->
+              List.filter_map lib.signature.signature_types ~f:(fun (name, _) ->
+                  let path = Path.Pdot (lib.library_path, name) in
+                  Option.some_if
+                    (List.exists closures.imports ~f:(fun import ->
+                         import.abbreviation
+                         && Option.exists data.Datatypes.id
+                              ~f:(Ident.same import.imported.typ_id)
+                         && String.equal
+                              (Closure_values.external_name import.original)
+                              (Closure_values.external_name path)))
+                    path))
+        in
+        Datatypes.with_paths data library_paths)
+  in
   let types =
-    List.concat library_types @ types @ source.proof_types
+    abbreviations @ List.concat library_types @ types @ source.proof_types
     @ List.map specialized ~f:(fun (s : Specializations.t) -> s.result)
   in
   let types =
@@ -677,6 +834,53 @@ let run (source : Source.t) : (t, error) Result.t =
             unsupported data.Datatypes.at
               "A functor proof without a supported generic runtime body"
         | Some _ | None -> Ok ())
+  in
+  (* A functor body without a generic translation is verified in its applications: its
+     functions that use the parameter's operations, which only a generic translation can
+     reach, are left to them. *)
+  let uses_parameter (definition : Module_inventory.specialization) (f : Procedures.func)
+      =
+    let parameters = List.map definition.parameters ~f:(fun p -> p.parameter) in
+    let found = ref false in
+    let expr iterator (e : Typedtree.expression) =
+      begin match e.exp_desc with
+      | Texp_ident ((Pdot _ as path), _, _)
+        when List.mem parameters (Path.head path) ~equal:Ident.same ->
+          found := true
+      | _ -> ()
+      end;
+      Tast_iterator.default_iterator.expr iterator e
+    in
+    let iterator = { Tast_iterator.default_iterator with expr } in
+    iterator.expr iterator f.body;
+    !found
+  in
+  let same (left : Module_inventory.specialization)
+      (right : Module_inventory.specialization) =
+    Generic_modules.same_template left.template right.template
+  in
+  let ungeneric =
+    List.filter inventory.definitions ~f:(fun definition ->
+        not
+          (List.exists generics ~f:(fun group ->
+               Option.is_some group.Generic_modules.definition
+               && same group.representative definition)))
+  in
+  let* funcs =
+    all funcs ~f:(fun f ->
+        match
+          List.find ungeneric ~f:(fun definition ->
+              List.exists definition.body_members ~f:(fun (_, id) -> Ident.same id f.id)
+              && uses_parameter definition f)
+        with
+        | None -> Ok (Some f)
+        | Some definition ->
+            if List.exists inventory.specializations ~f:(same definition) then Ok None
+            else
+              unsupported f.loc
+                "An unapplied functor whose body uses its parameter outside a generic \
+                 translation")
+    |> Result.map ~f:List.filter_opt
   in
   let* applications =
     Generic_proofs.applications source inventory unapplied_proofs generic_proofs

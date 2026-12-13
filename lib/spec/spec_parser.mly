@@ -88,6 +88,10 @@
     List.rev (List.rev current :: groups)
   let mk_proof d l = { proof_desc = d; proof_loc = mk_loc l }
 
+  let header_args args = List.filter_map (fun (arg, _, _) -> arg) args
+  let header_implicit args = List.filter_map (fun (_, implicit, _) -> implicit) args
+  let header_arg_types args = List.filter_map (fun (_, _, typed) -> typed) args
+
   let implicit_parameter kind (x, attribute, at, ty) =
     let x = match attribute with
       | None -> x
@@ -117,6 +121,28 @@
     | (_, at) :: _ ->
         raise (Syntax_error (at, "Ghost parameters cannot have ordinary contract binder attributes"))
 
+  (* An explicit ghost parameter has a type; an implicit one may also have a default. *)
+  let header_ghost id attributes ty default at =
+    match (attributes, ty, default) with
+    | [], Some ty, None -> (Some (Lghost (id, ty)), None)
+    | [], _, Some _ ->
+        raise
+          (Syntax_error
+             (at, "A default for an explicit ghost parameter is not supported yet; mark it [@implicit]"))
+    | [], None, None -> raise (Syntax_error (at, "A ghost parameter needs a type, as [x : t]"))
+    | [ ("implicit", _) ], _, _ ->
+        (None, Some { implicit_name = id; implicit_type = ty; implicit_default = default })
+    | (_, attribute_at) :: _, _, _ ->
+        raise (Syntax_error (attribute_at, "Only [@implicit] is supported on ghost parameters"))
+
+  (* A ghost result may be implicit, [[n [@implicit] : t]]: callers do not bind it. *)
+  let ghost_result_binder x attributes =
+    match attributes with
+    | [] -> x
+    | [ ("implicit", _) ] -> add_attr x "implicit"
+    | (_, at) :: _ ->
+        raise (Syntax_error (at, "Only [@implicit] is supported on ghost results"))
+
   let callable_name x attributes =
     List.fold_left (fun x (attribute, at) ->
       if attribute <> "atomic" then
@@ -125,8 +151,9 @@
         raise (Syntax_error (at, "Duplicate [@atomic] contract name attribute"));
       add_attr x "atomic") x attributes
 
+  (* Arguments that only the contract's header states: raw or typed ones. *)
   let raw_arguments = List.exists (function
-    | Lvar id -> List.mem "raw" id.pid_attrs
+    | Lvar id -> List.mem "raw" id.pid_attrs || List.mem "typed" id.pid_attrs
     | Lunit _ | Lwild | Lghost _ -> false)
 
   let proof_value t = { proof_desc = Proof_value t; proof_loc = t.term_loc }
@@ -169,10 +196,12 @@
               raise (Syntax_error (element.pid_loc,
                 "The element predicate of a list segment must be declared before it"))
           end
-      | `Outline _ -> declarations
+      | `Outline _ | `Closure _ -> declarations
     in
     ( List.rev (List.fold_left expand [] items),
-      List.filter_map (function `Outline o -> Some o | `Decl _ | `Segment _ -> None) items )
+      List.filter_map (function
+        | `Outline o -> Some o
+        | `Decl _ | `Segment _ | `Closure _ -> None) items )
 
   (* The record types that no invariant takes as its state are logical records. *)
   let logical_records declarations =
@@ -255,17 +284,26 @@
     | `Pure -> { c with pure = true }
     | `Continues f -> { c with continues = Some f }
 
-  let mk_contract header clauses =
+  let rec mk_contract header items =
     let atomic, header =
       match header with Some (atomic, h) -> (atomic, Some h) | None -> (false, None)
     in
-    let c = List.fold_left add_clause { empty_contract with header; atomic } clauses in
+    let add c = function
+      | `Clause clause -> add_clause c clause
+      | `Given given -> { c with given = given :: c.given }
+      | `Callback (callback_loc, h, inner) ->
+          let callback_contract = mk_contract (Some h) inner in
+          { c with callbacks = { callback_contract; callback_loc } :: c.callbacks }
+    in
+    let c = List.fold_left add { empty_contract with header; atomic } items in
     { c with requires = List.rev c.requires; ensures = List.rev c.ensures;
              atomic_requires = List.rev c.atomic_requires;
              atomic_ensures = List.rev c.atomic_ensures;
              raises = List.rev c.raises;
              atomic_raises = List.rev c.atomic_raises;
-             variant = List.rev c.variant }
+             variant = List.rev c.variant;
+             given = List.rev c.given;
+             callbacks = List.rev c.callbacks }
 %}
 
 (* Tokens *)
@@ -287,8 +325,8 @@
 %token REQUIRES ENSURES VARIANT OPENS PURE INVARIANT PREDICATE FOLD UNFOLD ASSERT CUT ATOMIC
 %token ATOMIC_REQUIRES ATOMIC_ENSURES ATOMIC_RAISES RAISES COMMIT RETURNING TYPE VIEW LEFTBRC RIGHTBRC
 %token ACTION INITIALLY PERFORMS CONSUMES LINEARIZES LEADSTO CONTINUES WAIT ON HELPS AS PROOF AT
-%token LIST_SEGMENT
-%token LEMMA RETURNS OF BEGIN END MODULE STRUCT FUN SET_OF_PREDICATE FRACTION WRITER RELEASE
+%token LIST_SEGMENT GIVEN CALLBACK CLOSURE BY
+%token LEMMA RETURNS OF BEGIN END MODULE STRUCT SIG FUN SET_OF_PREDICATE FRACTION WRITER RELEASE
 
 (* Keywords *)
 
@@ -334,8 +372,10 @@
 %start <Spec_ast.access_scope> scope
 %start <Spec_ast.return_adapter> return_adapter
 %start <Spec_ast.loop_spec> loop_spec
+%start <Spec_ast.callback_choices> callback_choices
 %start <Spec_ast.predicate> predicate
 %start <Spec_ast.predicate> invariant_declaration
+%start <Spec_ast.closure_spec> closure_declaration
 %start <Spec_ast.ghost_module> ghost_module_declaration
 %start <Spec_ast.proof_file> proof
 %start <Spec_ast.ghost_stmt list> ghost_stmts
@@ -349,7 +389,33 @@ ghost_module_declaration:
 ;
 
 contract:
-| h = header? cs = clause* EOF { mk_contract h cs }
+| h = header? items = contract_items EOF { pass_environments (declare_implicit (mk_contract h items)) }
+;
+
+(* A callback's clauses end at [end], or else at the next callback or the contract's end. *)
+contract_items:
+| { [] }
+| c = contract_clause rest = contract_items { c :: rest }
+| items = callback_items { items }
+;
+
+callback_items:
+| CALLBACK h = header BEGIN inner = contract_items END rest = contract_items
+    { `Callback (mk_loc $loc(h), h, inner) :: rest }
+| CALLBACK h = header body = open_callback_body
+    { let inner, rest = body in `Callback (mk_loc $loc(h), h, inner) :: rest }
+;
+
+open_callback_body:
+| { ([], []) }
+| c = contract_clause body = open_callback_body
+    { let inner, rest = body in (c :: inner, rest) }
+| rest = callback_items { ([], rest) }
+;
+
+contract_clause:
+| c = clause { `Clause c }
+| GIVEN n = lident ps = pred_param* { `Given { given_name = n; given_params = ps; given_loc = mk_loc $loc } }
 ;
 
 term_eof:
@@ -372,11 +438,11 @@ scope_expression:
       | Qdot (Qid ghost, scope), None
         when ghost.pid_str = "Ghost" &&
           List.mem scope.pid_str ["scope"; "frozen_scope"; "published_scope"; "release_scope"; "acquire_scope"] -> ()
-      | Qdot (Qdot (Qid ghost, state), scope), Some _
-        when ghost.pid_str = "Ghost" && state.pid_str = "State"
+      | Qdot (Qdot (Qid ghost, carry), scope), Some _
+        when ghost.pid_str = "Ghost" && carry.pid_str = "Carry"
           && List.mem scope.pid_str ["scope"; "frozen_scope"; "published_scope"; "release_scope"; "acquire_scope"] -> ()
       | _ -> raise (Syntax_error (mk_loc $loc(parent),
-          "Expected a Ghost scope wrapper with one binder, or a Ghost.State scope wrapper with two binders"))
+          "Expected a Ghost scope wrapper with one binder, or a Ghost.Carry scope wrapper with two binders"))
       end;
       let mode = match f with
         | Qdot (_, kind) -> begin match kind.pid_str with
@@ -460,7 +526,10 @@ predicate_decl:
 proof:
 | items = proof_item* EOF
     { let declarations, outlines = split_items items in
-      { declarations = logical_records declarations; outlines } }
+      let closures =
+        List.filter_map (function `Closure c -> Some c | _ -> None) items
+      in
+      { declarations = logical_records declarations; outlines; closures } }
 ;
 
 proof_item:
@@ -470,6 +539,18 @@ proof_item:
         raise (Syntax_error (o.pid_loc, "Expected list_segment name over predicate"));
       `Segment (n, p, mk_loc $loc) }
 | o = outline(outline_steps) { `Outline o }
+| c = closure_spec { `Closure c }
+;
+
+closure_spec:
+| CLOSURE n = lident ps = pred_param+ COLON h = header items = contract_items
+    { { closure_name = n; closure_params = ps;
+        closure_contract = pass_environments (declare_implicit (mk_contract (Some h) items));
+        closure_loc = mk_loc $loc } }
+;
+
+closure_declaration:
+| c = closure_spec EOF { c }
 ;
 
 outline(steps):
@@ -485,6 +566,17 @@ outline(steps):
           { outline_name = f; outline_params = params;
             outline_contract = Option.map (fun e ->
               { (mk_loc $loc) with loc_start = $startpos(n); loc_end = e }) contract_end;
+            outline_steps = ss; outline_loc = mk_loc $loc } }
+| PROOF open_ = LEFTPAR n = outline_binder COLON typ RIGHTPAR EQUAL b = outline_body(steps)
+    { match b with
+      | `Steps _ -> raise (Syntax_error (n.pid_loc, "A typed result is followed by = and the call"))
+      | `Contract (f, fs, contract_end, argument_end, ss) ->
+          let _ = open_ in
+          let contract_end = Some (Option.value contract_end ~default:argument_end) in
+          { outline_name = f; outline_params = outline_parameters fs;
+            outline_contract =
+              Option.map (fun e -> { (mk_loc $loc) with loc_start = $startpos(open_); loc_end = e })
+                contract_end;
             outline_steps = ss; outline_loc = mk_loc $loc } }
 | PROOF n = outline_binder ps = fun_arg* cs = outline_clause* EQUAL b = outline_body(steps)
     { let params = outline_parameters in
@@ -514,19 +606,19 @@ outline(steps):
 
 outline_body(steps):
 | ss = steps { `Steps ss }
-| f = lident fs = fun_arg* cs = outline_clause* EQUAL ss = steps
+| f = callable_lident fs = fun_arg* cs = outline_clause* EQUAL ss = steps
     { `Contract (f, fs,
         (match cs with [] -> if raw_arguments fs then Some $endpos(fs) else None
          | _ -> Some $endpos(cs)), $endpos(fs), ss) }
-| f = lident attributes = binder_attribute+ fs = fun_arg* cs = outline_clause* EQUAL ss = steps
+| f = callable_lident attributes = binder_attribute+ fs = fun_arg* cs = outline_clause* EQUAL ss = steps
     { let f = callable_name f attributes in
       `Contract (f, fs,
         Some (match cs with [] -> $endpos(fs) | _ -> $endpos(cs)), $endpos(fs), ss) }
-| ATOMIC f = lident fs = fun_arg* cs = outline_clause* EQUAL ss = steps
+| ATOMIC f = callable_lident fs = fun_arg* cs = outline_clause* EQUAL ss = steps
     { `Contract (f, fs,
         (match cs with [] -> if raw_arguments fs then Some $endpos(fs) else None
          | _ -> Some $endpos(cs)), $endpos(fs), ss) }
-| ATOMIC f = lident attributes = binder_attribute+ fs = fun_arg* cs = outline_clause* EQUAL ss = steps
+| ATOMIC f = callable_lident attributes = binder_attribute+ fs = fun_arg* cs = outline_clause* EQUAL ss = steps
     { let f = callable_name f attributes in
       `Contract (f, fs,
         Some (match cs with [] -> $endpos(fs) | _ -> $endpos(cs)), $endpos(fs), ss) }
@@ -535,6 +627,10 @@ outline_body(steps):
 (* A proof clause leaves bare [=] for the following proof body. *)
 outline_clause:
 | CONTINUES lident {}
+| CALLBACK ret_name EQUAL boption(ATOMIC) header_app {}
+| CALLBACK header_initial header_arg+ {}
+| CALLBACK ATOMIC header_app {}
+| GIVEN lident pred_param* {}
 | REQUIRES proof_clause_term {}
 | ENSURES proof_clause_term {}
 | ATOMIC_REQUIRES proof_clause_term {}
@@ -614,7 +710,8 @@ anchor_nonident_token:
 | RAISES | COMMIT | RETURNING | TYPE | VIEW | ACTION | INITIALLY
 | PERFORMS | CONSUMES | LINEARIZES | LEADSTO | CONTINUES | WAIT | ON
 | HELPS | AS | PROOF | AT | LEMMA | RETURNS | OF
-| BEGIN | END | MODULE | STRUCT | FUN | SET_OF_PREDICATE | FRACTION | WRITER | RELEASE
+| BEGIN | END | MODULE | STRUCT | SIG | FUN | SET_OF_PREDICATE | FRACTION | WRITER | RELEASE
+| GIVEN | CALLBACK | CLOSURE | BY
 | ELSE | EXISTS | FALSE | FORALL | IF | IN | LET
 | REC | NONREC | MATCH | NOT | OLD | THEN | TRUE | WITH
 | CONJ | AMPAMP | ARROW | BAR | BARBAR | COLON | COLONCOLON
@@ -624,11 +721,23 @@ anchor_nonident_token:
     { () }
 ;
 
+(* A loop's exceptional exits, after its invariant in an outline step. *)
+step_loop_raises:
+| RAISES mpat_app ARROW term { () }
+| RAISES mpat_app { () }
+;
+
 step_action:
 | scope_expression { (Wrapped_scope, mk_loc $loc) }
-| INVARIANT term loption(ghost_witnesses) { (Loop, mk_loc $loc) }
-| INVARIANT LEFTPAR FUN nonempty_list(pat_arg) ARROW term RIGHTPAR
+| ON r = lident e = proof_nonseq
+    { if r.pid_str <> "return" then
+        raise (Syntax_error (r.pid_loc, "Expected on return"));
+      ignore e;
+      (Return, mk_loc $loc(e)) }
+| INVARIANT term loption(ghost_witnesses) step_loop_raises* { (Loop, mk_loc $loc) }
+| INVARIANT LEFTPAR FUN nonempty_list(pat_arg) ARROW term RIGHTPAR step_loop_raises*
     { (Loop, mk_loc $loc) }
+| choices_body { (Choices, mk_loc $loc) }
 | COMMIT { (Linearize, mk_loc $loc) }
 | COMMIT term_arg { (Linearize, mk_loc $loc) }
 | RETURNING mpat ARROW outcome { (Linearize, mk_loc $loc) }
@@ -657,6 +766,9 @@ proof_module_argument:
 
 proof_decl:
 | p = predicate_decl { Proof_predicate p }
+| MODULE TYPE n = uident EQUAL SIG items = proof_signature_item* END
+    { Proof_module_type { module_type_name = n; module_type_items = items;
+        module_type_loc = mk_loc $loc } }
 | MODULE n = uident EQUAL ds = proof_module_body
     { let ds, os = ds in
       Proof_module { module_name = n; module_parameters = [];
@@ -787,6 +899,15 @@ proof_decl:
 
 proof_module_body:
 | STRUCT items = proof_item* END { split_items items }
+;
+
+(* A member of a proof module type: an abstract type or a predicate, usually without a
+   body. *)
+proof_signature_item:
+| TYPE ps = loption(type_parameters) n = lident
+    { Signature_type { signature_type_name = n; signature_type_params = ps } }
+| p = predicate_decl
+    { Signature_predicate { signature_predicate = p; signature_predicate_loc = mk_loc $loc } }
 ;
 
 shared_field_owner:
@@ -1062,6 +1183,29 @@ proof_case:
 | p = mpat ARROW e = proof_expr { (p, e) }
 ;
 
+callback_choices:
+| c = choices_body EOF { c }
+;
+
+choices_body:
+| cs = callback_choice+
+    { { choices_carried = None; choices = cs; choices_implicit = []; choices_closure = None } }
+| WITH s = lident carried = pat_arg cs = callback_choice+
+    { if s.pid_str <> "carried" then
+        raise (Syntax_error (s.pid_loc, "Expected with carried followed by a pattern"));
+      { choices_carried = Some carried; choices = cs; choices_implicit = [];
+        choices_closure = None } }
+| ws = ghost_witnesses cs = callback_choice*
+    { { choices_carried = None; choices = cs; choices_implicit = ws; choices_closure = None } }
+| BY n = lident ws = loption(ghost_witnesses)
+    { { choices_carried = None; choices = []; choices_implicit = ws; choices_closure = Some n } }
+;
+
+callback_choice:
+| GIVEN n = lident ps = pat_arg* EQUAL t = term
+    { { choice_name = n; choice_params = ps; choice_body = t; choice_loc = mk_loc $loc } }
+;
+
 ghost_witnesses:
 | WITH LEFTBRC ws = semicolon_list1(field_value) RIGHTBRC { ws }
 ;
@@ -1091,20 +1235,22 @@ clause:
 ;
 
 header_app:
-| initial = header_initial args=fun_arg*
+| initial = header_initial args=header_arg*
     { let nm, attributes = initial in callable_name nm attributes, args }
 | initial = header_initial nm=op_symbol arg2=plain_fun_arg
     { let id, attributes = initial in
       let nm = mk_id ~loc:(mk_loc $loc(nm)) nm in
-      nm, [Lvar (raw_binder id attributes); arg2] }
+      nm, [(Some (Lvar (raw_binder id attributes)), None, None); (Some arg2, None, None)] }
 | arg1=header_nonvariable_arg nm=op_symbol arg2=plain_fun_arg
     { let nm = mk_id ~loc:(mk_loc $loc(nm)) nm in
-        nm, [arg1; arg2] }
+        nm, [(Some arg1, None, None); (Some arg2, None, None)] }
 ;
 
 header_initial:
 | id = lident attributes = binder_attribute* { id, attributes }
 | id = lident_op_id attributes = binder_attribute* { id, attributes }
+| EXISTS attributes = binder_attribute* { mk_pid "exists" $loc, attributes }
+| id = keyword_lident attributes = binder_attribute* { id, attributes }
 ;
 
 header_nonvariable_arg:
@@ -1116,13 +1262,17 @@ header_nonvariable_arg:
 header:
 | ret=ret_name EQUAL atomic=boption(ATOMIC) app = header_app
   { let nm, args = app in
-    atomic, { hd_name = nm; hd_ret = ret; hd_args = args } }
+    let ret, ret_type = ret in
+    atomic, { hd_name = nm; hd_ret = ret; hd_args = header_args args; hd_implicit = header_implicit args;
+      hd_arg_types = header_arg_types args; hd_ret_type = ret_type } }
 | app = header_app
   { let nm, args = app in
-    false, { hd_name = nm; hd_ret = [ Lwild ]; hd_args = args } }
+    false, { hd_name = nm; hd_ret = [ Lwild ]; hd_args = header_args args; hd_implicit = header_implicit args;
+      hd_arg_types = header_arg_types args; hd_ret_type = None } }
 | ATOMIC app = header_app
   { let nm, args = app in
-    true, { hd_name = nm; hd_ret = [ Lwild ]; hd_args = args } }
+    true, { hd_name = nm; hd_ret = [ Lwild ]; hd_args = header_args args; hd_implicit = header_implicit args;
+      hd_arg_types = header_arg_types args; hd_ret_type = None } }
 ;
 
 binder_attribute:
@@ -1141,6 +1291,24 @@ fun_arg:
 | arg = plain_fun_arg { arg }
 | LEFTPAR id = lident attributes = binder_attribute+ RIGHTPAR
   { Lvar (raw_binder id attributes) }
+| LEFTPAR id = lident COLON typ RIGHTPAR
+  { Lvar (add_attr id "typed") }
+;
+
+(* A header's argument: an explicit ghost one is [[x : t]], an implicit one
+   [[x [@implicit] : t = e]] with an optional type and default. *)
+header_arg:
+| LEFTPAR RIGHTPAR { (Some (Lunit (mk_loc $loc)), None, None) }
+| id = lident attributes = binder_attribute*
+  { (Some (Lvar (raw_binder id attributes)), None, None) }
+| LEFTPAR id = lident attributes = binder_attribute+ RIGHTPAR
+  { (Some (Lvar (raw_binder id attributes)), None, None) }
+| LEFTPAR id = lident COLON ty = typ RIGHTPAR
+  { (Some (Lvar id), None, Some (id.pid_str, ty)) }
+| LEFTSQ id = lident attributes = binder_attribute* ty = preceded(COLON, typ)?
+    default = preceded(EQUAL, term)? RIGHTSQ
+  { let arg, implicit = header_ghost id attributes ty default (mk_loc $loc) in
+    (arg, implicit, None) }
 ;
 
 plain_fun_arg:
@@ -1149,14 +1317,17 @@ plain_fun_arg:
 | id = lident attributes = binder_attribute*
   { Lvar (raw_binder id attributes) }
 | LEFTSQ id=lident attributes = binder_attribute* COLON ty=typ RIGHTSQ
-  { Lghost (ghost_binder id attributes, ty) }
+  { (* An implicit parameter is the contract's, which declares it. *)
+    match attributes with
+    | [ ("implicit", _) ] -> Lwild
+    | _ -> Lghost (ghost_binder id attributes, ty) }
 ;
 
 ret_value:
 | id = lident attributes = binder_attribute*
   { Lvar (raw_binder id attributes) }
 | LEFTSQ id=lident attributes = binder_attribute* COLON ty=typ RIGHTSQ
-  { Lghost (ghost_binder id attributes, ty) }
+  { Lghost (ghost_result_binder id attributes, ty) }
 ;
 
 
@@ -1170,8 +1341,10 @@ ret_pat_:
 | UNDERSCORE { [ Lwild ] };
 
 ret_name:
-| l = separated_nonempty_list(COMMA, ret_value) { l }
-| l = ret_pat_ { l }
+| l = separated_nonempty_list(COMMA, ret_value) { l, None }
+| l = ret_pat_ { l, None }
+| LEFTPAR id=lident attributes = binder_attribute* COLON ty=typ RIGHTPAR
+  { [ Lvar (raw_binder id attributes) ], Some ty }
 
 cast:
 | COLON ty = ty_arg  { ty }
@@ -1500,6 +1673,18 @@ quote_lident:
 ident_rich:
 | id = uident        { id }
 | id = lident_rich   { id }
+;
+
+(* OCaml functions may be named like these ghost keywords. *)
+keyword_lident:
+| FOLD { mk_pid "fold" $loc }
+| UNFOLD { mk_pid "unfold" $loc }
+| COMMIT { mk_pid "commit" $loc }
+;
+
+%inline callable_lident:
+| id = lident { id }
+| id = keyword_lident { id }
 ;
 
 lident_rich:

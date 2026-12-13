@@ -1,3 +1,4 @@
 proof stop =
   at (List.fold_left (fun () value -> if value then raise Stop else ()) () values)
-    invariant (fun () remaining -> true)
+    given inv () seen remaining = true
+    given abort e = e = Stop

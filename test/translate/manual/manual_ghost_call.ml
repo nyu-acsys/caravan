@@ -21,12 +21,12 @@ let use_known (cell : int Atomic.t) = read_known cell
 let use_current_state (cell : int Atomic.t) =
   let _ =
     Atomic.get cell
-    (*@ Ghost.State.scope (fun step () ->
+    (*@ Ghost.Carry.scope (fun step () ->
       let result = step () in
       (result, result)) *)
   in
   read_known cell
-(*@ Ghost.State.scope (fun invoke (expected : int) ->
+(*@ Ghost.Carry.scope (fun invoke (expected : int) ->
     let (result, seen) = invoke expected in
     assert (result = seen);
     (result, seen)) *)
@@ -173,12 +173,12 @@ let use_store_known (cell : int Atomic.t) = store_known cell 8
 let read_with_state_return (cell : int Atomic.t) =
   let _ =
     Atomic.get cell
-    (*@ Ghost.State.scope (fun step () ->
+    (*@ Ghost.Carry.scope (fun step () ->
       let result = step () in
       (result, result)) *)
   in
   Atomic.get cell
-(*@ Ghost.State.scope (fun step (saved : int) ->
+(*@ Ghost.Carry.scope (fun step (saved : int) ->
     let result = step () in
     assert (result = saved);
     (result, saved)) *)

@@ -19,7 +19,6 @@ type library_proof = {
   proof_file : string;
   proof_text : string;
   proof_declarations : S.proof_decl list;
-  proof_checked : bool;
 }
 
 type library = {
@@ -154,11 +153,17 @@ type t = {
           helped, each on a key. *)
   interface : interface option;
   proof : S.proof_decl list;  (** The declarations of the proof. *)
+  closure_specs : S.closure_spec list;
+  library_closure_specs : (string * S.closure_spec) list;
+      (** The closure specifications of the libraries, by the names of their modules. *)
   proof_scopes : Proof_scopes.t;
   libraries : library list;
   project_dependencies : string list;
   spec_bindings : Types.signature;
   proof_file : string option;  (** The companion proof file, if there is one. *)
+  separate_inputs : string list;
+      (** The files other than the source's own whose locations its items have: the
+          companion proof file and the interfaces of library functors. *)
 }
 
 (** The start of [file], for diagnostics about the file as a whole. *)
@@ -190,9 +195,7 @@ let library_proof_for_owner source owner =
                 (Option.exists proof.proof_owner ~f:(Path.same owner))
                 (library, proof))))
 
-let trusted_proof source owner =
-  Option.exists (library_proof_for_owner source owner) ~f:(fun (_, proof) ->
-      not proof.proof_checked)
+let trusted_proof source owner = Option.is_some (library_proof_for_owner source owner)
 
 let library_model source path =
   List.find_map source.libraries ~f:(fun library ->

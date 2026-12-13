@@ -9,6 +9,4 @@ proof result = inspect job
   requires own job.work work
   ensures own job.work work && result === work = ()
 
-module Reader = Ghost.Task (struct let operation = inspect end)
-
 proof result = client () ensures result === 42 = ()

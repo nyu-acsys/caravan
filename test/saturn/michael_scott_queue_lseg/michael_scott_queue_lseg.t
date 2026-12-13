@@ -21,12 +21,12 @@ Building an empty chain cannot establish the input contents.
   $ sed 's/build_next list/build_next []/' michael_scott_queue_lseg.ml > wrong_contents/michael_scott_queue_lseg.ml
   $ sed 's/build_next list/build_next []/' michael_scott_queue_lseg.mlp > wrong_contents/michael_scott_queue_lseg.mlp
   $ caravan --shh -I ../backoff --smt-timeout=30000 --only of_list wrong_contents/michael_scott_queue_lseg.ml
-  [Error] File "wrong_contents/michael_scott_queue_lseg.mlp", line 1096, columns 12-47:
-  1096 |   on return initialize_built_queue q tail_ list
+  [Error] File "wrong_contents/michael_scott_queue_lseg.mlp", line 1099, columns 12-47:
+  1099 |   on return initialize_built_queue q tail_ list
                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   Verification Error: A precondition may not hold for this call.
-  File "wrong_contents/michael_scott_queue_lseg.mlp", line 542, columns 7-43:
-  542 |     && segment root last values cells edges
+  File "wrong_contents/michael_scott_queue_lseg.mlp", line 545, columns 7-43:
+  545 |     && segment root last values cells edges
                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   Related Location: This predicate may not hold.
   [1]
@@ -37,8 +37,8 @@ The builder must return the owned terminal cell at the end of the chain.
   $ cp michael_scott_queue_lseg.mli michael_scott_queue_lseg_intf.mli michael_scott_queue_lseg.mlp wrong_terminal/
   $ sed 's/| \[\] -> tail_/| [] -> Atomic.make (Atomic.get tail_)/' michael_scott_queue_lseg.ml > wrong_terminal/michael_scott_queue_lseg.ml
   $ caravan --shh -I ../backoff --smt-timeout=30000 --only of_list.build_next wrong_terminal/michael_scott_queue_lseg.ml
-  [Error] File "wrong_terminal/michael_scott_queue_lseg.mlp", line 1090, columns 19-68:
-  1090 |       | [] -> fold segment result tail_ [] Finset.empty Finset.empty
+  [Error] File "wrong_terminal/michael_scott_queue_lseg.mlp", line 1093, columns 19-68:
+  1093 |       | [] -> fold segment result tail_ [] Finset.empty Finset.empty
                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   Verification Error: Failed to fold predicate. The body of the predicate may not hold at this point.
   File "wrong_terminal/michael_scott_queue_lseg.mlp", line 8, columns 14-28:

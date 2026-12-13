@@ -1,4 +1,4 @@
-# 3. Concurrent proofs
+# 4. Concurrent proofs
 
 A logically atomic contract describes an operation as one abstract step between
 invocation and completion. It supports modular linearizability proofs even when
@@ -140,6 +140,22 @@ On failure, neither changes on behalf of this invocation, and the call retries.
 The read needs no state-changing action. Its `commit` annotation establishes the
 atomic postcondition at `Atomic.get`, using the observed contents as its result.
 
+An atomic contract can also have ordinary `ensures` and `raises` clauses, which hold
+when the function returns. These private postconditions see the implicit parameters
+as they were at the linearization point, and may describe a result or an exception
+that the function computes after it. Here the list is reversed after the exchange that
+linearizes `pop_all`:
+
+```caravan
+val pop_all : 'a t -> 'a list
+(*@ r = atomic pop_all t
+    atomic requires stack t xs
+    atomic ensures stack t []
+    ensures r === Stdlib_model.List.reverse xs *)
+
+let pop_all t = Atomic.exchange t [] |> List.rev
+```
+
 Caravan generates the invariant-opening, restoration, and atomic-update plumbing.
 It still checks that the chosen steps establish the contracts. The proof establishes
 partial correctness of completed operations, not eventual CAS success.
@@ -260,13 +276,14 @@ polymorphic namespace without choosing an instance, for example
 
 An ordinary `Ghost.scope` wraps one runtime operation with proof code. Its local
 ghost bindings do not escape the closure. To carry a ghost value between accesses,
-use `Ghost.State.scope`: it receives the current ghost state as a second parameter
-and returns `(runtime_result, next_ghost_state)`. This pair is proof-only; the
+use `Ghost.Carry.scope`: it receives the carried value as a second parameter and
+returns `(runtime_result, next_carried_value)`. This pair is proof-only; the
 attached OCaml expression still produces just its original runtime result.
 
-Each function starts with ghost state `()`. Consecutive state scopes in a lexical
+Each function starts by carrying `()`. Consecutive carry scopes in a lexical
 sequence receive the preceding scope's output; its type may change between scopes.
-Ordinary `Ghost.scope` annotations and unannotated accesses preserve that state.
+Ordinary `Ghost.scope` annotations and unannotated accesses preserve the carried
+value.
 
 For example, download [ghost_scopes.ml](../examples/ghost_scopes.ml) and its
 [companion proof](../examples/ghost_scopes.mlp). The proof defines a predicate
@@ -274,29 +291,29 @@ owning the cell:
 
 <<< ../examples/ghost_scopes.mlp{proof}
 
-The implementation saves the initial contents as ghost state, replaces the
+The implementation carries the initial contents, replaces the
 runtime contents, and checks the saved value afterward:
 
 <<< ../examples/ghost_scopes.ml{caravan}
 
-Run `caravan ghost_scopes.ml`. The first `Ghost.State.scope` takes unit state and
-saves the read value. The middle `Ghost.scope` unfolds `contents` to expose the
+Run `caravan ghost_scopes.ml`. The first `Ghost.Carry.scope` receives `()` and
+carries the read value. The middle `Ghost.scope` unfolds `contents` to expose the
 ownership needed by `Atomic.exchange`, checks its returned old value, and folds
 the predicate with the new value `7`. That ordinary scope returns the unchanged
-exchange result and preserves the carried ghost state. The last state scope
-therefore receives the original contents as `saved`, although the runtime cell now
-contains `7`. Its output resets the ghost state to `()`.
+exchange result and preserves the carried value. The last carry scope therefore
+receives the original contents as `saved`, although the runtime cell now contains
+`7`. Its output resets the carried value to `()`.
 
 Here the function owns the cell's contents exclusively. A saved ghost value alone
 does not imply that shared memory still contains that value; it records a past
 observation. Any claim about current contents still needs an ownership or invariant
 proof.
 
-Composition is lexical rather than a state merge along control flow. Branches,
-match arms, and loop bodies inherit the enclosing ghost state, but their updates
-do not escape those regions. A loop also does not carry a changed ghost state
-from one iteration to the next. Use a loop invariant for iteration reasoning;
-`invariant (fun saved -> proposition)` can refer to the inherited ghost state.
+Composition is lexical rather than a merge along control flow. Branches, match
+arms, and loop bodies inherit the enclosing carried value, but their updates do not
+escape those regions. A loop also does not carry a changed value from one iteration
+to the next. Use a loop invariant for iteration reasoning;
+`invariant (fun saved -> proposition)` can refer to the carried value.
 
 A loop invariant can stay in the `.mlp` outline. Anchor its first body
 expression and refer to the counter named in the OCaml source. For a loop
@@ -323,10 +340,15 @@ at (locks.(i) <- Mutex.create ()) invariant
 exports of steps in the loop's body, here `m`. The steps in the loop's body can use
 `ms`, with its value at the start of the iteration, and so can the steps after the
 loop, with its final value.
-Its anchor remains available for a proof scope on the same body expression.
+Its anchor remains available for a proof scope on the same body expression. A body
+that starts with `if c then ...` is anchored at the first expression of `c`.
+
+A loop that may raise can state what holds when it does, after its invariant, as
+`raises Closed -> proposition`; these clauses can use the same exports.
 
 Contracts can also declare ghost inputs and results. Calls pass these through
-access scopes; `Ghost.returns` supplies ghost results at runtime return points.
+access scopes; `Ghost.returns` supplies ghost results at runtime return points,
+and can use the exports of earlier steps. A return that raises leaves them unspecified.
 Ghost values, allocations, and updates have no runtime effects. Manual and
 automatic modes share the same translation of executable OCaml and the same
 primitive models.

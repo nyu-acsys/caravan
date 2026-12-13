@@ -28,13 +28,14 @@ let increment value = value + 1
     ensures result === value + 1 *)
 ```
 
-Caravan is under active development. It supports a first-order subset of OCaml 5,
-including polymorphic functions with labelled and optional arguments, algebraic
-data types, records, arrays, modules and functors with `open` and `include`,
-mutable state, atomics, `Domain.spawn`/`Domain.join` for statically known
-tasks, native mutexes and condition variables, exceptions, and GADTs with constant
-witnesses or constructor-set indices. Explicit frozen and relaxed field disciplines
-support [weak-memory reasoning](https://nyu-acsys.github.io/caravan/tutorial/weak-memory).
+Caravan is under active development. It supports a subset of OCaml 5, including
+polymorphic functions with labelled and optional arguments, higher-order functions
+with callback contracts, closures stored in data, algebraic data types, records,
+arrays, modules and functors with `open` and `include`, mutable state, atomics,
+`Domain.spawn`/`Domain.join` for statically known tasks, native mutexes and
+condition variables, exceptions, and GADTs with constant witnesses or
+constructor-set indices. Explicit frozen and relaxed field disciplines support
+[weak-memory reasoning](https://nyu-acsys.github.io/caravan/tutorial/weak-memory).
 See the [tutorial](https://nyu-acsys.github.io/caravan/tutorial/) for examples,
 [language coverage](https://nyu-acsys.github.io/caravan/tutorial/ocaml-subset), and
 [semantic conventions](https://nyu-acsys.github.io/caravan/tutorial/semantics).
@@ -68,8 +69,13 @@ The [Saturn case studies](test/saturn) include:
 - A [bounded queue](test/saturn/bounded_queue) with wrapping position counters and
   snapshot helping.
 
-The [Moonpool Parker](test/moonpool/parker) uses a mutex and condition variable to
-implement a coalescing permit. The [OCaml 5 tutorial blocking stack](test/ocaml5_tutorial/blocking_stack)
+The [Moonpool case studies](test/moonpool) keep the upstream sources unchanged:
+a [Parker](test/moonpool/parker) that uses a mutex and condition variable to
+implement a coalescing permit, a [closable blocking queue](test/moonpool/bb_queue)
+with logically atomic operations, and a [lock](test/moonpool/lock) specified by a
+functor over its invariant. The [Kcas_data stack](test/kcas_data/stack) is verified
+against its upstream interface, including its `Xt` transactions, assuming contracts
+for Kcas. The [OCaml 5 tutorial blocking stack](test/ocaml5_tutorial/blocking_stack)
 adds polymorphic LIFO contracts over mutex-protected mutable state. The
 [generic striped hash set](test/case_studies/generic_striped_hash_set) is a functor
 over its key type with lock-striped buckets and resizing.
@@ -84,7 +90,7 @@ Caravan requires OCaml 5.5 and Raven's `raven-ivl.api` library. From a source ch
 ```bash
 opam switch create caravan 5.5.0
 eval $(opam env --switch=caravan)
-opam pin add raven-ivl.1.7.0 "git+https://github.com/nyu-acsys/raven.git#$(cat RAVEN_REVISION)"
+opam pin add raven-ivl.1.8.0 "git+https://github.com/nyu-acsys/raven.git#$(cat RAVEN_REVISION)"
 opam install . --deps-only --with-test
 dune build
 ```

@@ -43,6 +43,14 @@ The builder must return its designated terminal cell.
   118 |     on return fold built_chain result tail_ xs
                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^
   Verification Error: Failed to fold predicate. The body of the predicate may not hold at this point.
+  File "wrong_terminal/michael_scott_queue.mlp", line 48, columns 13-17:
+  48 |       exists next : 'a node Atomic.t, rest : 'a node Atomic.t list.
+                    ^^^^
+  Related Location: No witness could be computed for next, so the value of the instance held since line 41 was used.
+  File "wrong_terminal/michael_scott_queue.mlp", line 48, columns 38-42:
+  48 |       exists next : 'a node Atomic.t, rest : 'a node Atomic.t list.
+                                             ^^^^
+  Related Location: No witness could be computed for rest, so the value of the instance held since line 41 was used.
   File "wrong_terminal/michael_scott_queue.mlp", line 46, columns 10-24:
   46 |   | [] -> first == limit && cells === [limit]
                  ^^^^^^^^^^^^^^

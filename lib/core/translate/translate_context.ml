@@ -55,6 +55,11 @@ let ident ~loc name = R.Ident.make ~loc name
 let name ~loc n = R.Name.make ~loc n
 let qualified_name ~loc text = Qualified_name.raven ~loc (Qualified_name.of_string text)
 
+(** That the closure relation [member] holds of the closure environment [environment] and
+    [value]: what a callback's procedure requires of a tied implicit parameter. *)
+let tie ~loc ~member environment value =
+  R.Spec.make (R.Expr.call ~loc (qualified_name ~loc member) [ environment; value ])
+
 (** [f] mapped over [xs], stopping at the first error. *)
 let all (xs : 'a list) ~(f : 'a -> ('b, error) Result.t) : ('b list, error) Result.t =
   Result.all (List.map xs ~f)
@@ -147,6 +152,59 @@ type function_instance = {
   instance_name : string;
   instance_worker : string;
   instance_arguments : string list;
+}
+
+type closure_lambda = {
+  lambda_callback : Polymorphic_functions.callback;
+  lambda_procedure : string;  (** The lifted lambda's, or the function's, procedure. *)
+  lambda_target : string;
+      (** The procedure the closure calls: [lambda_procedure], or for a polymorphic
+          function its instance. *)
+  lambda_captured : (Ident.t * Types.type_expr) list;
+      (** The closure's environment: the lambda's captured variables, or the arguments
+          that a partial application supplies. *)
+  lambda_forwarded : bool;
+      (** A named function or partial application, called with the callback's arguments
+          alone, its own implicit ones inferred. *)
+  lambda_returns_value : bool;
+      (** Whether the function a forwarded callback calls returns a value: its declared
+          result is not unit. *)
+  lambda_left_out : int list;
+      (** The positions, among a partial application's arguments, of those it leaves for
+          the callback's, as [~xt] in [Xt.swap a b]; none where they all follow. *)
+  lambda_carried : string list;
+      (** The carried names that the lifted lambda takes as its first implicit arguments.
+      *)
+  lambda_worker : Polymorphic_functions.t option;
+      (** For a callback with nested callbacks, the passed function's worker, which the
+          closure applies to an adapter of their closure module. *)
+  lambda_dictionaries : string list;
+      (** The value dictionaries of [lambda_worker]'s type variables at the call. *)
+}
+(** A function that a closure passes for a callback parameter. *)
+
+type closure_request = {
+  closure_namespace : string list;
+  closure_name : string;
+  closure_worker : Polymorphic_functions.t;
+  closure_arguments : Types.type_expr list;  (** The worker's types at the call. *)
+  closure_dictionaries : string list;
+  closure_lambdas : closure_lambda list;
+  closure_choices : Caravan_spec.Spec_ast.callback_choices;
+  closure_carried : (string * Types.type_expr) list;
+      (** The carried names that the choices use: the components of the closure's carried
+          value, a ghost argument of its given predicates and procedures. *)
+  closure_caller : string;
+      (** The procedure of the call, whose context the choices use. *)
+  closure_loc : Location.t;
+}
+(** A closure module for a call that passes lambdas for callback parameters. *)
+
+type closure_module = {
+  closure_module_namespace : string list;
+  closure_module_name : string;
+  closure_member : R.Member.t;
+  closure_dependencies : string list;
 }
 
 type default_request = {
@@ -325,6 +383,8 @@ module State_monad = struct
     dictionaries : domain_request list;
     dictionary_names : Request_names.t;  (** The dictionary names of [dictionaries]. *)
     function_instances : function_instance list;
+    closure_requests : closure_request list;
+    closures : closure_module list;
     call_targets : (string list * string) list;
     procedure_implicits : (string * string list) list;
         (** The actual implicit parameters of procedures already translated. *)
@@ -532,6 +592,8 @@ module State_monad = struct
           dictionaries = [];
           dictionary_names = Request_names.empty;
           function_instances = [];
+          closure_requests = [];
+          closures = [];
           call_targets = [];
           procedure_implicits = [];
           raw_families = [];
@@ -652,6 +714,12 @@ type au = {
       (** The ghost results witnessing facts about earlier states, which the update
           commits with. *)
   has_result : bool;
+  private_result : bool;
+      (** Whether its result is private: its atomic contract leaves it to its ordinary
+          postconditions, so it commits with [placeholder] for it. *)
+  private_outcome : bool;
+      (** Whether its outcome is private as well: no atomic raises clause decides it. *)
+  placeholder : R.Expr.t;  (** The value it commits with for a private result. *)
   implicit_names : string list;
   open_ :
     invariants_open:bool ->
@@ -692,13 +760,46 @@ type procedure_signature = {
   procedure_variables : (string * Types.type_expr) list;
   procedure_inputs : (string * Types.type_expr) list;
   procedure_outputs : (string * Types.type_expr) list;
+  procedure_implicit_outputs : string list;
+      (** The implicit ghost results, which callers do not bind. *)
   procedure_result : Types.type_expr;
   procedure_returns_value : bool;
   procedure_raw : Raw_contract.t;
   procedure_physical_atomic : bool;
   procedure_pure : bool;
+  procedure_logical : string option;
+      (** A pure library function without a precondition: its logical function. *)
   procedure_execution : bool;
 }
+
+(** [typ], of a member of a functor application whose parameters [bindings] give: its
+    parameters' types at their arguments. A parameter is known by its name, which shadows
+    any other module in the functor's body, as the member's own copies of it differ. *)
+let rec instance_type bindings typ =
+  let argument path =
+    match Path.head path with
+    | head when Ident.global head -> None
+    | head ->
+        List.find_map bindings ~f:(fun (parameter, argument) ->
+            Option.some_if
+              (String.equal (Ident.name parameter) (Ident.name head))
+              argument)
+  in
+  let rec rebase argument = function
+    | Path.Pident _ -> argument
+    | Pdot (parent, name) -> Path.Pdot (rebase argument parent, name)
+    | (Papply _ | Pextra_ty _) as path -> path
+  in
+  match Types.get_desc typ with
+  | Tconstr (path, arguments, _) ->
+      let path =
+        Option.value_map (argument path) ~default:path ~f:(fun a -> rebase a path)
+      in
+      Btype.newgenty
+        (Tconstr (path, List.map arguments ~f:(instance_type bindings), ref Types.Mnil))
+  | Tvar _ | Tunivar _ -> typ
+  | description ->
+      Btype.newgenty (Compiler_types.map_desc (instance_type bindings) description)
 
 let map_procedure_types signature ~f =
   let open Source_type_map.Group in
@@ -754,6 +855,9 @@ type atomic_signature = {
   au_universal : atomic_universal option;
   au_ghost_outputs : Types.type_expr list;
   au_implicit : Types.type_expr list;
+  au_passed : string list;
+      (** The procedure's ghost parameters that its callers pass, which the update's
+          operations take from the procedure's own after its explicit arguments. *)
 }
 
 let atomic_source_types (au : Source.proof_au) =
@@ -1281,6 +1385,9 @@ type inputs = {
   linearizations : ((int * int) * Annotation.t) list;
       (** The annotations on atomic operations and unit commits, by source expression. *)
   shared : shared;
+  instances : (Path.t * (Ident.t * Path.t) list) list;
+      (** The functor applications, by their results' paths, with the arguments of their
+          parameters. *)
 }
 (** What a context is given when it is made: the same throughout its translation. *)
 
@@ -1342,6 +1449,7 @@ let declaration_inputs types ~shared ~env ~preds ~spec_funcs ~proof_support
     contracted_values = Path_bindings.empty;
     local_calls = [];
     domain_calls = [];
+    instances = [];
   }
 
 let value_spec ctx ~loc typ variable =
@@ -1400,19 +1508,26 @@ let source_type_variables (given : inputs) =
       List.Assoc.find given.procedure_signatures procedure ~equal:String.equal)
   |> Option.value_map ~default:[] ~f:(fun signature -> signature.procedure_variables)
 
-(** Resolve local annotation variables through the expected value type. A name stands for
-    its first variable: the procedure's, then its worker's, which precede those of the
-    other workers sharing its functor. *)
+(** The type variables that annotations in [given] name. A name stands for its first
+    variable: the procedure's, then its worker's, which precede those of the other workers
+    sharing its functor, then those that only its worker's contract names. *)
+let annotation_variables (given : inputs) =
+  source_type_variables given
+  @ List.concat_map given.types ~f:(fun data ->
+      match Option.map data.Datatypes.variable ~f:(fun v -> (v, Types.get_desc v)) with
+      | Some (variable, (Tvar _ | Tunivar _)) ->
+          [
+            (Polymorphic_functions.variable_name variable, variable);
+            (Polymorphic_functions.identity_name variable, variable);
+          ]
+      | _ -> [])
+  @ Option.value_map given.current_polymorphic ~default:[] ~f:(fun worker ->
+      worker.Polymorphic_functions.contract_variables)
+  |> List.stable_dedup ~compare:(fun (left, _) (right, _) -> String.compare left right)
+
+(** Resolve local annotation variables through the expected value type. *)
 let source_type ?expected (given : inputs) ~at annotation =
-  let variables =
-    source_type_variables given
-    @ List.filter_map given.types ~f:(fun data ->
-        Option.bind data.Datatypes.variable ~f:(fun variable ->
-            match Types.get_desc variable with
-            | Tvar (Some name) -> Some (name, variable)
-            | _ -> None))
-    |> List.stable_dedup ~compare:(fun (left, _) (right, _) -> String.compare left right)
-  in
+  let variables = annotation_variables given in
   match (Source.ocaml_type ~variables given.env ~at annotation, expected) with
   | Ok typ, _ -> Ok typ
   | Error error, None -> Error error
@@ -2224,25 +2339,6 @@ let stdlib_array_function (p : Path.t) =
       Some x
   | _ -> None
 
-let stdlib_list_fold_left = function
-  | Path.Pdot (Pident owner, "fold_left") ->
-      Ident.persistent owner && String.equal (Ident.name owner) "Stdlib__List"
-  | Pdot (Pdot (Pident owner, "List"), "fold_left") ->
-      Ident.persistent owner && String.equal (Ident.name owner) "Stdlib"
-  | _ -> false
-
-let inline_list_fold_left_body (expression : Typedtree.expression) =
-  match expression.exp_desc with
-  | Texp_apply
-      ( { exp_desc = Texp_ident (path, _, _); _ },
-        [ (_, Arg { exp_desc = Texp_function (_, Tfunction_body body); _ }); _; _ ] )
-    when Option.exists
-           (Result.ok
-              (Source.normalize_value_path expression.exp_env ~at:expression.exp_loc path))
-           ~f:stdlib_list_fold_left ->
-      Some body
-  | _ -> None
-
 (** The standard unit-word clearing cast, without accepting arbitrary casts. *)
 let unit_clear_cast path (declaration : Types.value_description) =
   let standard =
@@ -2568,7 +2664,7 @@ let atomic_inputs signature method_ =
           [] )
   | ("commit_raise" | "raised") when signature.au_raises ->
       Some
-        ( (token :: signature.au_inputs) @ (Predef.type_exn :: signature.au_ghost_outputs),
+        ( (token :: signature.au_inputs) @ [ Predef.type_exn ],
           if String.equal method_ "raised" then [ Predef.type_bool ] else [] )
   | "pending" -> Some (token :: signature.au_inputs, [ Predef.type_bool ])
   | "committed" ->
@@ -2578,8 +2674,22 @@ let atomic_inputs signature method_ =
           [ Predef.type_bool ] )
   | _ -> None
 
+(** The values in [env] of the ghost parameters that [signature]'s procedure is passed,
+    which only the procedure itself has. *)
+let passed_arguments env ~at signature =
+  let l = loc at in
+  all signature.au_passed ~f:(fun x ->
+      match List.Assoc.find env.vars x ~equal:String.equal with
+      | Some (Raven raven) -> Ok (R.Expr.var ~loc:l (name ~loc:l raven))
+      | Some (Value value) -> Ok value
+      | Some (State _) | None ->
+          unsupported at
+            "An operation on the atomic update of a function taking callbacks outside \
+             the function's own proof")
+
 (** Raven takes the concrete inputs and outputs as tuples, including empty ones. *)
-let atomic_arguments ~loc:l ?raising ?raised_result signature method_ values =
+let atomic_arguments ~loc:l ?raising ?raised_result ?(passed = []) signature method_
+    values =
   match values with
   | [] -> []
   | token :: rest ->
@@ -2587,7 +2697,7 @@ let atomic_arguments ~loc:l ?raising ?raised_result signature method_ values =
       let token, context =
         Execution_contract.token_context ~loc:l signature.au_context token
       in
-      let inputs = R.Expr.tuple ~loc:l (inputs @ context) in
+      let inputs = R.Expr.tuple ~loc:l (inputs @ context @ passed) in
       if
         List.mem
           [ "commit"; "committed"; "commit_raise"; "raised" ]
@@ -2811,9 +2921,17 @@ let owned_location (t : S.term) =
   match spine t [] with
   | ( { term_desc = Tvar (Qid { pid_str = "own"; _ }); _ },
       [ location; { term_desc = Tvar (Qid { pid_str = v; _ }); _ } ] ) ->
-      begin match location.term_desc with
-      | Tfield ({ term_desc = Tvar (Qid { pid_str = x; _ }); _ }, Qid label) ->
-          Some (x, label.pid_str, v)
+      (* A location may be cast to its type, as a callee's parameter in a lifted lambda's
+         contract is. *)
+      let rec bare (t : S.term) =
+        match t.term_desc with Tcast (t, _) | Tattr (_, t) -> bare t | _ -> t
+      in
+      begin match (bare location).term_desc with
+      | Tfield (owner, Qid label) ->
+          begin match (bare owner).term_desc with
+          | Tvar (Qid { pid_str = x; _ }) -> Some (x, label.pid_str, v)
+          | _ -> None
+          end
       | Tvar (Qid { pid_str = x; _ }) -> Some (x, "", v)
       | _ -> None
       end
@@ -2844,28 +2962,7 @@ let ctor_args ~at arity (args : 'a list) ~(tuple : 'a -> 'a list option) =
 let pat_names = S.pat_names
 
 (** The names that the contract term [t] uses free. *)
-let rec term_names (t : S.term) : string list =
-  let without bound names =
-    List.filter names ~f:(fun x -> not (List.mem bound x ~equal:String.equal))
-  in
-  match t.term_desc with
-  | Ttrue | Tfalse | Tconst _ | Tvar (Qdot _) -> []
-  | Tvar (Qid id) -> [ id.pid_str ]
-  | Tapply (a, b) | Tinfix (a, _, b) -> term_names a @ term_names b
-  | Tif (a, b, c) -> term_names a @ term_names b @ term_names c
-  | Tquant (_, binders, triggers, body) ->
-      without
-        (List.map binders ~f:(fun (id, _) -> id.S.pid_str))
-        (List.concat_map (body :: List.concat triggers) ~f:term_names)
-  | Tcomprehension ((id, _), body) -> without [ id.pid_str ] (term_names body)
-  | Tlet (p, a, b) -> term_names a @ without (pat_names p) (term_names b)
-  | Tmatch (t, cases) ->
-      term_names t
-      @ List.concat_map cases ~f:(fun (p, body) ->
-          without (pat_names p) (term_names body))
-  | Ttuple ts -> List.concat_map ts ~f:term_names
-  | Trecord (base, fields) -> List.concat_map (S.record_terms base fields) ~f:term_names
-  | Tattr (_, t) | Tcast (t, _) | Told t | Tfield (t, _) -> term_names t
+let term_names = S.term_names
 
 (** The direct subterms of [t]. *)
 let subterms (t : S.term) =
@@ -2926,10 +3023,11 @@ let name_loc (terms : S.term list) x ~default =
     type, as [n] in [own c.count n]. *)
 let free_typed ?(lenient = false) env (terms : S.term list) ~at =
   let is_name x =
-    (not (String.is_empty x))
-    && (Char.is_lowercase x.[0] || Char.equal x.[0] '_')
-    && String.for_all x ~f:(fun c ->
-        Char.is_alphanum c || Char.equal c '_' || Char.equal c '\'')
+    String.equal x S.carried_name
+    || (not (String.is_empty x))
+       && (Char.is_lowercase x.[0] || Char.equal x.[0] '_')
+       && String.for_all x ~f:(fun c ->
+           Char.is_alphanum c || Char.equal c '_' || Char.equal c '\'')
   in
   let logical_names =
     List.concat_map terms ~f:(term_references [])
@@ -3240,8 +3338,11 @@ let pending_point ~loc =
 (** The statements leaving the scope at [at] with the outcome [outcome], of the Raven type
     [typ], an exception of [set], if [certain], or else if [outcome] is one: in a
     handler's protected part, recording it for the handler and marking the point; in the
-    function, returning its values as they are, if its contract allows [set]. *)
-let propagate ~(at : Location.t) ~certain ~typ outcome set =
+    function, returning its values as they are, if its contract allows [set]. An exception
+    that a contract does not name has the postcondition [false]: any exception, which only
+    verification can rule out, is returned if the function may raise, and else checked not
+    to occur. *)
+let propagate ?procedure ~(at : Location.t) ~certain ~typ outcome set =
   let open State.Syntax in
   let l = loc at in
   let* (carried : State.carried) = State.gets (fun (s : State.state) -> s.carried) in
@@ -3261,18 +3362,32 @@ let propagate ~(at : Location.t) ~certain ~typ outcome set =
       let undeclared () =
         State.of_result
           (error at
-             (Printf.sprintf
-                "This may raise %s, which the contract of the function does not declare: \
-                 add a raises clause"
-                (raise_set_names set)))
+             (if Option.exists procedure ~f:Spawn_lifting.is_lifted then
+                Printf.sprintf
+                  "This may raise %s, which the spawn's choices do not allow: choose \
+                   given abort e at the spawn"
+                  (raise_set_names set)
+              else
+                Printf.sprintf
+                  "This may raise %s, which the contract of the function does not \
+                   declare: add a raises clause"
+                  (raise_set_names set)))
       in
       match carried.exit with
+      | None when Poly.equal set Raises_any ->
+          let+ check =
+            State.check ~at
+              "This may raise an exception, which the contract of the function does not \
+               declare"
+              (if certain then R.Expr.bool ~loc:l false
+               else R.Expr.binary ~loc:l Eq outcome (no_exception ~loc:l typ))
+          in
+          [ check ]
       | None -> undeclared ()
       | Some exit ->
           let allowed =
             match (exit.allowed, set) with
-            | Raises_any, _ -> true
-            | Raises _, Raises_any -> false
+            | Raises_any, _ | Raises _, Raises_any -> true
             | Raises allowed, Raises raised ->
                 List.for_all raised ~f:(List.mem allowed ~equal:String.equal)
           in

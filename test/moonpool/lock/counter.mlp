@@ -1,0 +1,11 @@
+module Bounded = struct
+  predicate [@inline] inv (k : key) (x : elt) = 0 <= x && x <= k
+end
+
+proof r = count ()
+  requires (Ghost.Mutex.context owner held)
+  ensures (Ghost.Mutex.context owner held)
+  raises _ -> (Ghost.Mutex.context owner held) =
+  at (L.create 0) (fun step -> let r = step 10 in r);
+  at (L.update l (fun x -> if x < 10 then x + 1 else x))
+    given key k = k = 10

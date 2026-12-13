@@ -4,7 +4,10 @@ Upstream Moonpool implementations with Caravan specifications and proofs.
 Implementation files retain their upstream bytes; verification annotations live
 in companion `.mlp` files.
 
+- [Lock](lock/): a mutex-protected value, specified by a functor over its invariant.
 - [Parker](parker/): a mutex/condition-based coalescing permit.
+- [Blocking queue](bb_queue/): a mutex/condition-based closable queue with logically
+  atomic operations.
 
 Focused translator regressions belong in `test/translate`; Saturn counterparts
 remain under `test/saturn`.

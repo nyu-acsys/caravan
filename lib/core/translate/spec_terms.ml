@@ -534,6 +534,10 @@ let equality_check env (id : S.id) operator a b =
   | ("=" | "<>") when not (nullary_constructor a || nullary_constructor b) ->
       let* a_type, b_type = equality_operand_types env a b in
       if
+        Datatypes.has_floats env.ctx.given.types a_type
+        || Datatypes.has_floats env.ctx.given.types b_type
+      then unsupported id.pid_loc "Structural equality on floats"
+      else if
         spec_contains_runtime_refs env.ctx a_type
         || spec_contains_runtime_refs env.ctx b_type
       then
@@ -863,11 +867,16 @@ let atomic_completion env ~at signature method_ args values =
     let* result_type = State.typ env.ctx ~at source_type in
     let universal = signature.au_universal in
     match method_ with
+    (* A raising return leaves its ghost results unspecified, as its result. *)
     | "commit_raise" | "raised" ->
-        State.return
-          ( values,
-            Option.some_if signature.au_returns_value
-              (Prelude.unspecified_value ~loc:l result_type) )
+        let+ ghosts =
+          State.all signature.au_ghost_outputs ~f:(fun t ->
+              let+ typ = State.typ env.ctx ~at t in
+              Prelude.unspecified_value ~loc:l typ)
+        in
+        ( values @ ghosts,
+          Option.some_if signature.au_returns_value
+            (Prelude.unspecified_value ~loc:l result_type) )
     | "commit" | "committed" ->
         begin match universal with
         | None -> State.return (values, None)
@@ -954,6 +963,10 @@ let rec formula (env : env) (t : S.term) : R.Expr.t State.t =
     if opaque_module_types env && not (names_exception_by_key t) then
       State.of_result
         (Signature_contract.expression ~logical_types:env.data
+           ~annotation:(fun ~at ~expected:_ typ ->
+             Source.ocaml_type
+               ~variables:(annotation_variables env.ctx.given)
+               ~closed:false env.ctx.given.env ~at typ)
            ~environment:env.ctx.given.env
            ~predicates:(fun q ->
              Option.map
@@ -975,6 +988,17 @@ let rec formula (env : env) (t : S.term) : R.Expr.t State.t =
   | Tconst _ -> State.of_result (unsupported at "This constant")
   | Tvar (Qid { pid_str = x; _ }) when is_constructor x -> constructor env t []
   | Tvar (Qdot (_, id)) when is_constructor id.pid_str -> constructor env t []
+  (* The executing thread, where the program tracks it; no thread otherwise, which no
+     choice can name. *)
+  | Tvar (Qid { pid_str; _ }) when String.equal pid_str S.execution_name ->
+      begin match env.ctx.given.execution_owner with
+      | Some owner when execution_enabled env.ctx.given -> State.return owner
+      | Some _ | None ->
+          if execution_enabled env.ctx.given then
+            State.of_result
+              (error at "A given predicate here needs the executing thread's context")
+          else State.return (R.Expr.null ~loc:l)
+      end
   | Tvar (Qdot (Qid ghost, self))
     when String.equal ghost.pid_str "Ghost" && String.equal self.pid_str "self" ->
       begin match env.ctx.given.execution_owner with
@@ -1096,6 +1120,21 @@ let rec formula (env : env) (t : S.term) : R.Expr.t State.t =
         in
         (raven, t, R.Var.make ~loc:l (ident ~loc:l raven) ty)
       in
+      (* A [[@ghost]] binder ranges over all values of its Raven type. *)
+      let* ghosts =
+        State.all binders ~f:(fun ((id : S.id), _) ->
+            match List.find id.pid_attrs ~f:(fun a -> not (String.equal a "ghost")) with
+            | Some a ->
+                State.of_result
+                  (error id.pid_loc
+                     ("Only [@ghost] is supported on bound variables, not [@" ^ a ^ "]"))
+            | None ->
+                State.return
+                  (Option.some_if
+                     (List.mem id.pid_attrs "ghost" ~equal:String.equal)
+                     id.pid_str))
+      in
+      let ghosts = List.filter_opt ghosts in
       let* bound =
         State.all binders ~f:(fun (id, ty) ->
             match ty with
@@ -1193,12 +1232,13 @@ let rec formula (env : env) (t : S.term) : R.Expr.t State.t =
           let vars = List.map variables ~f:(fun (_, _, v) -> v) in
           (* Flattening a mathematical record preserves its original scalar domains. *)
           let ranges =
-            List.concat_map bound ~f:(fun (_, parent_type, binding) ->
+            List.concat_map bound ~f:(fun (source, parent_type, binding) ->
                 let admissible (x, typ, _) =
                   Datatypes.admissible ~loc:l env.data typ
                     (R.Expr.var ~loc:l (R.Name.make ~loc:l x))
                 in
                 match binding with
+                | _ when List.mem ghosts source ~equal:String.equal -> []
                 | `Variable variable -> Option.to_list (admissible variable)
                 | `Record _ when Poly.equal q Tforall && mathematical_record parent_type
                   ->
@@ -1971,8 +2011,10 @@ and application env (t : S.term) =
           let* values, raised_result =
             atomic_completion env ~at signature method_ args values
           in
+          let* passed = State.of_result (passed_arguments env ~at signature) in
           let values =
-            atomic_arguments ~loc:l ?raising ?raised_result signature method_ values
+            atomic_arguments ~loc:l ?raising ?raised_result ~passed signature method_
+              values
           in
           let procedure = qualified_name ~loc:l signature.au_procedure in
           let result =
@@ -1984,6 +2026,23 @@ and application env (t : S.term) =
           State.of_result
             (error at "An AU operation is only allowed in a proof expression")
       end
+  | Tvar (Qid id), args
+    when Option.exists env.ctx.given.current_polymorphic ~f:(fun worker ->
+             List.exists worker.given_predicates ~f:(fun g ->
+                 String.equal g.S.given_name.pid_str id.pid_str
+                 && List.length g.given_params = List.length args)) ->
+      (* In its proof, the function's own given predicate takes its environments, as in
+         its contract. *)
+      let worker = Option.value_exn env.ctx.given.current_polymorphic in
+      let passed =
+        S.map_term
+          (S.environments_passed ~given:[ id.pid_str ]
+             ~parameters:
+               (List.map worker.callbacks ~f:(fun c ->
+                    S.mk_id ~loc:at (Ident.name c.callback_parameter))))
+          t
+      in
+      formula env passed
   | Tvar q, _
     when List.Assoc.mem env.ctx.given.preds (logical_key env q) ~equal:String.equal ->
       let key = logical_key env q in
@@ -2624,6 +2683,15 @@ and location_with_release ?expected env (t : S.term) =
               (error (S.qualid_loc field) "Unknown or inaccessible ghost field")
         | _ -> State.return ()
       in
+      (* A cast of a variable, as a callback clause's outer parameter becomes at a
+         lambda, locates the variable's field. *)
+      let t =
+        match t.term_desc with
+        | Tfield
+            ({ term_desc = Tcast (({ term_desc = Tvar _; _ } as owner), _); _ }, label) ->
+            { t with term_desc = Tfield (owner, label) }
+        | _ -> t
+      in
       match t.term_desc with
       | Tfield
           ({ term_desc = Tvar (Qid { pid_str = x; _ }); _ }, Qid { pid_str = label; _ })
@@ -2851,19 +2919,37 @@ and spec_match env ~at ?scrutinee ?scrutinee_type v (cases : (S.pat * S.term) li
                 body )
             end
             else begin
+              (* A pattern variable keeps its name unless that would capture another
+                 binding's, such as a lambda parameter's that the clause names. *)
+              let taken x =
+                List.exists env.vars ~f:(fun (source, bound) ->
+                    match bound with
+                    | Raven raven -> String.equal raven x && not (String.equal source x)
+                    | Value _ | State _ -> false)
+              in
+              let* names =
+                State.all args ~f:(function
+                  | None -> State.return None
+                  | Some (id : S.id) ->
+                      let+ raven =
+                        if taken id.pid_str then State.fresh id.pid_str
+                        else State.return id.pid_str
+                      in
+                      Some (id, raven))
+              in
               let var = function
                 | None -> ident ~loc:l "_"
-                | Some (id : S.id) -> ident ~loc:(loc id.pid_loc) id.pid_str
+                | Some ((id : S.id), raven) -> ident ~loc:(loc id.pid_loc) raven
               in
               let env =
-                List.fold args ~init:env ~f:(fun env -> function
+                List.fold names ~init:env ~f:(fun env -> function
                   | None -> env
-                  | Some (id : S.id) -> bind env id.pid_str (Raven id.pid_str))
+                  | Some ((id : S.id), raven) -> bind env id.pid_str (Raven raven))
               in
               let+ body =
                 quantified (spec_case_env env ?scrutinee ?scrutinee_type p) body
               in
-              (R.Expr.Case (ident ~loc:l c.raven, List.map args ~f:var), body)
+              (R.Expr.Case (ident ~loc:l c.raven, List.map names ~f:var), body)
             end
       in
       let+ cases = State.all flat ~f:case in

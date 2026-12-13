@@ -32,7 +32,8 @@ Exceptional completion preserves the identity of the exception.
   $ caravan --shh wrong_exception.ml > wrong_exception.out 2>&1
   [1]
   $ grep 'Verification Error:' wrong_exception.out
-  Verification Error: A precondition may not hold for this call.
+  Verification Error: An atomic postcondition may not hold at this commit point.
+  Verification Error: A postcondition may not hold at this return point.
 
 An exceptional completion cannot replace the normal completion of a successful read.
 

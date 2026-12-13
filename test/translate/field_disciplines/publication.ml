@@ -12,7 +12,7 @@ let create value = allocate value
 (*@ result = create value ensures Value.visible Ghost.self result value *)
 
 let publish (payload : cell) = Atomic.make 0
-(*@ Ghost.State.release_scope (fun publish () ->
+(*@ Ghost.Carry.release_scope (fun publish () ->
     let published = Value.release payload in
     let channel = publish published in
     (channel, published)) *)
@@ -46,19 +46,19 @@ let client value =
   let payload = create value in
   let channel =
     publish payload
-    (*@ Ghost.State.scope (fun call () ->
+    (*@ Ghost.Carry.scope (fun call () ->
       let (channel, published) = call () in
       (channel, published)) *)
   in
   receive channel payload
-(*@ Ghost.State.scope (fun call (published : Ghost.t set) ->
+(*@ Ghost.Carry.scope (fun call (published : Ghost.t set) ->
     let result = call published in
     (result, published)) *)
 (*@ manual *)
 (*@ result = client value ensures result === value *)
 
 let publish_set (channel : int Atomic.t) (payload : cell) = Atomic.set channel 1
-(*@ Ghost.State.release_scope (fun publish () ->
+(*@ Ghost.Carry.release_scope (fun publish () ->
     let published = Value.release payload in
     let result = publish published in
     (result, published)) *)
@@ -70,7 +70,7 @@ let publish_set (channel : int Atomic.t) (payload : cell) = Atomic.set channel 1
          && Value.covered published payload value *)
 
 let publish_exchange (channel : int Atomic.t) (payload : cell) = Atomic.exchange channel 1
-(*@ Ghost.State.release_scope (fun publish () ->
+(*@ Ghost.Carry.release_scope (fun publish () ->
     let published = Value.release payload in
     let result = publish published in
     (result, published)) *)
@@ -83,7 +83,7 @@ let publish_exchange (channel : int Atomic.t) (payload : cell) = Atomic.exchange
 
 let publish_cas (channel : int Atomic.t) (payload : cell) =
   Atomic.compare_and_set channel 0 1
-(*@ Ghost.State.release_scope (fun publish () ->
+(*@ Ghost.Carry.release_scope (fun publish () ->
     let published = Value.release payload in
     let result = publish published in
     (result, published)) *)
@@ -96,7 +96,7 @@ let publish_cas (channel : int Atomic.t) (payload : cell) =
 
 let publish_fetch_add (channel : int Atomic.t) (payload : cell) =
   Atomic.fetch_and_add channel 1
-(*@ Ghost.State.release_scope (fun publish () ->
+(*@ Ghost.Carry.release_scope (fun publish () ->
     let published = Value.release payload in
     let result = publish published in
     (result, published)) *)
@@ -108,7 +108,7 @@ let publish_fetch_add (channel : int Atomic.t) (payload : cell) =
          && Value.covered published payload value && result === 0 *)
 
 let publish_incr (channel : int Atomic.t) (payload : cell) = Atomic.incr channel
-(*@ Ghost.State.release_scope (fun publish () ->
+(*@ Ghost.Carry.release_scope (fun publish () ->
     let published = Value.release payload in
     let result = publish published in
     (result, published)) *)
@@ -120,7 +120,7 @@ let publish_incr (channel : int Atomic.t) (payload : cell) = Atomic.incr channel
          && Value.covered published payload value *)
 
 let publish_decr (channel : int Atomic.t) (payload : cell) = Atomic.decr channel
-(*@ Ghost.State.release_scope (fun publish () ->
+(*@ Ghost.Carry.release_scope (fun publish () ->
     let published = Value.release payload in
     let result = publish published in
     (result, published)) *)
@@ -161,7 +161,7 @@ let make_plain value = Atomic.make value
 (*@ result = make_plain value ensures own result value *)
 
 let publish_typed (payload : cell) initial = Atomic.make initial
-(*@ Ghost.State.release_scope (fun publish () ->
+(*@ Ghost.Carry.release_scope (fun publish () ->
     let published = Value.release payload in
     let channel = publish published in
     (channel, published)) *)

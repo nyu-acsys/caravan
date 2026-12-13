@@ -1,0 +1,5 @@
+module X = struct
+  proof result = first xs
+    ensures (match xs with [] -> false | y :: _ -> result = y)
+    raises Not_found -> (xs = []) = ()
+end

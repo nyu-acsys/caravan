@@ -135,3 +135,11 @@ let diagnostic_exception = function
       in
       Typecore.Error (at, environment, error)
   | exception_ -> exception_
+
+(** [typ] without the trivial quantifiers that may wrap its parts, as in an instance's
+    arguments; rows and objects, which may be cyclic, stay as they are. *)
+let rec without_trivial_quantifiers typ =
+  match Types.get_desc typ with
+  | Types.Tpoly (body, []) -> without_trivial_quantifiers body
+  | Tvar _ | Tunivar _ | Tvariant _ | Tobject _ | Tfield _ | Tnil -> typ
+  | desc -> Ctype.newty (map_desc without_trivial_quantifiers desc)

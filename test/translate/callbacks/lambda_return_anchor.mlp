@@ -1,0 +1,2 @@
+proof not_a_lambda values =
+  at (List.length values) on return ()

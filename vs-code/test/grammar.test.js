@@ -108,12 +108,12 @@ for (const scope of ['source.ocaml', 'source.ocaml.interface']) {
 }
 
 test('shared literal rules handle characters, type variables, and specification primitives', async () => {
-  const [line] = tokenize(await grammar('source.caravan.proof'), "'a' '\\n' 'value `predicate_name` ~fraction Set.of_predicate 0b101 42i");
+  const [line] = tokenize(await grammar('source.caravan.proof'), "'a' '\\n' 'value `predicate_name` ~fraction ~writer ~release Set.of_predicate 0b101 42i");
   has(line, "'a'", 'string.quoted.single.caravan');
   has(line, "'\\n'", 'string.quoted.single.caravan');
   has(line, "'value", 'storage.type.caravan');
   has(line, '`predicate_name`', 'entity.name.function.caravan');
-  has(line, '~fraction', 'support.function.caravan');
+  for (const word of ['~fraction', '~writer', '~release']) has(line, word, 'support.function.caravan');
   has(line, 'Set.of_predicate', 'support.function.caravan');
   has(line, '0b101', 'constant.numeric.caravan');
   has(line, '42i', 'constant.numeric.caravan');
@@ -129,4 +129,23 @@ test('specification categories follow Raven concepts without changing host OCaml
   const [host] = tokenize(await grammar('source.ocaml'), 'val requires : bool');
   has(host, 'val', 'keyword.other.ocaml');
   lacks(host, 'requires', 'keyword.other.caravan');
+});
+
+test('contextual words, built-in predicates, and attributes are highlighted', async () => {
+  const lines = tokenize(await grammar('source.caravan.proof'),
+    'at (f x) on return own r.contents v\nwith carried total given inv seen = owner\nlist_segment cells over cell_at\nat (create ()) initializes x [k [@implicit] : int]');
+  has(lines[0], 'return', 'keyword.other.caravan');
+  has(lines[0], 'own', 'support.function.caravan');
+  has(lines[1], 'carried', 'keyword.other.caravan');
+  has(lines[1], 'given', 'keyword.other.caravan');
+  lacks(lines[1], 'owner', 'support.function.caravan');
+  has(lines[2], 'list_segment', 'storage.type.caravan');
+  has(lines[2], 'over', 'keyword.other.caravan');
+  has(lines[3], 'initializes', 'keyword.other.caravan');
+  has(lines[3], 'implicit', 'entity.other.attribute-name.caravan');
+  const [plain] = tokenize(await grammar('source.caravan.proof'), 'let return = carried over');
+  for (const word of ['return', 'carried', 'over']) lacks(plain, word, 'keyword.other.caravan');
+  const ocamlLines = tokenize(await grammar('source.ocaml'), 'let f x = x\n(*@ trusted *)\nlet manual = 1');
+  has(ocamlLines[1], 'trusted', 'keyword.other.caravan');
+  lacks(ocamlLines[2], 'manual', 'keyword.other.caravan');
 });

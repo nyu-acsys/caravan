@@ -1,0 +1,209 @@
+(* A stack's location holds an immutable list of its elements. *)
+predicate stack (s : 'a t) (xs [@implicit] : 'a list) =
+  exists t : 'a Elems.t. Kcas.Loc.loc s t && Elems.values t === xs
+
+(* A transaction's log of a stack's location, by the elements it holds. *)
+predicate logged (xt : 'x Kcas.Xt.t) (s : 'a t) (before [@implicit] : 'a list)
+    (now [@implicit] : 'a list) =
+  exists t : 'a Elems.t, u : 'a Elems.t.
+    Kcas.Xt.logged xt s t u && Elems.values t === before && Elems.values u === now
+
+proof create = on return fold stack s []
+
+proof copy =
+  at (Loc.get s) (fun step ->
+    let t = unfold stack s {t} in
+    let result = step () in
+    fold stack s {t = t};
+    result);
+  on return fold stack r
+
+proof of_seq = on return fold stack s
+
+proof length = at (Loc.get s) commit
+
+proof is_empty = at (Loc.get s) commit
+
+proof push =
+  at (Loc.fenceless_modify s @@ Elems.cons x)
+    given step before after = Elems.values after === x :: Elems.values before;
+  at (Loc.fenceless_modify s @@ Elems.cons x) commit
+
+proof pop_opt =
+  at (Loc.update s Elems.tl_safe)
+    given step before after =
+      Elems.values after === (match Elems.values before with [] -> [] | _ :: rest -> rest);
+  at (Loc.update s Elems.tl_safe) commit
+
+proof pop_all = at (Loc.exchange s Elems.empty) commit
+
+proof pop_blocking =
+  at (Loc.fenceless_update ?timeoutf s Elems.tl_or_retry)
+    given step before after =
+      (match Elems.values before with [] -> false | _ :: rest -> Elems.values after === rest);
+  at (Loc.fenceless_update ?timeoutf s Elems.tl_or_retry) commit
+
+module Swap = Ghost.AU (struct let operation = swap end)
+
+proof swap =
+  at (Kcas.Xt.commit { tx = Kcas.Xt.swap s1 s2 })
+    given footprint ls = (ls === s1 :: s2 :: [])
+    given post before after r =
+      (after === (match before with t1 :: t2 :: [] -> t2 :: t1 :: [] | _ -> before));
+  at (Kcas.Xt.commit { tx = Kcas.Xt.swap s1 s2 }) (fun invoke ->
+    let token = Swap.bind () in
+    let _ = Swap.access token in
+    let t1 = unfold stack s1 {t} in
+    let t2 = unfold stack s2 {t} in
+    fold Kcas.Loc.locs ([] : 'a Elems.t Kcas.Loc.t list) [];
+    fold Kcas.Loc.locs (s2 :: [] : 'a Elems.t Kcas.Loc.t list) (t2 :: []);
+    fold Kcas.Loc.locs (s1 :: s2 :: [] : 'a Elems.t Kcas.Loc.t list) (t1 :: t2 :: []);
+    (* Without a timeout, [commit] does not raise. *)
+    let result, raised = invoke () in
+    unfold Kcas.Loc.locs (s1 :: s2 :: [] : 'a Elems.t Kcas.Loc.t list);
+    unfold Kcas.Loc.locs (s2 :: [] : 'a Elems.t Kcas.Loc.t list);
+    unfold Kcas.Loc.locs ([] : 'a Elems.t Kcas.Loc.t list);
+    fold stack s1 {t = t2};
+    fold stack s2 {t = t1};
+    begin match raised with
+    | None -> Swap.commit token ()
+    | Some _ -> Swap.commit token ()
+    end;
+    result)
+
+proof to_seq = at (Loc.get s) commit
+
+proof top_opt = at (Loc.get s) commit
+
+proof top_blocking =
+  at (Loc.get_as ?timeoutf Elems.hd_or_retry s)
+    given read value result =
+      (match Elems.values value with [] -> false | x :: _ -> result === x);
+  at (Loc.get_as ?timeoutf Elems.hd_or_retry s) commit
+
+proof clear = at (Loc.set s Elems.empty) commit
+
+proof iter =
+  at (Elems.iter f @@ Loc.get s)
+    given inv seen remaining = inv seen remaining
+    given abort e = abort e;
+  at (Loc.get s) (fun step ->
+    let t = unfold stack s {t} in
+    let result = step () in
+    fold stack s {t = t};
+    result)
+
+
+proof r = fold f a s =
+  at (Elems.fold f a @@ Loc.get s)
+    given inv acc seen remaining = inv acc seen remaining
+    given abort e = abort e;
+  at (Loc.get s) (fun step ->
+    let t = unfold stack s {t} in
+    let result = step () in
+    fold stack s {t = t};
+    result)
+
+
+proof r = of_option o
+  ensures (o === Some r)
+  raises Empty -> (o === None) = ()
+
+proof top = ()
+
+proof pop = ()
+
+module Xt = struct
+  proof length =
+    at (Xt.get ~xt s) (fun step ->
+      unfold logged xt s;
+      let result = step () in
+      fold logged xt s;
+      result)
+
+  proof is_empty =
+    at (Xt.get ~xt s) (fun step ->
+      unfold logged xt s;
+      let result = step () in
+      fold logged xt s;
+      result)
+
+  proof push =
+    at (Xt.modify ~xt s @@ Elems.cons x)
+      given step before after = Elems.values after === x :: Elems.values before;
+    at (Xt.modify ~xt s @@ Elems.cons x) (fun step ->
+      unfold logged xt s;
+      let result = step () in
+      fold logged xt s;
+      result)
+
+  proof pop_opt =
+    at (Xt.update ~xt s Elems.tl_safe)
+      given step before after =
+        Elems.values after === (match Elems.values before with [] -> [] | _ :: rest -> rest);
+    at (Xt.update ~xt s Elems.tl_safe) (fun step ->
+      unfold logged xt s;
+      let result = step () in
+      fold logged xt s;
+      result)
+
+  proof pop_all =
+    at (Xt.exchange ~xt s Elems.empty) (fun step ->
+      unfold logged xt s;
+      let result = step () in
+      fold logged xt s;
+      result)
+
+  proof pop_blocking =
+    at (Xt.update ~xt s Elems.tl_safe)
+      given step before after =
+        Elems.values after === (match Elems.values before with [] -> [] | _ :: rest -> rest);
+    at (Xt.update ~xt s Elems.tl_safe) (fun step ->
+      unfold logged xt s;
+      let result = step () in
+      fold logged xt s;
+      result)
+
+  proof top_opt =
+    at (Xt.get ~xt s) (fun step ->
+      unfold logged xt s;
+      let result = step () in
+      fold logged xt s;
+      result)
+
+  proof top_blocking =
+    at (Xt.get ~xt s) (fun step ->
+      unfold logged xt s;
+      let result = step () in
+      fold logged xt s;
+      result)
+
+  proof clear =
+    at (Xt.set ~xt s Elems.empty) (fun step ->
+      unfold logged xt s;
+      let result = step () in
+      fold logged xt s;
+      result)
+
+  proof swap =
+    at (Xt.swap ~xt s1 s2) (fun step ->
+      let (t1, u1) = unfold logged xt s1 {t; u} in
+      let (t2, u2) = unfold logged xt s2 {t; u} in
+      fold Kcas.Xt.logs xt ([] : 'a Elems.t Kcas.Loc.t list) [] [];
+      fold Kcas.Xt.logs xt (s2 :: [] : 'a Elems.t Kcas.Loc.t list) (t2 :: []) (u2 :: []);
+      fold Kcas.Xt.logs xt (s1 :: s2 :: [] : 'a Elems.t Kcas.Loc.t list) (t1 :: t2 :: []) (u1 :: u2 :: []);
+      let result = step () in
+      unfold Kcas.Xt.logs xt (s1 :: s2 :: [] : 'a Elems.t Kcas.Loc.t list);
+      unfold Kcas.Xt.logs xt (s2 :: [] : 'a Elems.t Kcas.Loc.t list);
+      unfold Kcas.Xt.logs xt ([] : 'a Elems.t Kcas.Loc.t list);
+      fold logged xt s1 {t = t1; u = u2};
+      fold logged xt s2 {t = t2; u = u1};
+      result)
+
+  proof to_seq =
+    at (Xt.get ~xt s) (fun step ->
+      unfold logged xt s;
+      let result = step () in
+      fold logged xt s;
+      result)
+end

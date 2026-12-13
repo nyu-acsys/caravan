@@ -46,6 +46,7 @@ type func = {
   trusted : bool;
       (** Whether the function is trusted, as [(*@ trusted *)] after it says: its contract
           assumed, its body not translated. *)
+  stub : bool;  (** Whether the function is a trusted stub of a library functor's. *)
   role : Ident.t option;  (** The function whose atomic update it continues. *)
   universal : universal option;
       (** For a function over a GADT witness whose calls wait to be helped: its witness,
@@ -101,14 +102,28 @@ let ghost_params (f : func) =
         | _ -> None)
   | None -> []
 
-(** The ghost results declared after the concrete result of [f]. *)
+let implicit_result (id : S.id) = List.mem id.pid_attrs "implicit" ~equal:String.equal
+
+(** The ghost results declared after the concrete result of [f], the implicit ones last:
+    callers bind the others. *)
 let ghost_results (f : func) =
   match Option.bind f.contract ~f:(fun c -> c.header) with
   | Some h ->
-      List.filter_map h.hd_ret ~f:(function
-        | S.Lghost (id, t) -> Some (id, t)
-        | _ -> None)
+      let results =
+        List.filter_map h.hd_ret ~f:(function
+          | S.Lghost (id, t) -> Some (id, t)
+          | _ -> None)
+      in
+      let implicit, explicit =
+        List.partition_tf results ~f:(fun (id, _) -> implicit_result id)
+      in
+      explicit @ implicit
   | None -> []
+
+(** The names of the implicit ghost results of [f]. *)
+let implicit_results (f : func) =
+  List.filter_map (ghost_results f) ~f:(fun (id, _) ->
+      Option.some_if (implicit_result id) id.S.pid_str)
 
 (** The names that the contract of [f] gives its result and its [n] parameters, by its
     [header] if it has one, and otherwise OCaml's. *)
@@ -246,12 +261,46 @@ let declared_type_variables ~types ~parameters (f : func) =
         | Ok [] | Error _ -> None)
   |> Option.value ~default:[]
 
+(** The names that OCaml prints for the anonymous type variables of [typ] that are among
+    [parameters]: in order of occurrence, from ['a] on, skipping names [typ] uses. *)
+let printed_variable_names typ parameters =
+  let rec occurrences (seen, found) typ =
+    let id = Types.get_id typ in
+    if Set.mem seen id then (seen, found)
+    else
+      let seen = Set.add seen id in
+      match Types.get_desc typ with
+      | Tvar _ | Tunivar _ -> (seen, typ :: found)
+      | _ -> Btype.fold_type_expr occurrences (seen, found) typ
+  in
+  let variables = List.rev (snd (occurrences (Set.empty (module Int), []) typ)) in
+  let taken =
+    List.filter_map variables ~f:(fun variable ->
+        match Types.get_desc variable with Tvar name | Tunivar name -> name | _ -> None)
+  in
+  let name i =
+    let letter = String.of_char (Char.of_int_exn (Char.to_int 'a' + (i % 26))) in
+    if i < 26 then letter else letter ^ Int.to_string (i / 26)
+  in
+  let rec fresh i =
+    if List.mem taken (name i) ~equal:String.equal then fresh (i + 1) else (name i, i + 1)
+  in
+  let _, named =
+    List.fold variables ~init:(0, []) ~f:(fun (i, named) variable ->
+        match Types.get_desc variable with
+        | Tvar None | Tunivar None ->
+            let name, i = fresh i in
+            (i, (name, variable) :: named)
+        | _ -> (i, named))
+  in
+  List.rev named
+  |> List.filter ~f:(fun (_, variable) ->
+      List.exists parameters ~f:(Types.eq_type variable))
+
 (** Ghost header variables are inferred from the native signature and checked contract
     expressions, independently of the compiler's choice of variable names. *)
-let ghost_signature ?(flexible = []) ~types ~parameters (f : func) =
-  let inputs = ghost_params f in
-  let outputs = ghost_results f in
-  let declarations = inputs @ outputs in
+let infer_contract_types ?(flexible = []) ?(bound = []) ?(terms = []) ?auxiliary ~types
+    ~parameters ~declarations (f : func) =
   let header = Option.bind f.contract ~f:(fun contract -> contract.S.header) in
   let* result_name, argument_names = contract_names f header (List.length f.params) in
   let parameters_named =
@@ -262,7 +311,7 @@ let ghost_signature ?(flexible = []) ~types ~parameters (f : func) =
             @ List.map (Typedtree.pat_bound_idents_full pattern)
                 ~f:(fun (_, name, typ, _) -> (name.txt, typ)))
   in
-  let variables = (result_name, f.body.exp_type) :: parameters_named in
+  let variables = ((result_name, f.body.exp_type) :: parameters_named) @ bound in
   let known_names = List.map declarations ~f:(fun (id, _) -> id.S.pid_str) in
   let known q =
     match q with
@@ -331,6 +380,7 @@ let ghost_signature ?(flexible = []) ~types ~parameters (f : func) =
     Option.value_map f.contract ~default:[] ~f:(fun contract ->
         contract.requires @ contract.atomic_requires @ contract.ensures
         @ contract.atomic_ensures)
+    @ terms
   in
   let constraints = List.concat_map terms ~f:constraints in
   (* Witness-selected results do not constrain ghost header types. *)
@@ -361,18 +411,139 @@ let ghost_signature ?(flexible = []) ~types ~parameters (f : func) =
     |> List.map ~f:(fun name -> (name, Ctype.newvar ()))
   in
   let* declarations, variables, specialization =
-    Source.infer_ghost_bindings ~flexible f.environment ~at:f.loc ~parameters
-      ~variables:(variables @ witnesses) ~constraints declarations
+    Source.infer_ghost_bindings ~flexible ?auxiliary
+      ~names:(printed_variable_names f.scheme_type parameters)
+      f.environment ~at:f.loc ~parameters ~variables:(variables @ witnesses) ~constraints
+      declarations
   in
-  let inputs, outputs = List.split_n declarations (List.length inputs) in
-  let named = List.map ~f:(fun (id, typ) -> (id.S.pid_str, typ)) in
   let body_type = body_type_projection ~parameters f in
   let variables =
     List.map variables ~f:(fun (name, typ) -> (name, body_type typ))
     @ declared_type_variables ~types ~parameters f
     |> List.stable_dedup ~compare:(fun (left, _) (right, _) -> String.compare left right)
   in
+  Ok (declarations, variables, specialization)
+
+(** The given predicates and typed implicit parameters of [f]'s contract, as declarations
+    whose type variables its type need not name; its callback clauses' argument and result
+    names, with their types; and its terms with the given predicates applied to their own
+    arguments only. *)
+let contract_declarations (f : func) =
+  let contract = Option.value f.contract ~default:S.empty_contract in
+  let given = List.map contract.given ~f:(fun g -> g.S.given_name.pid_str) in
+  let contract =
+    if List.is_empty given then contract
+    else
+      S.map_contract
+        (S.environments_dropped ~given ~parameters:(S.callback_parameters contract))
+        contract
+  in
+  let at = f.loc in
+  let boolean = S.PTtyapp (Qid (S.mk_id ~loc:at "bool"), []) in
+  let predicates =
+    List.map contract.given ~f:(fun g ->
+        ( g.S.given_name,
+          List.fold_right g.given_params ~init:boolean ~f:(fun (_, typ) result ->
+              S.PTarrow (typ, result)) ))
+  in
+  let implicit =
+    Option.value_map contract.header ~default:[] ~f:(fun h ->
+        List.filter_map h.S.hd_implicit ~f:(fun p ->
+            Option.map p.S.implicit_type ~f:(fun typ -> (p.implicit_name, typ))))
+  in
+  let parameter_type name =
+    List.find_map f.params ~f:(fun p ->
+        match p.Typedtree.fp_kind with
+        | Tparam_pat { pat_desc = Tpat_var (id, _, _); pat_type; _ }
+          when String.equal (Ident.name id) name ->
+            Some pat_type
+        | _ -> None)
+  in
+  let clause_names (clause : S.callback) =
+    match clause.callback_contract.header with
+    | None -> []
+    | Some h -> (
+        match parameter_type h.S.hd_name.pid_str with
+        | None -> []
+        | Some typ ->
+            let rec arguments typ named = function
+              | [] -> (List.rev named, typ)
+              | arg :: rest -> (
+                  match Types.get_desc (Ctype.expand_head f.environment typ) with
+                  | Tarrow (_, argument, result, _) ->
+                      let named =
+                        match arg with
+                        | S.Lvar id -> (id.S.pid_str, argument) :: named
+                        | Lwild | Lunit _ | Lghost _ -> named
+                      in
+                      arguments result named rest
+                  | _ -> (List.rev named, typ))
+            in
+            let named, result = arguments typ [] h.hd_args in
+            let results =
+              match h.hd_ret with [ S.Lvar id ] -> [ (id.S.pid_str, result) ] | _ -> []
+            in
+            named @ results)
+  in
+  let bound = List.concat_map contract.callbacks ~f:clause_names in
+  let terms =
+    List.concat_map contract.callbacks ~f:(fun clause ->
+        clause.callback_contract.requires @ clause.callback_contract.ensures)
+  in
+  ( { f with contract = Option.map f.contract ~f:(fun _ -> contract) },
+    implicit @ predicates,
+    bound,
+    terms )
+
+(** The ghost parameters and results of [f], and the type variables that its annotations
+    name: those of its ghost declarations, typed implicit parameters and given predicates,
+    inferred from its contract where its type does not name them. *)
+let ghost_signature ?flexible ~types ~parameters (f : func) =
+  let inputs = ghost_params f in
+  let outputs = ghost_results f in
+  let stripped, declared, bound, terms = contract_declarations f in
+  let* declarations, variables, specialization =
+    infer_contract_types ?flexible ~bound ~terms ~types ~parameters
+      ~auxiliary:(List.length declared)
+      ~declarations:(inputs @ outputs @ declared)
+      stripped
+  in
+  let inputs, rest = List.split_n declarations (List.length inputs) in
+  let outputs = List.take rest (List.length outputs) in
+  let named = List.map ~f:(fun (id, typ) -> (id.S.pid_str, typ)) in
   Ok (named inputs, named outputs, variables, specialization)
+
+(** Whether [contract] has given predicates or typed implicit parameters, whose type
+    variables its function's type need not name. *)
+let names_type_variables (contract : S.contract) =
+  (not (List.is_empty contract.given))
+  || Option.exists contract.header ~f:(fun h ->
+      List.exists h.S.hd_implicit ~f:(fun p -> Option.is_some p.S.implicit_type))
+
+(** The type variables that the given predicates and typed implicit parameters of [f]'s
+    contract name. *)
+let contract_type_variables ~types ~parameters (f : func) =
+  if not (Option.exists f.contract ~f:names_type_variables) then Ok []
+  else
+    let* _, _, variables, _ = ghost_signature ~types ~parameters f in
+    Ok variables
+
+(** [contract_type_variables] of [f] over the type variables of its own type. *)
+let own_contract_type_variables ~types (f : func) =
+  if not (Option.exists f.contract ~f:names_type_variables) then Ok []
+  else
+    let* scheme =
+      Polymorphic_functions.discover
+        ~additional:
+          (List.filter_map f.params ~f:(fun parameter ->
+               match parameter.Typedtree.fp_kind with
+               | Tparam_pat pattern | Tparam_optional_default (pattern, _) ->
+                   Some pattern.pat_type))
+        ~expand:(Datatypes.expand types)
+        ~project:(Datatypes.representation_arguments types)
+        ~at:f.loc f.scheme_type
+    in
+    contract_type_variables ~types ~parameters:scheme.variables f
 
 (** The parameters of [f]: their OCaml and Raven names, unless unit, their range, and
     their declarations. A parameter that is a pattern, as [{ tail; _ }], is named as
@@ -693,22 +864,160 @@ and pattern_definitions env (f : func) =
   in
   State.fold (List.concat_map requires ~f:conjuncts) ~init:env ~f:define
 
-(** The names free in the preconditions of [f] that [env] does not bind: implicit ghost
-    parameters, as [n] in [requires own c.count n], with their Raven names, OCaml types
-    and declarations. A name owned as the value of a field has that field's type. *)
-and implicit_vars env (f : func) =
-  let requires =
-    Option.value_map f.contract ~default:[] ~f:(fun c -> c.requires @ c.atomic_requires)
+(** The named type variables an implicit parameter's annotation may use: those of [f]'s
+    procedure, its worker and its declarations. *)
+and implicit_type_variables env (f : func) =
+  let worker =
+    Option.value_map env.ctx.given.current_polymorphic ~default:[] ~f:(fun worker ->
+        List.map worker.scheme.variables ~f:(fun typ ->
+            (Polymorphic_functions.variable_name typ, typ))
+        @ worker.contract_variables)
   in
-  State.map (free_typed env requires ~at:f.loc) ~f:(fun free ->
-      List.map free ~f:(fun (x, raven, t, typ, l) ->
-          ( x,
-            raven,
-            t,
-            R.Var.make ~loc:l ~ghost:true ~implicit:true (ident ~loc:l raven) typ )))
+  source_type_variables env.ctx.given
+  @ worker
+  @ declared_type_variables ~types:env.data ~parameters:[] f
 
-(** Translates each contract channel, quantifying its postcondition-only names. *)
-let contract_postcondition_formulas env ~at posts =
+(** The names free in the preconditions of [f], and its declared implicit parameters, that
+    [env] does not bind: implicit ghost parameters, as [n] in [requires own c.count n],
+    with their Raven names, OCaml types and declarations. A name owned as the value of a
+    field has that field's type. *)
+and implicit_vars env (f : func) =
+  let open State.Syntax in
+  let passed = Callback_lifting.passed_implicits f.contract in
+  let requires, ensures =
+    Option.value_map f.contract ~default:([], []) ~f:(fun c ->
+        (c.requires @ c.atomic_requires, c.ensures @ c.atomic_ensures))
+  in
+  let declared =
+    Option.value_map
+      (Option.bind f.contract ~f:(fun c -> c.header))
+      ~default:[]
+      ~f:(fun h -> h.S.hd_implicit)
+  in
+  let used x =
+    List.exists (requires @ ensures) ~f:(fun term ->
+        List.mem (term_names term) x ~equal:String.equal)
+  in
+  (* A declared one with a type has it, whatever its uses determine. *)
+  let* annotated =
+    State.all
+      (List.filter_map declared ~f:(fun p ->
+           Option.map p.S.implicit_type ~f:(fun pty -> (p, pty))))
+      ~f:(fun (p, pty) ->
+        let x = p.S.implicit_name.pid_str in
+        let at = p.implicit_name.pid_loc in
+        let* t =
+          State.of_result
+            (Source.ocaml_type
+               ~variables:(implicit_type_variables env f)
+               ~closed:false f.environment ~at pty)
+        in
+        let* typ = State.typ env.ctx ~at t in
+        let+ raven = State.fresh x in
+        (x, raven, t, typ, loc at))
+  in
+  (* A lifted lambda takes all the implicit arguments that its closure passes. *)
+  let lambda_key = List.find f.paths ~f:Callback_lifting.is_lambda_path in
+  let lifted = Option.is_some lambda_key in
+  (* Its leading names, the caller's ghost names and the carried names it uses, have the
+     types they have at its call, which is translated before it, unless annotated. *)
+  let* leading =
+    if not lifted then State.return []
+    else
+      let+ (s : State.state) = State.get in
+      let procedure =
+        Option.bind lambda_key ~f:(Path_bindings.find env.ctx.given.functions)
+      in
+      List.find_map s.tables.closure_requests ~f:(fun request ->
+          List.find_map request.closure_lambdas ~f:(fun lambda ->
+              Option.some_if
+                (Option.exists procedure ~f:(String.equal lambda.lambda_procedure))
+                (List.filter_map lambda.lambda_carried ~f:(fun x ->
+                     Option.map
+                       (List.Assoc.find request.closure_carried x ~equal:String.equal)
+                       ~f:(fun t -> (x, t))))))
+      |> Option.value ~default:[]
+  in
+  let* carried =
+    State.all
+      (List.filter leading ~f:(fun (x, _) ->
+           not (List.exists annotated ~f:(fun (y, _, _, _, _) -> String.equal x y))))
+      ~f:(fun (x, t) ->
+        let at = f.loc in
+        let* typ = State.typ env.ctx ~at t in
+        let+ raven = State.fresh x in
+        (x, raven, t, typ, loc at))
+  in
+  let annotated = annotated @ carried in
+  let annotated =
+    if lifted then annotated else List.filter annotated ~f:(fun (x, _, _, _, _) -> used x)
+  in
+  let known =
+    List.fold annotated ~init:env ~f:(fun env (x, raven, t, _, _) ->
+        { (bind env x (Raven raven)) with var_types = (x, t) :: env.var_types })
+  in
+  let* free = free_typed known requires ~at:f.loc in
+  (* A declared implicit parameter is one also where only postconditions name it. *)
+  let* free_after = free_typed ~lenient:true known ensures ~at:f.loc in
+  let named x = List.exists free ~f:(fun (y, _, _, _, _) -> String.equal x y) in
+  let later =
+    List.filter free_after ~f:(fun (x, _, _, _, _) ->
+        (not (named x))
+        && List.exists declared ~f:(fun p -> String.equal p.S.implicit_name.pid_str x))
+  in
+  let found x =
+    named x
+    || List.exists (later @ annotated) ~f:(fun (y, _, _, _, _) -> String.equal x y)
+  in
+  let* () =
+    State.iter declared ~f:(fun p ->
+        let x = p.S.implicit_name.pid_str in
+        if lifted && found x then State.return ()
+        else if not (used x) then
+          State.modify (fun (state : State.state) ->
+              {
+                state with
+                warnings =
+                  Report.warning p.implicit_name.pid_loc
+                    (Printf.sprintf
+                       "The implicit parameter %s is not used by the contract" x)
+                  :: state.warnings;
+              })
+        else if found x then State.return ()
+        else
+          State.of_result
+            (error p.implicit_name.pid_loc
+               (Printf.sprintf
+                  "The type of the implicit parameter %s is unknown; give it, as [%s \
+                   [@implicit] : t]"
+                  x x)))
+  in
+  (* The carried value, or a lifted lambda's leading names, first, then the declared ones
+     in their order, then the others by name: callers pass a prefix of them. *)
+  let position (x, _, _, _, _) =
+    if String.equal x S.carried_name then Some (-1)
+    else
+      match List.findi leading ~f:(fun _ (y, _) -> String.equal x y) with
+      | Some (i, _) -> Some (i - List.length leading)
+      | None ->
+          List.findi declared ~f:(fun _ p -> String.equal p.S.implicit_name.pid_str x)
+          |> Option.map ~f:fst
+  in
+  free @ later @ annotated
+  |> List.sort ~compare:(fun ((x, _, _, _, _) as a) ((y, _, _, _, _) as b) ->
+      match (position a, position b) with
+      | Some i, Some j -> Int.compare i j
+      | Some _, None -> -1
+      | None, Some _ -> 1
+      | None, None -> String.compare x y)
+  |> List.map ~f:(fun (x, raven, t, typ, l) ->
+      let implicit = not (List.mem passed x ~equal:String.equal) in
+      (x, raven, t, R.Var.make ~loc:l ~ghost:true ~implicit (ident ~loc:l raven) typ))
+  |> State.return
+
+(** Translates each contract channel, quantifying its postcondition-only names; with
+    [in_range], these are in their types' ranges. *)
+let contract_postcondition_formulas ?(in_range = false) env ~at posts =
   let open State.Syntax in
   let l = loc at in
   let* free = free_typed env posts ~at in
@@ -720,16 +1029,25 @@ let contract_postcondition_formulas env ~at posts =
             { (bind env x (Raven raven)) with var_types = (x, t) :: env.var_types })
       in
       let+ posts = State.all posts ~f:(Spec_terms.formula env) in
-      let conj = List.reduce_exn posts ~f:(fun a b -> R.Expr.binary ~loc:l And a b) in
+      let ranges =
+        if not in_range then []
+        else
+          List.filter_map free ~f:(fun (_, raven, t, _, var_loc) ->
+              Datatypes.admissible ~loc:var_loc env.data t
+                (R.Expr.var ~loc:var_loc (name ~loc:var_loc raven)))
+      in
+      let conj =
+        List.reduce_exn (ranges @ posts) ~f:(fun a b -> R.Expr.binary ~loc:l And a b)
+      in
       let vars =
         List.map free ~f:(fun (_, raven, _, typ, var_loc) ->
             R.Var.make ~loc:var_loc (ident ~loc:var_loc raven) typ)
       in
       [ R.Expr.exists ~loc:l vars conj ]
 
-let contract_postconditions env ~at ?atomic posts =
+let contract_postconditions ?in_range env ~at ?atomic posts =
   State.map
-    (contract_postcondition_formulas env ~at posts)
+    (contract_postcondition_formulas ?in_range env ~at posts)
     ~f:(List.map ~f:(R.Spec.make ?atomic))
 
 (** The function that contracts call for [f], defined by its body; [funcs] are the
@@ -810,6 +1128,7 @@ let func types ~shared ~ocaml_env ~preds ~funcs ~spec_funcs ~proof_support
       ~f:(Spec_terms.formula env)
   in
   let* ensures = State.all (clauses (fun c -> c.ensures)) ~f:(Spec_terms.formula env) in
+  let* decreases = Variants.decreases env (clauses (fun c -> c.variant)) in
   let domains =
     List.filter_mapi (List.zip_exn f.params formals)
       ~f:(fun position ((parameter : Typedtree.function_param), (formal_name, _, _)) ->
@@ -856,7 +1175,7 @@ let func types ~shared ~ocaml_env ~preds ~funcs ~spec_funcs ~proof_support
   R.Callable.func ~loc:l
     ~formals:(List.map formals ~f:(fun (_, _, v) -> v))
     ~returns:[ R.Var.make ~loc:l (ident ~loc:l result) result_typ ]
-    ~ensures
+    ~ensures ~decreases
     (ident ~loc:l (Option.value declaration_name ~default:f.raven_name))
     (Some body)
 
@@ -934,12 +1253,12 @@ let rec uses ctx env ~(at : Location.t) make (t : S.term) =
     are [implicit]; [result] is the contract's name for the result, if there is one; and
     the update. A step inside the update unfolds the predicates of [pres], and folds those
     of [posts] if it commits, and those of [pres] if it aborts. *)
-let atomic_update ctx env ~at ~self ~role ~result ~raising ~raised_posts implicit ~pres
-    ~posts ~past_results =
+let atomic_update ctx env ~at ~self ~role ~result ~private_result ~private_outcome
+    ~raising ~raised_posts implicit ~pres ~posts ~past_results =
   let open State.Syntax in
   let* exceptional_result =
     match (result, raising) with
-    | Some result, Some _ ->
+    | Some result, _ when private_result || Option.is_some raising ->
         let* typ =
           State.of_result
             (Report.expect ~at "The atomic operation's result type"
@@ -1009,6 +1328,10 @@ let atomic_update ctx env ~at ~self ~role ~result ~raising ~raised_posts implici
       ghost_results =
         List.concat_map past_results ~f:(fun (_, _, _, (snapshot, k)) -> [ snapshot; k ]);
       has_result = Option.is_some result;
+      private_result;
+      private_outcome;
+      placeholder =
+        Option.value exceptional_result ~default:(R.Expr.tuple ~loc:(loc at) []);
       implicit_names = List.map implicit ~f:(fun (name, _, _, _) -> name);
       open_;
       close;
@@ -1687,18 +2010,6 @@ let prepare_proc ~given ~past_structures ~proc_name (f : func) =
     ghosts;
   }
 
-(** Inspect the exact implicit signature without changing translation state or names. *)
-let procedure_implicit_names ~given ~past_structures ~proc_name f state =
-  let saved = Fresh_names.save () in
-  let preparation =
-    let open State.Syntax in
-    let+ prepared = prepare_proc ~given ~past_structures ~proc_name f in
-    List.map prepared.implicit ~f:(fun (name, _, _, _) -> name)
-  in
-  let result, _ = State.in_procedure preparation state in
-  Fresh_names.restore saved;
-  (result, state)
-
 (** A snapshot and a position witnessing each fact about an earlier state. *)
 let history_witness_facts ?(ghost = true) ctx env ~at ~requires pasts =
   let open State.Syntax in
@@ -1756,12 +2067,93 @@ let history_witnesses ctx env ~at ~requires pasts =
     (history_witness_facts ctx env ~at ~requires pasts)
     ~f:(List.map ~f:(fun (witness, fact) -> (witness, R.Spec.make fact)))
 
+(** The Raven name of the given predicate [name] of the closure module [closure]. *)
+let given_predicate_name ~closure name = closure ^ ".given_" ^ name
+
+(** The type of the executing thread, which given predicates take after the carried value.
+*)
+let execution_environment (given : inputs) ~at =
+  Result.map (Source.ghost_type given.env ~at) ~f:List.return
+
+(** Adds the given predicates of [contract], or else of its worker, as a lambda lifted
+    into the worker has them, read in [environment]: members of the worker's closure
+    module, which take the callback environments and the carried value before their
+    declared parameters. *)
+let with_contract_given_predicates ?(variables = []) (given : inputs)
+    (contract : S.contract option) ~environment =
+  let declarations (worker : Polymorphic_functions.t) =
+    match contract with
+    | Some { S.given = _ :: _ as declarations; _ } -> declarations
+    | Some _ | None -> worker.given_predicates
+  in
+  match given.current_polymorphic with
+  | Some worker
+    when (not (List.is_empty worker.callbacks))
+         && not (List.is_empty (declarations worker)) ->
+      let named =
+        List.map worker.scheme.variables ~f:(fun typ ->
+            (Polymorphic_functions.variable_name typ, typ))
+      in
+      let variables = named @ worker.contract_variables @ variables in
+      let closure = worker.name ^ ".C" in
+      let* execution = execution_environment given ~at:worker.loc in
+      let environments =
+        List.map worker.callbacks ~f:(fun callback -> callback.callback_type)
+        @ [ worker.carried ] @ execution
+      in
+      let predicate (declaration : S.given) =
+        Result.map
+          (Result.all
+             (List.map declaration.given_params ~f:(fun (_, typ) ->
+                  Source.ocaml_type ~variables ~closed:false environment
+                    ~at:declaration.given_loc typ)))
+          ~f:(fun parameters ->
+            ( declaration.given_name.pid_str,
+              ( given_predicate_name ~closure declaration.given_name.pid_str,
+                environments @ parameters ) ))
+      in
+      Result.map
+        (Result.all (List.map (declarations worker) ~f:predicate))
+        ~f:(fun preds -> { given with preds = preds @ given.preds })
+  | _ -> Ok given
+
+(** Adds the given predicates of [f]'s contract, as [with_contract_given_predicates]. *)
+let with_given_predicates (given : inputs) (f : func) =
+  with_contract_given_predicates given f.contract ~environment:f.environment
+    ~variables:(declared_type_variables ~types:given.types ~parameters:[] f)
+
+(** Inspect the exact implicit signature without changing translation state or names. *)
+let procedure_implicit_names ~given ~past_structures ~proc_name f state =
+  let saved = Fresh_names.save () in
+  let preparation =
+    let open State.Syntax in
+    let* given = State.of_result (with_given_predicates given f) in
+    let+ prepared = prepare_proc ~given ~past_structures ~proc_name f in
+    List.map prepared.implicit ~f:(fun (name, _, _, _) -> name)
+  in
+  let result, _ = State.in_procedure preparation state in
+  Fresh_names.restore saved;
+  (result, state)
+
+(** Implicit ghost results are the procedure's last returns, which a call leaves for Raven
+    to bind. *)
+let implicit_results_last ~at f ~past_returns ~outcome_returns =
+  if
+    List.is_empty (implicit_results f)
+    || (List.is_empty past_returns && List.is_empty outcome_returns)
+  then State.return ()
+  else
+    State.of_result
+      (unsupported at
+         "An implicit ghost result of a function that raises or keeps a history")
+
 (** The procedure of [f], with its verified contract and atomic update. *)
 let proc ~given ~past_structures ~proc_name ~pure ?declaration_name ?pure_name (f : func)
     : R.Callable.t State.t =
   State.in_procedure
   @@
   let open State.Syntax in
+  let* given = State.of_result (with_given_predicates given f) in
   let* execution_ctx, execution =
     Execution_context.prepare_boundary { given; au = None } ~at:f.loc f.contract
   in
@@ -1854,9 +2246,11 @@ let proc ~given ~past_structures ~proc_name ~pure ?declaration_name ?pure_name (
   in
   let* () = State.modify_carried (fun c -> { c with ghost_returns }) in
   let* ghost_return_vars =
-    State.all ghost_returns ~f:(fun (_, raven, t) ->
+    State.all ghost_returns ~f:(fun (x, raven, t) ->
         let+ typ = State.typ ctx ~at:f.loc t in
-        R.Var.make ~loc:l ~ghost:true (ident ~loc:l raven) typ)
+        R.Var.make ~loc:l ~ghost:true
+          ~implicit:(List.mem (implicit_results f) x ~equal:String.equal)
+          (ident ~loc:l raven) typ)
   in
   let* ghost_formals =
     State.all ghosts ~f:(fun (_, raven, t) ->
@@ -1909,7 +2303,39 @@ let proc ~given ~past_structures ~proc_name ~pure ?declaration_name ?pure_name (
   let native_result_type =
     if modes.result then Predef.type_option f.body.exp_type else f.body.exp_type
   in
-  let in_range = List.filter_map formals ~f:(fun (_, range, _) -> range) in
+  let values = Callback_lifting.value_implicits f.contract in
+  let* () =
+    State.iter implicit_decls ~f:(fun (x, _, t, _) ->
+        if List.mem values x ~equal:String.equal then State.note_domain ctx.given.types t
+        else State.return ())
+  in
+  (* A ghost parameter of an abstract type is a value of it, as a runtime one; other
+     ghosts, such as integers, stay mathematical. *)
+  let abstract_ghosts =
+    List.filter ghosts ~f:(fun (_, _, t) ->
+        Option.is_some (Datatypes.abstract_value_constraint ctx.given.types t))
+  in
+  let* () =
+    State.iter abstract_ghosts ~f:(fun (_, _, t) -> State.note_domain ctx.given.types t)
+  in
+  let ghost_in_range =
+    List.filter_map abstract_ghosts ~f:(fun (_, raven, t) ->
+        Option.map
+          (Datatypes.admissible ~loc:l ctx.given.types t
+             (R.Expr.var ~loc:l (name ~loc:l raven)))
+          ~f:R.Spec.make)
+  in
+  let in_range =
+    List.filter_map formals ~f:(fun (_, range, _) -> range)
+    @ ghost_in_range
+    @ List.filter_map implicit_decls ~f:(fun (x, raven, t, _) ->
+        if not (List.mem values x ~equal:String.equal) then None
+        else
+          Option.map
+            (Datatypes.admissible ~loc:l ctx.given.types t
+               (R.Expr.var ~loc:l (name ~loc:l raven)))
+            ~f:R.Spec.make)
+  in
   let* () =
     State.note_domain ctx.given.types
       (Datatypes.result_type ctx.given.types native_result_type)
@@ -1952,6 +2378,7 @@ let proc ~given ~past_structures ~proc_name ~pure ?declaration_name ?pure_name (
   in
   let past_formals = List.concat_map past_params ~f:(fun ((_, _, _, d, _), _) -> d) in
   let past_returns = List.concat_map past_results ~f:(fun ((_, _, _, d, _), _) -> d) in
+  let* () = implicit_results_last ~at:f.loc f ~past_returns ~outcome_returns in
   let* () =
     Atomic_proofs.modify_path (fun path ->
         {
@@ -2073,23 +2500,44 @@ let proc ~given ~past_structures ~proc_name ~pure ?declaration_name ?pure_name (
   let atomic_posts =
     Option.value_map f.contract ~default:[] ~f:(fun c -> c.atomic_ensures)
   in
+  let atomic_raised =
+    Option.value_map f.contract ~default:[] ~f:(fun c -> c.atomic_raises)
+  in
+  (* A result that the atomic contract leaves to the ordinary postconditions is private:
+     the function commits without it, and computes it afterwards. So is its outcome if no
+     atomic raises clause decides it: its atomic postconditions then hold however it
+     leaves. *)
+  let private_result =
+    atomic
+    && (not (List.is_empty returns))
+    && not
+         (List.exists
+            (atomic_posts @ List.map atomic_raised ~f:snd)
+            ~f:(fun t -> List.mem (term_names t) result_name ~equal:String.equal))
+  in
+  let private_outcome = private_result && List.is_empty atomic_raised in
   let* atomic_ensures =
     match raising with
     | None -> postconditions ~atomic:true atomic_posts
-    | Some _ ->
+    | Some _ when private_outcome -> postconditions ~atomic:true atomic_posts
+    | Some (set, _) ->
         (* As the postconditions: when it returns, and when it raises, what its atomic
-           raises clauses say. *)
+           raises clauses say, and with those, that it raises none but its exceptions: its
+           outcome is committed with the update. *)
         let* normal =
           postconditions ~atomic:true (List.map atomic_posts ~f:Exceptions.on_return)
         in
         let+ exceptional =
           postconditions ~atomic:true
             (Exceptions.raises_postconditions ~only:false ctx.given.types ~at:f.loc
-               (List.map
-                  (Option.value_map f.contract ~default:[] ~f:(fun c -> c.atomic_raises))
-                  ~f:(fun (p, t) -> (p, Some t)))
+               (List.map atomic_raised ~f:(fun (p, t) -> (p, Some t)))
                (State.Raises [])
-            @ if atomic then witness_raises_terms else [])
+            @
+            if atomic then
+              (if List.is_empty atomic_raised then []
+               else Exceptions.raises_postconditions ctx.given.types ~at:f.loc [] set)
+              @ witness_raises_terms
+            else [])
         in
         normal @ exceptional
   in
@@ -2099,10 +2547,15 @@ let proc ~given ~past_structures ~proc_name ~pure ?declaration_name ?pure_name (
         atomic_update ctx env ~at:f.loc ~self:proc_name
           ~role:(Option.value f.role ~default:f.id)
           ~result:(Option.some_if (not (List.is_empty returns)) result_name)
-          ~raising:(Option.map raising ~f:snd)
+          ~private_result ~private_outcome ~raising:(Option.map raising ~f:snd)
           ~raised_posts:
             (Option.value_map f.contract ~default:[] ~f:(fun c -> c.atomic_raises))
-          implicit_decls ~pres:atomic_pres ~posts:atomic_posts
+          (List.filter implicit_decls ~f:(fun (x, _, _, _) ->
+               not
+                 (List.mem
+                    (Callback_lifting.passed_implicits f.contract)
+                    x ~equal:String.equal)))
+          ~pres:atomic_pres ~posts:atomic_posts
           ~past_results:
             (List.map past_results ~f:(fun ((p, st, _, d, w), _) -> (p, st, d, w)))
       in
@@ -2110,10 +2563,14 @@ let proc ~given ~past_structures ~proc_name ~pure ?declaration_name ?pure_name (
     else State.return ([], None)
   in
   let ctx = { ctx with au } in
-  let* () =
+  (* A pure function's variant shows that it terminates, as its function needs. *)
+  let* decreases =
     match Option.value_map f.contract ~default:[] ~f:(fun c -> c.variant) with
-    | [] -> State.return ()
-    | v :: _ -> State.of_result (unsupported v.term_loc "A variant")
+    | [] -> State.return []
+    | v :: _ when not pure ->
+        State.of_result
+          (unsupported v.term_loc "A variant of a function that is not pure")
+    | variant -> Variants.decreases env variant
   in
   (* The value of a pure function's function. *)
   let defined =
@@ -2218,18 +2675,78 @@ let proc ~given ~past_structures ~proc_name ~pure ?declaration_name ?pure_name (
   in
   let* explicit_opens = contract_opens env f.contract in
   let* opens = State.of_result (merge_opens ~at:f.loc explicit_opens attribute_opens) in
+  (* A worker opens what the procedures of its closure module do. *)
+  let opens =
+    Option.value_map given.current_polymorphic ~default:opens ~f:(fun worker ->
+        let var raven = R.Expr.var ~loc:l (name ~loc:l raven) in
+        let carried =
+          List.filter_map implicit_decls ~f:(fun (x, raven, _, _) ->
+              Option.some_if (String.equal x S.carried_name) (var raven))
+        in
+        (* A lambda lifted into the worker has the callbacks it captures by name. *)
+        let formal (callback : Polymorphic_functions.callback) =
+          if Ident.same worker.id f.id then List.nth formals callback.callback_position
+          else
+            List.find formals ~f:(function
+              | Some (x, _), _, _ ->
+                  List.mem f.captured callback.callback_parameter ~equal:Ident.same
+                  && String.equal x (Ident.name callback.callback_parameter)
+              | None, _, _ -> false)
+        in
+        add_opens ~l opens
+          (List.filter_map worker.callbacks ~f:(fun callback ->
+               match formal callback with
+               | Some (Some (_, raven), _, _) ->
+                   Some
+                     ( qualified_name ~loc:l
+                         (Polymorphic_functions.callback_mask worker callback),
+                       (var raven :: carried) @ List.take execution.arguments 1 )
+               | _ -> None)))
+  in
+  (* A worker requires its tied implicit parameters, or the variables a lifted lambda
+     captures for them, to agree with its closures. *)
+  let requires =
+    match given.current_polymorphic with
+    | Some worker when Ident.same worker.id f.id ->
+        let var raven = R.Expr.var ~loc:l (name ~loc:l raven) in
+        requires
+        @ List.concat_map worker.callbacks ~f:(fun callback ->
+            match List.nth formals callback.callback_position with
+            | Some (Some (_, environment), _, _) ->
+                List.filter_map
+                  (Callback_lifting.tied_implicits callback.callback_contract)
+                  ~f:(fun (x, _) ->
+                    let captured =
+                      List.find_map formals ~f:(function
+                        | Some (y, raven), _, _ when String.equal x y -> Some raven
+                        | _ -> None)
+                    in
+                    List.find_map implicit_decls ~f:(fun (y, raven, _, _) ->
+                        Option.some_if (String.equal x y) raven)
+                    |> Option.first_some captured
+                    |> Option.map ~f:(fun raven ->
+                        tie ~loc:l
+                          ~member:
+                            (Polymorphic_functions.closure_member worker
+                               (Polymorphic_functions.tie_member callback x))
+                          (var environment) (var raven)))
+            | _ -> [])
+    | Some _ | None -> requires
+  in
   if f.trusted then begin
     (* Its contract, assumed: the body is not translated. *)
     let* () =
-      State.modify (fun (state : State.state) ->
-          {
-            state with
-            warnings =
-              Report.warning f.loc
-                (Printf.sprintf "%s is trusted: its contract is assumed, not verified"
-                   (Ident.name f.id))
-              :: state.warnings;
-          })
+      if f.stub then State.return ()
+      else
+        State.modify (fun (state : State.state) ->
+            {
+              state with
+              warnings =
+                Report.warning f.loc
+                  (Printf.sprintf "%s is trusted: its contract is assumed, not verified"
+                     (Ident.name f.id))
+                :: state.warnings;
+            })
     in
     State.return
       (R.Callable.proc ~loc:l
@@ -2248,6 +2765,11 @@ let proc ~given ~past_structures ~proc_name ~pure ?declaration_name ?pure_name (
         Some (Prelude.unspecified_value ~loc:l typ)
       else State.return None
     in
+    let* exceptional_ghosts =
+      State.all ghost_returns ~f:(fun (_, _, t) ->
+          let+ typ = State.typ ctx ~at:f.loc t in
+          Prelude.unspecified_value ~loc:l typ)
+    in
     let* () =
       State.modify_carried (fun c ->
           {
@@ -2256,10 +2778,7 @@ let proc ~given ~past_structures ~proc_name ~pure ?declaration_name ?pure_name (
               Option.map raising ~f:(fun (allowed, _) ->
                   let raises_terms = raises_terms allowed in
                   {
-                    State.results =
-                      Option.to_list exceptional_result
-                      @ List.map ghost_returns ~f:(fun (_, raven, _) ->
-                          R.Expr.var ~loc:l (name ~loc:l raven));
+                    State.results = Option.to_list exceptional_result @ exceptional_ghosts;
                     allowed;
                     raises_terms;
                   });
@@ -2404,7 +2923,7 @@ let proc ~given ~past_structures ~proc_name ~pure ?declaration_name ?pure_name (
       ~atomic:(Callable_contract.physically_atomic f.contract)
       ?opens ~formals:all_formals
       ~returns:(returns @ ghost_return_vars @ past_returns @ outcome_returns)
-      ~requires ~ensures
+      ~requires ~ensures ~decreases
       (ident ~loc:l (Option.value declaration_name ~default:proc_name))
       (Some body)
 
@@ -2546,6 +3065,10 @@ let inherit_contracts (funcs : func list) =
                 Option.value_map contract.header ~default:[ S.Lwild ] ~f:(fun h ->
                     h.hd_ret);
               hd_args = wrapper_names @ own_names;
+              hd_implicit =
+                Option.value_map contract.header ~default:[] ~f:(fun h -> h.hd_implicit);
+              hd_arg_types = [];
+              hd_ret_type = None;
             }
           in
           {
@@ -2560,10 +3083,17 @@ let argument_value_type t =
   match Types.get_desc t with Tpoly _ -> Btype.tpoly_get_mono_opt t | _ -> Some t
 
 (** The parameters and body of the function [e]: as written, or, for
-    [function p1 -> e1 | ...], with its last parameter and a match on it. *)
-let function_parts (e : Typedtree.expression) =
+    [function p1 -> e1 | ...], with its last parameter and a match on it. A body that is
+    itself a function, as in [let f x : t = fun y -> e], adds its parameters. *)
+let rec function_parts (e : Typedtree.expression) =
   match e.exp_desc with
-  | Texp_function (params, Tfunction_body body) -> Some (params, body)
+  | Texp_function (params, Tfunction_body body) ->
+      begin match body.exp_desc with
+      | Texp_function _ ->
+          Option.map (function_parts body) ~f:(fun (staged, body) ->
+              (params @ staged, body))
+      | _ -> Some (params, body)
+      end
   | Texp_function (params, Tfunction_cases { cases; partial; param; loc; _ }) -> begin
       (* The type of the last parameter, and the result's, after the others. *)
       let rec after n (t : Types.type_expr) =
@@ -2635,6 +3165,143 @@ let function_parts (e : Typedtree.expression) =
     end
   | _ -> None
 
+(** The number of parameters of each function [structure] defines, by its identifier,
+    counting those of a body that is itself a function. *)
+let function_arities (structure : Typedtree.structure) =
+  let arities = ref [] in
+  let value_binding iterator (binding : Typedtree.value_binding) =
+    (match (binding.vb_pat.pat_desc, function_parts binding.vb_expr) with
+    | Tpat_var (id, _, _), Some (params, _) ->
+        arities := (id, List.length params) :: !arities
+    | _ -> ());
+    Tast_iterator.default_iterator.value_binding iterator binding
+  in
+  let iterator = { Tast_iterator.default_iterator with value_binding } in
+  iterator.structure iterator structure;
+  !arities
+
+(** [structure] with each partial application of a function it defines that a [let] binds,
+    as [let g = f a in body], written out at its uses: [g b] as [f a b], and [g] alone as
+    [f a]. Arguments other than variables and constants are bound first, so they are
+    evaluated once, where the partial application evaluates them. *)
+let without_partial_bindings (structure : Typedtree.structure) =
+  let arities = function_arities structure in
+  let arity = function
+    | Path.Pident id -> List.Assoc.find arities id ~equal:Ident.same
+    | _ -> None
+  in
+  let partial (e : Typedtree.expression) =
+    match e.exp_desc with
+    | Texp_apply (({ exp_desc = Texp_ident (path, _, _); _ } as callee), args)
+      when List.for_all args ~f:(function
+             | Asttypes.Nolabel, Typedtree.Arg _ -> true
+             | _ -> false) ->
+        Option.bind (arity path) ~f:(fun n ->
+            Option.some_if (List.length args < n) (callee, args))
+    | _ -> None
+  in
+  let simple (e : Typedtree.expression) =
+    match e.exp_desc with Texp_ident _ | Texp_constant _ -> true | _ -> false
+  in
+  (* [value] bound to a fresh variable, and that variable. *)
+  let bind (value : Typedtree.expression) =
+    let id = Ident.create_local "caravan_argument" in
+    let loc = value.exp_loc in
+    let name = Location.mkloc (Ident.name id) loc in
+    let uid = Shape.Uid.internal_not_actually_unique in
+    let pattern : Typedtree.pattern =
+      {
+        pat_desc = Tpat_var (id, name, uid);
+        pat_loc = loc;
+        pat_extra = [];
+        pat_type = value.exp_type;
+        pat_env = value.exp_env;
+        pat_attributes = [];
+      }
+    in
+    let binding : Typedtree.value_binding =
+      {
+        vb_pat = pattern;
+        vb_expr = value;
+        vb_rec_kind = Dynamic;
+        vb_attributes = [];
+        vb_loc = loc;
+      }
+    in
+    let variable : Typedtree.expression =
+      {
+        value with
+        exp_desc =
+          Texp_ident
+            ( Pident id,
+              Location.mkloc (Longident.Lident (Ident.name id)) loc,
+              {
+                val_type = value.exp_type;
+                val_kind = Val_reg;
+                val_loc = loc;
+                val_attributes = [];
+                val_uid = uid;
+              } );
+        exp_extra = [];
+      }
+    in
+    (binding, variable)
+  in
+  let expr (mapper : Tast_mapper.mapper) (e : Typedtree.expression) =
+    let e = Tast_mapper.default.expr mapper e in
+    match e.exp_desc with
+    | Texp_let
+        ( Nonrecursive,
+          [ { vb_pat = { pat_desc = Tpat_var (g, _, _); _ }; vb_expr; _ } ],
+          body ) ->
+        begin match partial vb_expr with
+        | None -> e
+        | Some (callee, args) ->
+            let bound =
+              List.map args ~f:(function
+                | label, Typedtree.Arg value when not (simple value) ->
+                    let binding, variable = bind value in
+                    (Some binding, (label, Typedtree.Arg variable))
+                | arg -> (None, arg))
+            in
+            let captured = List.map bound ~f:snd in
+            let use (mapper : Tast_mapper.mapper) (u : Typedtree.expression) =
+              match u.exp_desc with
+              | Texp_apply ({ exp_desc = Texp_ident (Pident id, _, _); _ }, more)
+                when Ident.same id g ->
+                  let more =
+                    List.map more ~f:(fun (label, arg) ->
+                        (label, Typedtree.map_apply_arg (mapper.expr mapper) arg))
+                  in
+                  { u with exp_desc = Texp_apply (callee, captured @ more) }
+              | Texp_ident (Pident id, _, _) when Ident.same id g ->
+                  { u with exp_desc = Texp_apply (callee, captured) }
+              | _ -> Tast_mapper.default.expr mapper u
+            in
+            let substitute = { Tast_mapper.default with expr = use } in
+            let body = substitute.expr substitute body in
+            List.fold_right bound ~init:body
+              ~f:(fun (binding, _) (body : Typedtree.expression) ->
+                match binding with
+                | None -> body
+                | Some binding ->
+                    { body with exp_desc = Texp_let (Nonrecursive, [ binding ], body) })
+        end
+    | _ -> e
+  in
+  let mapper = { Tast_mapper.default with expr } in
+  mapper.structure mapper structure
+
+(** Whether [label] is the one field of an unboxed record of a function. *)
+let function_wrapper_label (label : Data_types.label_description) =
+  match (label.lbl_repres, label.lbl_all) with
+  | Record_unboxed _, [| _ |] -> (
+      match Types.get_desc label.lbl_arg with
+      | Tarrow _ -> true
+      | Tpoly (t, _) -> ( match Types.get_desc t with Tarrow _ -> true | _ -> false)
+      | _ -> false)
+  | _ -> false
+
 (** [structure] with the applications by [@@] and [|>] written out, as [f x] for [f @@ x]
     and [x |> f]. *)
 let without_application_operators (structure : Typedtree.structure) =
@@ -2645,6 +3312,7 @@ let without_application_operators (structure : Typedtree.structure) =
       | Texp_apply (g, args) -> Typedtree.Texp_apply (g, args @ [ (Nolabel, Arg x) ])
       | _ -> Texp_apply (f, [ (Nolabel, Arg x) ])
     in
+    let complete = List.for_all ~f:(function _, Typedtree.Arg _ -> true | _ -> false) in
     match e.exp_desc with
     | Texp_apply
         ({ exp_desc = Texp_ident (p, _, _); _ }, [ (Nolabel, Arg a); (Nolabel, Arg b) ])
@@ -2654,6 +3322,16 @@ let without_application_operators (structure : Typedtree.structure) =
         | Some "|>" -> { e with exp_desc = apply b a }
         | _ -> e
         end
+    (* The compiler writes [f ~l:x @@ y] as [(f ~l:x) y]. *)
+    | Texp_apply ({ exp_desc = Texp_apply (f, inner); _ }, outer)
+      when complete inner && complete outer ->
+        { e with exp_desc = Texp_apply (f, inner @ outer) }
+    (* An unboxed record of one function is that function, as Kcas's [{ tx = f }]. *)
+    | Texp_record
+        { fields = [| (label, Overridden (_, f)) |]; extended_expression = None; _ }
+      when function_wrapper_label label ->
+        f
+    | Texp_field (r, _, label) when function_wrapper_label label -> r
     | _ -> e
   in
   let mapper = { Tast_mapper.default with expr } in
@@ -2688,7 +3366,14 @@ let library_contracts (library : Library_modules.t) =
           contract_after ~scope:site.scope site.annotations ~item_loc:site.item_loc
             ~next:site.next
         in
-        Ok (Option.map contract ~f:(fun contract -> (name, (contract, site.item_loc)))))
+        let argument_types =
+          Callback_lifting.arrow_arguments value.declaration.val_desc.ctyp_type
+        in
+        Ok
+          (Option.map contract ~f:(fun contract ->
+               ( name,
+                 (Callback_lifting.with_agreements ~argument_types contract, site.item_loc)
+               ))))
   in
   Ok (List.filter_opt contracts)
 

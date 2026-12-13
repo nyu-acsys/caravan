@@ -136,10 +136,7 @@ let members ~loc ~implementation =
       )
       (reveal_current
       @ (if with_prior then
-           [
-             R.Stmt.unfold ~loc (local ~loc "visibility_seen") [ owner; prior ];
-             R.Stmt.assert_ ~loc (R.Spec.make (R.Expr.binary ~loc Subseteq prior view));
-           ]
+           [ R.Stmt.assert_ ~loc (R.Spec.make (R.Expr.binary ~loc Subseteq prior view)) ]
          else [])
       @ [
           R.Stmt.call ~loc
@@ -154,13 +151,7 @@ let members ~loc ~implementation =
             ~witnesses:[ (ident ~loc "view", current) ]
             (local ~loc "visibility_context")
             [ owner ];
-          R.Stmt.fold ~loc (local ~loc "visibility_seen") [ owner; incoming ];
-          R.Stmt.fold ~loc (local ~loc "visibility_seen") [ owner; current ];
-        ]
-      @
-      if with_prior then
-        [ R.Stmt.fold ~loc (local ~loc "visibility_seen") [ owner; prior ] ]
-      else [])
+        ])
   in
   let source = variable ~loc "source" in
   let target = variable ~loc "target" in
@@ -220,10 +211,8 @@ let members ~loc ~implementation =
         (handoff_locals
         @ [
             open_handoff;
-            R.Stmt.unfold ~loc (local ~loc "visibility_seen") [ source; lower ];
             R.Stmt.assert_ ~loc
               (R.Spec.make (R.Expr.binary ~loc Subseteq lower source_view));
-            R.Stmt.fold ~loc (local ~loc "visibility_seen") [ target; lower ];
             close_handoff;
           ]);
       lemma "visibility_end_handoff"
@@ -263,7 +252,6 @@ let members ~loc ~implementation =
             ~witnesses:[ (ident ~loc "target_view", view) ]
             (local ~loc "visibility_context")
             [ target ];
-          R.Stmt.unfold ~loc (local ~loc "visibility_seen") [ target; source_view ];
           R.Stmt.assert_ ~loc (R.Spec.make subset);
           close_handoff;
         ])
@@ -274,40 +262,25 @@ let members ~loc ~implementation =
       (R.Expr.exists ~loc
          [ R.Var.make ~loc (ident ~loc "view") (view_type ~loc) ]
          (own "full" view));
-    predicate "visibility_seen"
-      [ reference "owner"; view_parameter "lower" ]
-      (own "frag" lower);
     lemma "visibility_snapshot"
       [ reference "owner" ]
       [ view_parameter "current" ]
       [ context ]
       [ context; seen current ]
       (reveal_current
-      @ [
-          R.Stmt.assign ~loc [ current ] (R.Stmt.expr_rhs view);
-          fold_current;
-          R.Stmt.fold ~loc (local ~loc "visibility_seen") [ owner; current ];
-        ]);
+      @ [ R.Stmt.assign ~loc [ current ] (R.Stmt.expr_rhs view); fold_current ]);
     lemma "visibility_duplicate"
       [ reference "owner"; view_parameter "lower" ]
       []
       [ seen lower ]
       [ conjunction (seen lower) (seen lower) ]
-      [
-        R.Stmt.unfold ~loc (local ~loc "visibility_seen") [ owner; lower ];
-        R.Stmt.fold ~loc (local ~loc "visibility_seen") [ owner; lower ];
-        R.Stmt.fold ~loc (local ~loc "visibility_seen") [ owner; lower ];
-      ];
+      [];
     lemma "visibility_weaken"
       [ reference "owner"; view_parameter "current"; view_parameter "lower" ]
       []
       [ seen current; R.Expr.binary ~loc Subseteq lower current ]
       [ seen current; seen lower ]
-      [
-        R.Stmt.unfold ~loc (local ~loc "visibility_seen") [ owner; current ];
-        R.Stmt.fold ~loc (local ~loc "visibility_seen") [ owner; current ];
-        R.Stmt.fold ~loc (local ~loc "visibility_seen") [ owner; lower ];
-      ];
+      [];
     lemma "visibility_union"
       [ reference "owner"; view_parameter "left"; view_parameter "right" ]
       [ view_parameter "combined" ]
@@ -320,23 +293,10 @@ let members ~loc ~implementation =
           (R.Expr.binary ~loc Union (variable ~loc "left") (variable ~loc "right"));
       ]
       [
-        R.Stmt.call ~loc
-          (R.Expr.call ~loc
-             (local ~loc "visibility_duplicate")
-             [ owner; variable ~loc "left" ]);
-        R.Stmt.call ~loc
-          (R.Expr.call ~loc
-             (local ~loc "visibility_duplicate")
-             [ owner; variable ~loc "right" ]);
-        R.Stmt.unfold ~loc (local ~loc "visibility_seen") [ owner; variable ~loc "left" ];
-        R.Stmt.unfold ~loc (local ~loc "visibility_seen") [ owner; variable ~loc "right" ];
         R.Stmt.assign ~loc
           [ variable ~loc "combined" ]
           (R.Stmt.expr_rhs
              (R.Expr.binary ~loc Union (variable ~loc "left") (variable ~loc "right")));
-        R.Stmt.fold ~loc
-          (local ~loc "visibility_seen")
-          [ owner; variable ~loc "combined" ];
       ];
     lemma "visibility_reconcile"
       [ reference "owner"; view_parameter "lower" ]
@@ -345,12 +305,9 @@ let members ~loc ~implementation =
       [ context; seen lower; seen current; R.Expr.binary ~loc Subseteq lower current ]
       (reveal_current
       @ [
-          R.Stmt.unfold ~loc (local ~loc "visibility_seen") [ owner; lower ];
           R.Stmt.assert_ ~loc (R.Spec.make (R.Expr.binary ~loc Subseteq lower view));
           R.Stmt.assign ~loc [ current ] (R.Stmt.expr_rhs view);
           fold_current;
-          R.Stmt.fold ~loc (local ~loc "visibility_seen") [ owner; lower ];
-          R.Stmt.fold ~loc (local ~loc "visibility_seen") [ owner; current ];
         ]);
   ]
   @ handoff_members
@@ -383,9 +340,7 @@ let members ~loc ~implementation =
     ]
   else []
 
-let interface_members ~loc () = members ~loc ~implementation:false
-
-let implementation_members ~loc () =
+let interface_members ~loc () =
   let library text = R.Name.make ~loc ~path:[ "Library" ] text in
   [
     R.Member.instance ~loc
@@ -399,5 +354,22 @@ let implementation_members ~loc () =
     R.Member.field ~loc ~ghost:true
       (ident ~loc "visibility_frontier")
       (R.Type.named ~loc (local ~loc "VisibilityAuthority") []);
+    R.Member.callable
+      (R.Callable.func ~loc ~kind:Pred ~inline:true
+         ~formals:
+           [
+             R.Var.make ~loc ~ghost:true (ident ~loc "owner") (R.Type.ref ~loc);
+             R.Var.make ~loc ~ghost:true (ident ~loc "lower") (view_type ~loc);
+           ]
+         (ident ~loc "visibility_seen")
+         (Some
+            (R.Expr.own ~loc
+               [
+                 R.Expr.field ~loc (variable ~loc "owner")
+                   (local ~loc "visibility_frontier");
+                 chunk ~loc "frag" (variable ~loc "lower");
+               ])));
   ]
-  @ members ~loc ~implementation:true
+  @ members ~loc ~implementation:false
+
+let implementation_members ~loc () = members ~loc ~implementation:true

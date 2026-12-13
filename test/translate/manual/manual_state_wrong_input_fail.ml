@@ -1,12 +1,12 @@
 let read (cell : int Atomic.t) =
   let _ =
     Atomic.get cell
-    (*@ Ghost.State.scope (fun step () ->
+    (*@ Ghost.Carry.scope (fun step () ->
       let result = step () in
       (result, result)) *)
   in
   Atomic.get cell
-(*@ Ghost.State.scope (fun step (saved : bool) ->
+(*@ Ghost.Carry.scope (fun step (saved : bool) ->
     let result = step () in
     (result, saved)) *)
 (*@ manual *)

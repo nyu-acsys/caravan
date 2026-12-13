@@ -14,3 +14,15 @@ The tutorial contracts and both proof modes are checked with their companions.
 
   $ caravan --shh ghost_scopes.ml
   Verification successful.
+
+The higher-order chapter's tally, with exceptions and the standard library, and its
+bounded variant.
+
+  $ caravan --shh tally.ml
+  Verification successful.
+
+  $ caravan --shh tally_stop.ml
+  Verification successful.
+
+  $ caravan --shh bounded_tally.ml
+  Verification successful.

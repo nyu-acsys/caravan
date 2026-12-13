@@ -1,0 +1,26 @@
+module type INV = sig
+  type key
+  predicate inv (k : key) (x : int)
+end
+
+module Spec (I : INV) = struct
+  predicate cell (c : t) (k : I.key) = exists v : int. own c.value v && I.inv k v
+  proof r = make v [k : I.key]
+    requires I.inv k v
+    ensures cell r k = on return fold cell r k
+  proof set c v [k : I.key]
+    requires cell c k && I.inv k v
+    ensures cell c k =
+    at (c.value <- v) (fun step -> unfold cell c k; let r = step () in fold cell c k; r)
+end
+
+module Positive = struct
+  type key = int
+  predicate inv (k : key) (x : int) = k <= x
+end
+
+module P = Spec (Positive)
+
+proof client () ensures (true) =
+  at (make 0) (fun step -> fold Positive.inv 0 0; let r = step 0 in r);
+  at (set c 5) (fun step -> fold Positive.inv 0 5; let r = step 0 in r)
