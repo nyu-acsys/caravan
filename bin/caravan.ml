@@ -75,6 +75,29 @@ let smt_timeout =
     & opt int Raven_api.default_options.smt_timeout
     & info [ "smt-timeout" ] ~docv:"MS" ~doc)
 
+let backend =
+  let doc =
+    "Verify by verification condition generation (vcg) or by symbolic execution \
+     (symbolic), as Raven's option of the same name."
+  in
+  Arg.(
+    value
+    & opt (enum [ ("vcg", `Vcg); ("symbolic", `Symbolic) ]) `Vcg
+    & info [ "backend" ] ~docv:"BACKEND" ~doc)
+
+let symbolic_joins =
+  let doc = "With --backend=symbolic, join paths, as Raven's option of the same name." in
+  Arg.(value & flag & info [ "symbolic-joins" ] ~doc)
+
+let options =
+  let make smt_timeout backend joins : Raven_api.options =
+    let backend : Raven_api.backend =
+      match backend with `Vcg -> Vcg | `Symbolic -> Symbolic { joins }
+    in
+    { Raven_api.default_options with smt_timeout; backend }
+  in
+  Term.(const make $ smt_timeout $ backend $ symbolic_joins)
+
 let cache_dir =
   let doc = "Reuse successful verification results from the cache in $(docv)." in
   Arg.(value & opt (some string) None & info [ "cache-dir" ] ~docv:"DIR" ~doc)
@@ -121,8 +144,8 @@ let print text =
   Protocol.app (fun m -> m "%s" text)
 
 let main ?on_progress ?(emit = print) () no_greeting include_dirs no_dune history emit_rav
-    check_stdlib manifest lsp_mode lsp_annotations lsp_annotations_only smt_timeout
-    cache_dir only files =
+    check_stdlib manifest lsp_mode lsp_annotations lsp_annotations_only options cache_dir
+    only files =
   if manifest then begin
     emit
       (Caravan_editor.Editor_report.manifest ~version:Caravan_config.version
@@ -167,7 +190,7 @@ let main ?on_progress ?(emit = print) () no_greeting include_dirs no_dune histor
       else
         List.map
           (Caravan_core.Check.run ?only ?cache_dir ?on_progress ~include_dirs
-             ~discover_dependencies:(not no_dune) ~history ~smt_timeout)
+             ~discover_dependencies:(not no_dune) ~history ~options)
           files
     in
     emit (Caravan_editor.Editor_report.to_string ~annotations:lsp_annotations results);
@@ -186,7 +209,7 @@ let main ?on_progress ?(emit = print) () no_greeting include_dirs no_dune histor
     match check_stdlib with
     | Some modules ->
         if
-          Caravan_core.Check.standard_library ?cache_dir ~history ~emit_rav ~smt_timeout
+          Caravan_core.Check.standard_library ?cache_dir ~history ~emit_rav ~options
             modules
         then 0
         else 1
@@ -195,7 +218,7 @@ let main ?on_progress ?(emit = print) () no_greeting include_dirs no_dune histor
         let results =
           List.map
             (Caravan_core.Check.file ?only ?cache_dir ~include_dirs
-               ~discover_dependencies:(not no_dune) ~history ~emit_rav ~smt_timeout)
+               ~discover_dependencies:(not no_dune) ~history ~emit_rav ~options)
             files
         in
         let verified = List.for_all Fun.id results in
@@ -208,8 +231,8 @@ let cmd ?emit ?on_progress () =
     Term.(
       const (main ?emit ?on_progress)
       $ setup $ no_greeting $ include_dirs $ no_dune $ history $ emit_rav $ check_stdlib
-      $ manifest $ lsp_mode $ lsp_annotations $ lsp_annotations_only $ smt_timeout
-      $ cache_dir $ only $ files)
+      $ manifest $ lsp_mode $ lsp_annotations $ lsp_annotations_only $ options $ cache_dir
+      $ only $ files)
 
 let serve defaults =
   Logs.set_reporter (Logs_fmt.reporter ());

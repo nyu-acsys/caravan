@@ -32,6 +32,7 @@ All notable changes to this project will be documented in this file.
 - Contracts after an `include` or module declaration give the contracts of its signature's values.
 - Contracts in a nested module of a signature can use the enclosing signature's predicates.
 - Floats can be passed through, though not computed with or compared.
+- `--backend=symbolic` verifies by Raven's symbolic execution, optionally with `--symbolic-joins`.
 
 ### Changed
 
