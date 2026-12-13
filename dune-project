@@ -23,7 +23,7 @@
   (dune
    (>= 3.12))
   (raven-ivl
-   (= 1.7.0))
+   (= 1.8.0))
   (menhir
    (and
     :build
