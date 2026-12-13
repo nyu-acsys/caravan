@@ -503,6 +503,11 @@ let specialize_to_interface _env (typed : Typedtree.structure)
       Option.iter interface.typed_signature ~f:(fun declared ->
           structure declared.sig_final_env Subst.identity typed declared.sig_type))
 
+(** The path of the file [f] in [dir], with forward slashes, as in diagnostics. *)
+let source_path dir f =
+  let path = Stdlib.Filename.concat dir f in
+  if Stdlib.Sys.win32 then String.tr path ~target:'\\' ~replacement:'/' else path
+
 (** The interfaces without an implementation next to them in [file]'s directory, then in
     [include_dirs] in order, each the first of its module's name; not [file]'s own. *)
 let library_files ~include_dirs file =
@@ -512,10 +517,7 @@ let library_files ~include_dirs file =
       (List.sort (Array.to_list (Stdlib.Sys.readdir dir)) ~compare:String.compare)
       ~f:(fun f ->
         let base = Stdlib.Filename.remove_extension f in
-        let path = Stdlib.Filename.concat dir f in
-        let path =
-          if Stdlib.Sys.win32 then String.tr path ~target:'\\' ~replacement:'/' else path
-        in
+        let path = source_path dir f in
         Option.some_if
           (Stdlib.Filename.check_suffix f ".mli"
           && (not (String.equal base own))
@@ -543,7 +545,7 @@ let view_files ~include_dirs file =
           && (not (String.equal base own))
           && exists proof_extension
           && not (exists ".mli"))
-          (Stdlib.Filename.concat dir f))
+          (source_path dir f))
   in
   List.concat_map (Stdlib.Filename.dirname file :: include_dirs) ~f:in_dir
 
@@ -571,7 +573,7 @@ let module_type_files ~include_dirs file =
         let exists ext =
           Stdlib.Sys.file_exists (Stdlib.Filename.concat dir (base ^ ext))
         in
-        let path = Stdlib.Filename.concat dir f in
+        let path = source_path dir f in
         Option.some_if
           (Stdlib.Filename.check_suffix f ".ml"
           && (not (String.equal base own))
